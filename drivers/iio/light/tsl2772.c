@@ -172,6 +172,7 @@ struct tsl2772_chip {
 	struct i2c_client *client;
 	struct regulator_bulk_data supplies[TSL2772_NUM_SUPPLIES];
 	u16 prox_data;
+	bool prox_near;
 	struct tsl2772_als_info als_cur_info;
 	struct tsl2772_settings settings;
 	struct tsl2772_platform_data *pdata;
@@ -739,10 +740,10 @@ static int tsl2772_chip_on(struct iio_dev *indio_dev)
 
 	chip->tsl2772_config[TSL2772_PRX_COUNT] =
 			chip->settings.prox_pulse_count;
-	chip->tsl2772_config[TSL2772_PRX_MINTHRESHLO] =
-			(chip->settings.prox_thres_low) & 0xFF;
-	chip->tsl2772_config[TSL2772_PRX_MINTHRESHHI] =
-			(chip->settings.prox_thres_low >> 8) & 0xFF;
+	/* start out far: only a rise above the rising threshold interrupts */
+	chip->prox_near = false;
+	chip->tsl2772_config[TSL2772_PRX_MINTHRESHLO] = 0;
+	chip->tsl2772_config[TSL2772_PRX_MINTHRESHHI] = 0;
 	chip->tsl2772_config[TSL2772_PRX_MAXTHRESHLO] =
 			(chip->settings.prox_thres_high) & 0xFF;
 	chip->tsl2772_config[TSL2772_PRX_MAXTHRESHHI] =
@@ -1392,6 +1393,72 @@ static int tsl2772_device_id_verif(int id, int target)
 	return -EINVAL;
 }
 
+static int tsl2772_write_prox_window(struct tsl2772_chip *chip, u16 low,
+				     u16 high)
+{
+	u8 regs[] = { low & 0xff, low >> 8, high & 0xff, high >> 8 };
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++) {
+		ret = i2c_smbus_write_byte_data(chip->client, TSL2772_CMD_REG |
+						(TSL2772_PRX_MINTHRESHLO + i),
+						regs[i]);
+		if (ret < 0)
+			return ret;
+	}
+
+	return 0;
+}
+
+/*
+ * The chip raises the proximity interrupt after every cycle that ends outside
+ * the threshold window, so a fixed window keeps it firing (about 90 times a
+ * second at the default timings) for as long as an object stays near. Move
+ * the window once the state has changed: when near, only a drop below the
+ * falling threshold (or the rising one, if no falling threshold is set) can
+ * interrupt; when far, only a rise above the rising threshold. Report the
+ * transition as a rising (near) or falling (far) event.
+ */
+static void tsl2772_prox_event(struct iio_dev *indio_dev, s64 timestamp)
+{
+	struct tsl2772_chip *chip = iio_priv(indio_dev);
+	u16 high = chip->settings.prox_thres_high;
+	u16 low = chip->settings.prox_thres_low ?: high;
+	enum iio_event_direction dir;
+	int ret;
+
+	mutex_lock(&chip->prox_mutex);
+
+	ret = tsl2772_read_autoinc_regs(chip, TSL2772_PRX_LO, TSL2772_PRX_HI);
+	if (ret < 0)
+		goto unlock;
+	chip->prox_data = ret;
+
+	if (!chip->prox_near && ret > high) {
+		chip->prox_near = true;
+		dir = IIO_EV_DIR_RISING;
+		ret = tsl2772_write_prox_window(chip, low, U16_MAX);
+	} else if (chip->prox_near && ret < low) {
+		chip->prox_near = false;
+		dir = IIO_EV_DIR_FALLING;
+		ret = tsl2772_write_prox_window(chip, 0, high);
+	} else {
+		goto unlock;
+	}
+
+	if (ret < 0)
+		dev_err(&chip->client->dev,
+			"%s: failed to set the proximity window: %d\n",
+			__func__, ret);
+
+	iio_push_event(indio_dev,
+		       IIO_UNMOD_EVENT_CODE(IIO_PROXIMITY, 0,
+					    IIO_EV_TYPE_THRESH, dir),
+		       timestamp);
+unlock:
+	mutex_unlock(&chip->prox_mutex);
+}
+
 static irqreturn_t tsl2772_event_handler(int irq, void *private)
 {
 	struct iio_dev *indio_dev = private;
@@ -1404,14 +1471,8 @@ static irqreturn_t tsl2772_event_handler(int irq, void *private)
 		return IRQ_HANDLED;
 
 	/* What type of interrupt do we need to process */
-	if (ret & TSL2772_STA_PRX_INTR) {
-		iio_push_event(indio_dev,
-			       IIO_UNMOD_EVENT_CODE(IIO_PROXIMITY,
-						    0,
-						    IIO_EV_TYPE_THRESH,
-						    IIO_EV_DIR_EITHER),
-			       timestamp);
-	}
+	if (ret & TSL2772_STA_PRX_INTR)
+		tsl2772_prox_event(indio_dev, timestamp);
 
 	if (ret & TSL2772_STA_ALS_INTR) {
 		iio_push_event(indio_dev,

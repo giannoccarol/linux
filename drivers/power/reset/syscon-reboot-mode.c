@@ -18,6 +18,7 @@ struct syscon_reboot_mode {
 	struct reboot_mode_driver reboot;
 	u32 offset;
 	u32 mask;
+	bool warm_reset;
 };
 
 static int syscon_reboot_mode_write(struct reboot_mode_driver *reboot,
@@ -32,6 +33,8 @@ static int syscon_reboot_mode_write(struct reboot_mode_driver *reboot,
 				 syscon_rbm->mask, magic);
 	if (ret < 0)
 		dev_err(reboot->dev, "update reboot mode bits failed\n");
+	else if (syscon_rbm->warm_reset)
+		reboot_mode = REBOOT_WARM;
 
 	return ret;
 }
@@ -58,6 +61,12 @@ static int syscon_reboot_mode_probe(struct platform_device *pdev)
 		return -EINVAL;
 
 	of_property_read_u32(pdev->dev.of_node, "mask", &syscon_rbm->mask);
+
+	/* Run ahead of the notifiers that pick the reset type. */
+	syscon_rbm->warm_reset = of_property_read_bool(pdev->dev.of_node,
+							"warm-reset");
+	if (syscon_rbm->warm_reset)
+		syscon_rbm->reboot.reboot_notifier.priority = 1;
 
 	ret = devm_reboot_mode_register(&pdev->dev, &syscon_rbm->reboot);
 	if (ret)

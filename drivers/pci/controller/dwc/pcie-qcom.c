@@ -278,12 +278,14 @@ struct qcom_pcie_ops {
   * @override_no_snoop: Override NO_SNOOP attribute in TLP to enable cache
   * snooping
   * @firmware_managed: Set if the Root Complex is firmware managed
+  * @keep_slot_power: Keep the devices powered during system suspend
   */
 struct qcom_pcie_cfg {
 	const struct qcom_pcie_ops *ops;
 	bool override_no_snoop;
 	bool firmware_managed;
 	bool no_l0s;
+	bool keep_slot_power;
 };
 
 struct qcom_pcie_perst {
@@ -1665,6 +1667,7 @@ static const struct qcom_pcie_cfg cfg_2_1_0 = {
 
 static const struct qcom_pcie_cfg cfg_msm8994 = {
 	.ops = &ops_msm8994,
+	.keep_slot_power = true,
 };
 
 static const struct qcom_pcie_cfg cfg_2_3_2 = {
@@ -2319,6 +2322,7 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 		goto err_pm_runtime_put;
 
 	pp->ops = &qcom_pcie_dw_ops;
+	pp->keep_pwrctrl_on = pcie->cfg->keep_slot_power;
 
 	ret = qcom_pcie_parse_ports(pcie);
 	if (ret) {

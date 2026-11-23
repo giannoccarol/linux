@@ -15,6 +15,7 @@
 #include <linux/i2c.h>
 #include <linux/delay.h>
 #include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
 #include <linux/pm.h>
 
 #include <linux/iio/iio.h>
@@ -51,6 +52,7 @@
 		 MMC35240_CTRL1_BW1_BIT)
 #define MMC35240_CTRL1_BW_SHIFT		0
 
+#define MMC35240_WAIT_POWER_ON		10000	/* us */
 #define MMC35240_WAIT_CHARGE_PUMP	50000	/* us */
 #define MMC35240_WAIT_SET_RESET		1000	/* us */
 
@@ -545,6 +547,7 @@ static const struct regmap_config mmc35240_regmap_config = {
 
 static int mmc35240_probe(struct i2c_client *client)
 {
+	static const char * const supplies[] = { "vdd", "vddio" };
 	struct mmc35240_data *data;
 	struct iio_dev *indio_dev;
 	struct regmap *regmap;
@@ -572,6 +575,12 @@ static int mmc35240_probe(struct i2c_client *client)
 	ret = iio_read_mount_matrix(&client->dev, &data->orientation);
 	if (ret)
 		return ret;
+
+	ret = devm_regulator_bulk_get_enable(&client->dev, ARRAY_SIZE(supplies),
+					     supplies);
+	if (ret)
+		return dev_err_probe(&client->dev, ret, "failed to enable supplies\n");
+	usleep_range(MMC35240_WAIT_POWER_ON, MMC35240_WAIT_POWER_ON + 1000);
 
 	mutex_init(&data->mutex);
 

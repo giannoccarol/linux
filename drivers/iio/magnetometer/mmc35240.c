@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * MMC35240 - MEMSIC 3-axis Magnetic Sensor
+ * MMC3416xPJ - MEMSIC 3-axis Magnetic Sensor
  *
  * Copyright (c) 2015, Intel Corporation.
  *
@@ -91,10 +92,12 @@ enum mmc35240_axis {
 	AXIS_Z,
 };
 
-static const struct {
+struct mmc35240_props {
 	int sens[3]; /* sensitivity per X, Y, Z axis */
 	int nfo; /* null field output */
-} mmc35240_props_table[] = {
+};
+
+static const struct mmc35240_props mmc35240_props_table[] = {
 	/* 16 bits, 125Hz ODR */
 	{
 		{1024, 1024, 1024},
@@ -117,10 +120,40 @@ static const struct {
 	},
 };
 
+/* MMC3416xPJ: same register map and resolution modes, no axis mixing */
+static const struct mmc35240_props mmc3416_props_table[] = {
+	{ {2048, 2048, 2048}, 32768 },	/* 16 bits, 7.92 ms */
+	{ {2048, 2048, 2048}, 32768 },	/* 16 bits, 4.08 ms */
+	{ {512, 512, 512}, 8192 },	/* 14 bits, 2.16 ms */
+	{ {128, 128, 128}, 2048 },	/* 12 bits, 1.20 ms */
+};
+
+struct mmc35240_chip_info {
+	const char *name;
+	const struct mmc35240_props *props;
+	/* OTP compensation and the MMC35240 Y/Z output mixing */
+	bool otp;
+	/* the output has the datasheet polarity after a SET (else a RESET) */
+	bool set_last;
+};
+
+static const struct mmc35240_chip_info mmc35240_chip_info = {
+	.name = "mmc35240",
+	.props = mmc35240_props_table,
+	.otp = true,
+};
+
+static const struct mmc35240_chip_info mmc3416_chip_info = {
+	.name = "mmc3416",
+	.props = mmc3416_props_table,
+	.set_last = true,
+};
+
 struct mmc35240_data {
 	struct i2c_client *client;
 	struct mutex mutex;
 	struct regmap *regmap;
+	const struct mmc35240_chip_info *info;
 	enum mmc35240_resolution res;
 
 	/* OTP compensation */
@@ -211,19 +244,20 @@ static int mmc35240_init(struct mmc35240_data *data)
 		return ret;
 	}
 
-	dev_dbg(&data->client->dev, "MMC35240 chip id %x\n", reg_id);
+	dev_dbg(&data->client->dev, "%s chip id %x\n", data->info->name, reg_id);
 
 	/*
 	 * make sure we restore sensor characteristics, by doing
-	 * a SET/RESET sequence, the axis polarity being naturally
-	 * aligned after RESET
+	 * a SET/RESET sequence, ending with the one after which the
+	 * axis polarity is naturally aligned (RESET on the MMC35240,
+	 * SET on the MMC3416xPJ)
 	 */
-	ret = mmc35240_hw_set(data, true);
+	ret = mmc35240_hw_set(data, !data->info->set_last);
 	if (ret < 0)
 		return ret;
 	usleep_range(MMC35240_WAIT_SET_RESET, MMC35240_WAIT_SET_RESET + 1);
 
-	ret = mmc35240_hw_set(data, false);
+	ret = mmc35240_hw_set(data, data->info->set_last);
 	if (ret < 0)
 		return ret;
 
@@ -233,6 +267,14 @@ static int mmc35240_init(struct mmc35240_data *data)
 				 data->res << MMC35240_CTRL1_BW_SHIFT);
 	if (ret < 0)
 		return ret;
+
+	if (!data->info->otp) {
+		for (int i = 0; i < 3; i++) {
+			data->axis_coef[i] = 1;
+			data->axis_scale[i] = 1;
+		}
+		return 0;
+	}
 
 	ret = regmap_bulk_read(data->regmap, MMC35240_OTP_START_ADDR,
 			       otp_data, sizeof(otp_data));
@@ -317,11 +359,18 @@ static int mmc35240_raw_to_mgauss(struct mmc35240_data *data, int index,
 	raw[AXIS_Y] = le16_to_cpu(buf[AXIS_Y]);
 	raw[AXIS_Z] = le16_to_cpu(buf[AXIS_Z]);
 
-	sens[AXIS_X] = mmc35240_props_table[data->res].sens[AXIS_X];
-	sens[AXIS_Y] = mmc35240_props_table[data->res].sens[AXIS_Y];
-	sens[AXIS_Z] = mmc35240_props_table[data->res].sens[AXIS_Z];
+	sens[AXIS_X] = data->info->props[data->res].sens[AXIS_X];
+	sens[AXIS_Y] = data->info->props[data->res].sens[AXIS_Y];
+	sens[AXIS_Z] = data->info->props[data->res].sens[AXIS_Z];
 
-	nfo = mmc35240_props_table[data->res].nfo;
+	nfo = data->info->props[data->res].nfo;
+
+	if (!data->info->otp) {
+		if (index < AXIS_X || index > AXIS_Z)
+			return -EINVAL;
+		*val = (raw[index] - nfo) * 1000 / sens[index];
+		return 0;
+	}
 
 	switch (index) {
 	case AXIS_X:
@@ -498,19 +547,22 @@ static int mmc35240_probe(struct i2c_client *client)
 	i2c_set_clientdata(client, indio_dev);
 	data->client = client;
 	data->regmap = regmap;
+	data->info = i2c_get_match_data(client);
+	if (!data->info)
+		return -ENODEV;
 	data->res = MMC35240_16_BITS_SLOW;
 
 	mutex_init(&data->mutex);
 
 	indio_dev->info = &mmc35240_info;
-	indio_dev->name = MMC35240_DRV_NAME;
+	indio_dev->name = data->info->name;
 	indio_dev->channels = mmc35240_channels;
 	indio_dev->num_channels = ARRAY_SIZE(mmc35240_channels);
 	indio_dev->modes = INDIO_DIRECT_MODE;
 
 	ret = mmc35240_init(data);
 	if (ret < 0) {
-		dev_err(&client->dev, "mmc35240 chip init failed\n");
+		dev_err(&client->dev, "%s chip init failed\n", data->info->name);
 		return ret;
 	}
 	return devm_iio_device_register(&client->dev, indio_dev);
@@ -547,19 +599,21 @@ static DEFINE_SIMPLE_DEV_PM_OPS(mmc35240_pm_ops, mmc35240_suspend,
 				mmc35240_resume);
 
 static const struct of_device_id mmc35240_of_match[] = {
-	{ .compatible = "memsic,mmc35240", },
+	{ .compatible = "memsic,mmc3416", .data = &mmc3416_chip_info },
+	{ .compatible = "memsic,mmc35240", .data = &mmc35240_chip_info },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mmc35240_of_match);
 
 static const struct acpi_device_id mmc35240_acpi_match[] = {
-	{"MMC35240", 0},
+	{ "MMC35240", (kernel_ulong_t)&mmc35240_chip_info },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, mmc35240_acpi_match);
 
 static const struct i2c_device_id mmc35240_id[] = {
-	{ .name = "mmc35240" },
+	{ .name = "mmc3416", .driver_data = (kernel_ulong_t)&mmc3416_chip_info },
+	{ .name = "mmc35240", .driver_data = (kernel_ulong_t)&mmc35240_chip_info },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, mmc35240_id);

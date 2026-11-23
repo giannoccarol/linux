@@ -129,12 +129,12 @@ config HID_SENSOR_MAGNETOMETER_3D
 	  Magnetometer 3D.
 
 config MMC35240
-	tristate "MEMSIC MMC35240 3-axis magnetic sensor"
+	tristate "MEMSIC MMC35240 and MMC3416xPJ 3-axis magnetic sensors"
 	select REGMAP_I2C
 	depends on I2C
 	help
-	  Say yes here to build support for the MEMSIC MMC35240 3-axis
-	  magnetic sensor.
+	  Say yes here to build support for the MEMSIC MMC35240 and
+	  MMC3416xPJ 3-axis magnetic sensors.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called mmc35240.

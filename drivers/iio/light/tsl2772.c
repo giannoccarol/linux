@@ -1470,11 +1470,15 @@ static irqreturn_t tsl2772_event_handler(int irq, void *private)
 	if (ret < 0)
 		return IRQ_HANDLED;
 
-	/* What type of interrupt do we need to process */
-	if (ret & TSL2772_STA_PRX_INTR)
+	/*
+	 * What type of interrupt do we need to process. The status flags are
+	 * set whenever a reading is outside its window, whether or not that
+	 * interrupt is enabled, so only report the enabled ones.
+	 */
+	if ((ret & TSL2772_STA_PRX_INTR) && chip->settings.prox_interrupt_en)
 		tsl2772_prox_event(indio_dev, timestamp);
 
-	if (ret & TSL2772_STA_ALS_INTR) {
+	if ((ret & TSL2772_STA_ALS_INTR) && chip->settings.als_interrupt_en) {
 		iio_push_event(indio_dev,
 			       IIO_UNMOD_EVENT_CODE(IIO_LIGHT,
 						    0,

@@ -256,8 +256,6 @@ properties:
           - meas,ms8607-temppressure
             # Measurement Specialties temperature sensor
           - meas,tsys01
-            # MEMSIC magnetometer
-          - memsic,mmc35240
             # MEMSIC 3-axis magnetometer
           - memsic,mmc5603
             # MEMSIC 3-axis magnetometer (Support I3C HDR)

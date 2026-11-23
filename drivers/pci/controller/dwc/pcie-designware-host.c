@@ -1283,7 +1283,7 @@ stop_link:
 	 * power off only if device supports PME from D3cold and Vaux is
 	 * not supported.
 	 */
-	pci->pp.skip_pwrctrl_off = pme_capable;
+	pci->pp.skip_pwrctrl_off = pme_capable || pci->pp.keep_pwrctrl_on;
 	dw_pcie_stop_link(pci);
 	if (pci->pp.ops->deinit)
 		pci->pp.ops->deinit(&pci->pp);

@@ -2166,6 +2166,8 @@
 
 				qcom,remote-pid = <2>;
 
+				wakeup-source;
+
 				#address-cells = <1>;
 				#size-cells = <0>;
 

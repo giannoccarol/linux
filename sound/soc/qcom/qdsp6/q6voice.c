@@ -95,7 +95,7 @@ int q6voice_start(struct q6voice *v, enum q6voice_path_type path, bool capture)
 
 	mutex_lock(&p->lock);
 	if (!p->runtime) {
-		p->runtime = kzalloc(sizeof(*p), GFP_KERNEL);
+		p->runtime = kzalloc(sizeof(*p->runtime), GFP_KERNEL);
 		if (!p->runtime) {
 			ret = -ENOMEM;
 			goto out;

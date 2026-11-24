@@ -1634,6 +1634,11 @@
 	};
 };
 
+&q6adm {
+	/* calibration and topology payloads for the ADSP */
+	memory-region = <&audio_mem>;
+};
+
 &q6asmdai {
 	memory-region = <&audio_mem>;
 };

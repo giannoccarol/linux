@@ -42,6 +42,7 @@
 #define INVALID_COPP_ID 0xFF
 /* Definition for a legacy device session. */
 #define ADM_LEGACY_DEVICE_SESSION	0
+#define ADM_NO_ENDPOINT			0xFFFF
 #define ADM_MATRIX_ID_AUDIO_RX		0
 #define ADM_MATRIX_ID_AUDIO_TX		1
 
@@ -400,6 +401,8 @@ static int q6adm_device_open(struct q6adm *adm, struct q6copp *copp,
 	open->flags = ADM_LEGACY_DEVICE_SESSION;
 	open->mode_of_operation = path;
 	open->endpoint_id_1 = afe_port;
+	/* no echo reference: port 0 is an AFE port of its own */
+	open->endpoint_id_2 = ADM_NO_ENDPOINT;
 	open->topology_id = topology;
 	open->dev_num_channel = channel_mode & 0x00FF;
 	open->bit_width = bit_width;

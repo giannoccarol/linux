@@ -2289,7 +2289,7 @@ static struct gdsc venus_core0_gdsc = {
 		.name = "venus_core0_gdsc",
 	},
 	.pwrsts = PWRSTS_OFF_ON,
-	.flags = HW_CTRL,
+	.flags = HW_CTRL_TRIGGER,
 };
 
 static struct gdsc venus_core1_gdsc = {
@@ -2300,7 +2300,7 @@ static struct gdsc venus_core1_gdsc = {
 	.name = "venus_core1_gdsc",
 	},
 	.pwrsts = PWRSTS_OFF_ON,
-	.flags = HW_CTRL,
+	.flags = HW_CTRL_TRIGGER,
 };
 
 static struct gdsc venus_core2_gdsc = {
@@ -2311,7 +2311,7 @@ static struct gdsc venus_core2_gdsc = {
 		.name = "venus_core2_gdsc",
 	},
 	.pwrsts = PWRSTS_OFF_ON,
-	.flags = HW_CTRL,
+	.flags = HW_CTRL_TRIGGER,
 };
 
 static struct gdsc mdss_gdsc = {

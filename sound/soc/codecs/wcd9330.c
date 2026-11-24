@@ -91,6 +91,7 @@ struct wcd9330_codec {
 	struct clk *mclk;
 	struct snd_soc_component *component;
 	struct snd_soc_jack *hs_jack;
+	bool registered;
 	int irq;
 	bool insert_inverted;
 	int clk_mclk_users;
@@ -158,6 +159,10 @@ static int wcd9330_slim_read(void *context, const void *reg, size_t reg_size,
 	unsigned int addr = *(const u16 *)reg;
 	int ret;
 
+	/* the bus is down with the ADSP: do not wait for each transfer to time out */
+	if (sdev->status != SLIM_DEVICE_STATUS_UP)
+		return -ENODEV;
+
 	ret = slim_read(sdev, TOMTOM_REGISTER_START_OFFSET + addr,
 			val_size, val);
 	if (ret)
@@ -172,6 +177,9 @@ static int wcd9330_slim_write(void *context, const void *data, size_t count)
 	unsigned int addr = *(const u16 *)data;
 	const u8 *val = data + sizeof(u16);
 	int ret;
+
+	if (sdev->status != SLIM_DEVICE_STATUS_UP)
+		return -ENODEV;
 
 	ret = slim_write(sdev, TOMTOM_REGISTER_START_OFFSET + addr,
 			 count - sizeof(u16), (u8 *)val);
@@ -2482,45 +2490,67 @@ static int wcd9330_slim_probe(struct slim_device *sdev)
 	return wcd9330_power_on_reset(wcd);
 }
 
+/*
+ * The SLIMbus runs on the ADSP: it goes down and comes back with it. While it
+ * is down the codec is out of the sound card; when it is back the codec is
+ * brought up from reset again and rejoins the card.
+ */
 static int wcd9330_slim_status(struct slim_device *sdev,
 			       enum slim_device_status status)
 {
 	struct device *dev = &sdev->dev;
 	struct wcd9330_codec *wcd = dev_get_drvdata(dev);
 	struct device_node *ifc_np;
+	bool first = !wcd->regmap;
 	int ret;
 
-	ifc_np = of_parse_phandle(dev->of_node, "slim-ifc-dev", 0);
-	if (!ifc_np)
-		return dev_err_probe(dev, -EINVAL, "slim-ifc-dev\n");
+	if (status != SLIM_DEVICE_STATUS_UP) {
+		if (wcd->registered) {
+			snd_soc_unregister_component(dev);
+			wcd->registered = false;
+		}
+		return 0;
+	}
 
-	wcd->slim = sdev;
-	wcd->slim_ifc_dev = of_slim_get_device(sdev->ctrl, ifc_np);
-	of_node_put(ifc_np);
-	if (!wcd->slim_ifc_dev)
-		return dev_err_probe(dev, -EPROBE_DEFER, "IFD\n");
+	if (first) {
+		ifc_np = of_parse_phandle(dev->of_node, "slim-ifc-dev", 0);
+		if (!ifc_np)
+			return dev_err_probe(dev, -EINVAL, "slim-ifc-dev\n");
+
+		wcd->slim = sdev;
+		wcd->slim_ifc_dev = of_slim_get_device(sdev->ctrl, ifc_np);
+		of_node_put(ifc_np);
+		if (!wcd->slim_ifc_dev)
+			return dev_err_probe(dev, -EPROBE_DEFER, "IFD\n");
+	}
 
 	slim_get_logical_addr(sdev);
 	slim_get_logical_addr(wcd->slim_ifc_dev);
 	dev_info(dev, "WCD9330 PGD laddr %u IFD laddr %u\n",
 		 sdev->laddr, wcd->slim_ifc_dev->laddr);
 
-	wcd->regmap = devm_regmap_init(dev, &wcd9330_slim_bus, sdev,
-				       &wcd9330_regmap_config);
-	if (IS_ERR(wcd->regmap))
-		return PTR_ERR(wcd->regmap);
+	if (first) {
+		wcd->regmap = devm_regmap_init(dev, &wcd9330_slim_bus, sdev,
+					       &wcd9330_regmap_config);
+		if (IS_ERR(wcd->regmap)) {
+			ret = PTR_ERR(wcd->regmap);
+			wcd->regmap = NULL;
+			return ret;
+		}
 
-	wcd->if_regmap = devm_regmap_init(&wcd->slim_ifc_dev->dev,
-					  &wcd9330_slim_bus, wcd->slim_ifc_dev,
-					  &wcd9330_regmap_config);
-	if (IS_ERR(wcd->if_regmap))
-		return PTR_ERR(wcd->if_regmap);
+		wcd->if_regmap = devm_regmap_init(&wcd->slim_ifc_dev->dev,
+						  &wcd9330_slim_bus,
+						  wcd->slim_ifc_dev,
+						  &wcd9330_regmap_config);
+		if (IS_ERR(wcd->if_regmap))
+			return PTR_ERR(wcd->if_regmap);
+	}
 
 	ret = wcd9330_bring_up(wcd);
 	if (ret)
 		return ret;
 
-	if (wcd->irq > 0) {
+	if (first && wcd->irq > 0) {
 		ret = devm_request_threaded_irq(dev, wcd->irq, NULL,
 						wcd9330_irq,
 						IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
@@ -2529,9 +2559,19 @@ static int wcd9330_slim_status(struct slim_device *sdev,
 			return dev_err_probe(dev, ret, "cdc-int\n");
 	}
 
-	return devm_snd_soc_register_component(dev, &wcd9330_component_drv,
-					       wcd9330_dai,
-					       ARRAY_SIZE(wcd9330_dai));
+	ret = snd_soc_register_component(dev, &wcd9330_component_drv,
+					 wcd9330_dai, ARRAY_SIZE(wcd9330_dai));
+	if (!ret)
+		wcd->registered = true;
+	return ret;
+}
+
+static void wcd9330_slim_remove(struct slim_device *sdev)
+{
+	struct wcd9330_codec *wcd = dev_get_drvdata(&sdev->dev);
+
+	if (wcd->registered)
+		snd_soc_unregister_component(&sdev->dev);
 }
 
 static const struct slim_device_id wcd9330_slim_id[] = {
@@ -2545,6 +2585,7 @@ static struct slim_driver wcd9330_slim_driver = {
 		.name = "wcd9330-slim",
 	},
 	.probe = wcd9330_slim_probe,
+	.remove = wcd9330_slim_remove,
 	.device_status = wcd9330_slim_status,
 	.id_table = wcd9330_slim_id,
 };

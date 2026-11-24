@@ -419,8 +419,16 @@ int slim_stream_disable(struct slim_stream_runtime *stream)
 	if (!stream->ports || !stream->num_ports)
 		return -EINVAL;
 
-	if (ctrl->disable_stream)
-		ctrl->disable_stream(stream);
+	if (ctrl->disable_stream) {
+		ret = ctrl->disable_stream(stream);
+		if (ret)
+			return ret;
+
+		for (i = 0; i < stream->num_ports; i++)
+			stream->ports[i].ch.state = SLIM_CH_STATE_REMOVED;
+
+		return 0;
+	}
 
 	ret = slim_do_transfer(ctrl, &txn);
 	if (ret)
@@ -453,8 +461,17 @@ int slim_stream_unprepare(struct slim_stream_runtime *stream)
 	if (!stream->ports || !stream->num_ports)
 		return -EINVAL;
 
-	for (i = 0; i < stream->num_ports; i++)
+	for (i = 0; i < stream->num_ports; i++) {
+		/*
+		 * A manager that removed the channel disconnected its ports
+		 * with it. Another disconnect from here reaches the port at
+		 * the next reconfiguration, and stops the next stream on it.
+		 */
+		if (stream->dev->ctrl->disable_stream &&
+		    stream->ports[i].ch.state == SLIM_CH_STATE_REMOVED)
+			continue;
 		slim_disconnect_port(stream, &stream->ports[i]);
+	}
 
 	kfree(stream->ports);
 	stream->ports = NULL;

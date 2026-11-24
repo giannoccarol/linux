@@ -51,6 +51,8 @@
 #define ASM_STREAM_CMD_OPEN_READ_V3                 0x00010DB4
 #define ASM_DATA_EVENT_READ_DONE_V2 0x00010D9A
 #define ASM_STREAM_CMD_OPEN_READWRITE_V2        0x00010D8D
+#define ASM_STREAM_CMD_SET_PP_PARAMS_V2		0x00010DA1
+#define ASM_CMD_ADD_TOPOLOGIES			0x00010DBE
 #define ASM_MEDIA_FMT_ALAC			0x00012f31
 #define ASM_MEDIA_FMT_APE			0x00012f32
 #define ASM_DATA_CMD_REMOVE_INITIAL_SILENCE	0x00010D67
@@ -261,6 +263,14 @@ struct q6asm {
 	struct audio_client *session[MAX_SESSIONS + 1];
 };
 
+/* Set parameters of a stream's modules, or add topologies: out of band or not */
+struct asm_payload_v2 {
+	u32 data_payload_addr_lsw;
+	u32 data_payload_addr_msw;
+	u32 mem_map_handle;
+	u32 data_payload_size;
+} __packed;
+
 struct audio_client {
 	int session;
 	q6asm_cb cb;
@@ -275,6 +285,8 @@ struct audio_client {
 	wait_queue_head_t cmd_wait;
 	struct aprv2_ibasic_rsp_result_t result;
 	int perf_mode;
+	/* stream topology to open with, 0 for none */
+	u32 topology;
 	struct q6asm *q6asm;
 	struct device *dev;
 };
@@ -639,6 +651,7 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
 		case ASM_STREAM_CMD_OPEN_READ_V3:
 		case ASM_STREAM_CMD_OPEN_READWRITE_V2:
 		case ASM_STREAM_CMD_SET_ENCDEC_PARAM:
+		case ASM_STREAM_CMD_SET_PP_PARAMS_V2:
 		case ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2:
 		case ASM_DATA_CMD_REMOVE_INITIAL_SILENCE:
 		case ASM_DATA_CMD_REMOVE_TRAILING_SILENCE:
@@ -775,6 +788,7 @@ static int q6asm_srvc_callback(struct apr_device *adev,
 		switch (result->opcode) {
 		case ASM_CMD_SHARED_MEM_MAP_REGIONS:
 		case ASM_CMD_SHARED_MEM_UNMAP_REGIONS:
+		case ASM_CMD_ADD_TOPOLOGIES:
 			ac->result = *result;
 			wake_up(&a->mem_wait);
 			break;
@@ -823,6 +837,7 @@ int q6asm_get_session_id(struct audio_client *c)
 	return c->session;
 }
 EXPORT_SYMBOL_GPL(q6asm_get_session_id);
+
 
 /**
  * q6asm_audio_client_alloc() - Allocate a new audio client
@@ -911,6 +926,115 @@ err:
 }
 
 /**
+ * q6asm_audio_client_set_topology() - topology for the next stream opened
+ *
+ * @ac: audio client
+ * @topology: post-processing (playback) or pre-processing (capture) topology,
+ *	      0 for none
+ */
+void q6asm_audio_client_set_topology(struct audio_client *ac, u32 topology)
+{
+	ac->topology = topology;
+}
+EXPORT_SYMBOL_GPL(q6asm_audio_client_set_topology);
+
+/**
+ * q6asm_stream_set_pp_params() - set parameters of a stream's modules
+ *
+ * @ac: audio client
+ * @stream_id: stream id
+ * @data: parameters: module id, parameter id, u16 size, u16 0, data, ...
+ * @size: size of @data
+ *
+ * Return: Will be an negative value on error or zero on success
+ */
+int q6asm_stream_set_pp_params(struct audio_client *ac, uint32_t stream_id,
+			       const void *data, size_t size)
+{
+	struct asm_payload_v2 *cmd;
+	struct apr_pkt *pkt;
+	int pkt_size = APR_HDR_SIZE + sizeof(*cmd) + size;
+
+	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	pkt = p;
+	cmd = p + APR_HDR_SIZE;
+	q6asm_add_hdr(ac, &pkt->hdr, pkt_size, true, stream_id);
+	pkt->hdr.opcode = ASM_STREAM_CMD_SET_PP_PARAMS_V2;
+	/* in band: no address, no memory map */
+	cmd->data_payload_size = size;
+	memcpy(p + APR_HDR_SIZE + sizeof(*cmd), data, size);
+
+	return q6asm_ac_send_cmd_sync(ac, pkt);
+}
+EXPORT_SYMBOL_GPL(q6asm_stream_set_pp_params);
+
+/**
+ * q6asm_add_topologies() - give the DSP topology definitions
+ *
+ * @ac: audio client, with nothing mapped on its @dir port yet
+ * @dir: port to map the definitions on
+ * @phys: definitions, in memory the DSP can reach
+ * @size: size of the definitions
+ *
+ * The definitions are mapped for the command only: the DSP keeps its own copy.
+ *
+ * Return: Will be an negative value on error or zero on success
+ */
+int q6asm_add_topologies(struct audio_client *ac, unsigned int dir,
+			 phys_addr_t phys, size_t size)
+{
+	struct q6asm *a = dev_get_drvdata(ac->dev->parent);
+	struct avs_cmd_shared_mem_map_regions *map;
+	struct avs_shared_map_region_payload *region;
+	struct asm_payload_v2 *cmd;
+	struct apr_pkt *pkt;
+	int ret, unmap_ret;
+
+	void *p __free(kfree) = kzalloc(APR_HDR_SIZE + sizeof(*map) +
+					sizeof(*region), GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	pkt = p;
+	map = p + APR_HDR_SIZE;
+	region = p + APR_HDR_SIZE + sizeof(*map);
+	pkt->hdr.hdr_field = APR_SEQ_CMD_HDR_FIELD;
+	pkt->hdr.pkt_size = APR_HDR_SIZE + sizeof(*map) + sizeof(*region);
+	pkt->hdr.token = (ac->session << 8) | dir;
+	pkt->hdr.opcode = ASM_CMD_SHARED_MEM_MAP_REGIONS;
+	map->mem_pool_id = ADSP_MEMORY_MAP_SHMEM8_4K_POOL;
+	map->num_regions = 1;
+	region->shm_addr_lsw = lower_32_bits(phys);
+	region->shm_addr_msw = upper_32_bits(phys);
+	region->mem_size_bytes = ALIGN(size, 4096);
+
+	ret = q6asm_apr_send_session_pkt(a, ac, pkt,
+					 ASM_CMDRSP_SHARED_MEM_MAP_REGIONS);
+	if (ret < 0)
+		return ret;
+
+	memset(p, 0, APR_HDR_SIZE + sizeof(*cmd));
+	cmd = p + APR_HDR_SIZE;
+	pkt->hdr.hdr_field = APR_SEQ_CMD_HDR_FIELD;
+	pkt->hdr.pkt_size = APR_HDR_SIZE + sizeof(*cmd);
+	pkt->hdr.token = (ac->session << 8) | dir;
+	pkt->hdr.opcode = ASM_CMD_ADD_TOPOLOGIES;
+	cmd->data_payload_addr_lsw = lower_32_bits(phys);
+	cmd->data_payload_addr_msw = upper_32_bits(phys);
+	cmd->mem_map_handle = ac->port[dir].mem_map_handle;
+	cmd->data_payload_size = size;
+
+	ret = q6asm_apr_send_session_pkt(a, ac, pkt, 0);
+
+	unmap_ret = __q6asm_memory_unmap(ac, phys, dir);
+	return ret < 0 ? ret : unmap_ret;
+}
+EXPORT_SYMBOL_GPL(q6asm_add_topologies);
+
+/**
  * q6asm_open_write() - Open audio client for writing
  * @ac: audio client pointer
  * @stream_id: stream id of q6asm session
@@ -946,7 +1070,7 @@ int q6asm_open_write(struct audio_client *ac, uint32_t stream_id,
 	/* source endpoint : matrix */
 	open->sink_endpointype = ASM_END_POINT_DEVICE_MATRIX;
 	open->bits_per_sample = bits_per_sample;
-	open->postprocopo_id = ASM_NULL_POPP_TOPOLOGY;
+	open->postprocopo_id = ac->topology ?: ASM_NULL_POPP_TOPOLOGY;
 
 	switch (format) {
 	case SND_AUDIOCODEC_MP3:
@@ -1461,7 +1585,7 @@ static int __q6asm_open_read(struct audio_client *ac, uint32_t stream_id,
 	/* Stream prio : High, provide meta info with encoded frames */
 	open->src_endpointype = ASM_END_POINT_DEVICE_MATRIX;
 
-	open->preprocopo_id = ASM_STREAM_POSTPROC_TOPO_ID_NONE;
+	open->preprocopo_id = ac->topology ?: ASM_STREAM_POSTPROC_TOPO_ID_NONE;
 	open->bits_per_sample = bits_per_sample;
 	open->mode_flags = 0x0;
 

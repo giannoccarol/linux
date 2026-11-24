@@ -143,6 +143,11 @@ int q6asm_stream_remove_trailing_silence(struct audio_client *ac,
 int q6asm_cmd(struct audio_client *ac, uint32_t stream_id,  int cmd);
 int q6asm_cmd_nowait(struct audio_client *ac, uint32_t stream_id,  int cmd);
 int q6asm_get_session_id(struct audio_client *c);
+void q6asm_audio_client_set_topology(struct audio_client *ac, u32 topology);
+int q6asm_stream_set_pp_params(struct audio_client *ac, uint32_t stream_id,
+			       const void *data, size_t size);
+int q6asm_add_topologies(struct audio_client *ac, unsigned int dir,
+			 phys_addr_t phys, size_t size);
 int q6asm_map_memory_regions(unsigned int dir,
 			     struct audio_client *ac,
 			     phys_addr_t phys,

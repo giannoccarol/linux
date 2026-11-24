@@ -1189,6 +1189,8 @@ static int slim_tx_mixer_put(struct snd_kcontrol *kc,
 static const struct snd_kcontrol_new aif1_cap_mixer[] = {
 	SOC_SINGLE_EXT("SLIM TX7", SND_SOC_NOPM, 6, 1, 0,
 		       slim_tx_mixer_get, slim_tx_mixer_put),
+	SOC_SINGLE_EXT("SLIM TX8", SND_SOC_NOPM, 7, 1, 0,
+		       slim_tx_mixer_get, slim_tx_mixer_put),
 };
 
 /* the decimators also take digital microphones, which are not handled */
@@ -1230,6 +1232,15 @@ static const struct soc_enum sb_tx7_mux_enum =
 
 static const struct snd_kcontrol_new sb_tx7_mux =
 	SOC_DAPM_ENUM("SLIM TX7 MUX Mux", sb_tx7_mux_enum);
+
+/* TX8 takes the same sources: the second microphone of dual-mic capture */
+static const struct soc_enum sb_tx8_mux_enum =
+	SOC_VALUE_ENUM_SINGLE(TOMTOM_A_CDC_CONN_TX_SB_B1_CTL + 7, 0, 0x1f,
+			      ARRAY_SIZE(sb_tx7_mux_text), sb_tx7_mux_text,
+			      sb_tx7_mux_values);
+
+static const struct snd_kcontrol_new sb_tx8_mux =
+	SOC_DAPM_ENUM("SLIM TX8 MUX Mux", sb_tx8_mux_enum);
 
 static int wcd9330_codec_enable_slimtx(struct snd_soc_dapm_widget *w,
 				       struct snd_kcontrol *kcontrol, int event);
@@ -1343,6 +1354,7 @@ static const struct snd_soc_dapm_widget wcd9330_dapm_widgets[] = {
 			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
 			   SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_MUX("SLIM TX7 MUX", SND_SOC_NOPM, 0, 0, &sb_tx7_mux),
+	SND_SOC_DAPM_MUX("SLIM TX8 MUX", SND_SOC_NOPM, 0, 0, &sb_tx8_mux),
 	SND_SOC_DAPM_MIXER("AIF1_CAP Mixer", SND_SOC_NOPM, AIF1_CAP, 0,
 			   aif1_cap_mixer, ARRAY_SIZE(aif1_cap_mixer)),
 	SND_SOC_DAPM_AIF_OUT_E("AIF1 CAP", "AIF1 Capture", 0, SND_SOC_NOPM,
@@ -1419,6 +1431,11 @@ static const struct snd_soc_dapm_route wcd9330_audio_map[] = {
 	{ "SLIM TX7 MUX", "DEC5", "DEC5 MUX" },
 	{ "SLIM TX7 MUX", NULL, "TX_I2S_CLK" },
 	{ "AIF1_CAP Mixer", "SLIM TX7", "SLIM TX7 MUX" },
+	{ "SLIM TX8 MUX", "DEC3", "DEC3 MUX" },
+	{ "SLIM TX8 MUX", "DEC4", "DEC4 MUX" },
+	{ "SLIM TX8 MUX", "DEC5", "DEC5 MUX" },
+	{ "SLIM TX8 MUX", NULL, "TX_I2S_CLK" },
+	{ "AIF1_CAP Mixer", "SLIM TX8", "SLIM TX8 MUX" },
 	{ "AIF1 CAP", NULL, "AIF1_CAP Mixer" },
 	{ "AIF1 CAP", NULL, "MCLK" },
 };
@@ -2081,8 +2098,9 @@ static void wcd9330_codec_init_reg(struct snd_soc_component *comp)
 		{ TOMTOM_A_NCP_CLK, 0xff, 0xfc },
 		{ TOMTOM_A_BIAS_CURR_CTL_2, 0xff, 0x04 },
 		{ TOMTOM_A_INTR_MODE, 0x04, 0x04 },
-		/* 16 bit samples on TX7 */
+		/* 16 bit samples on TX7 and TX8 */
 		{ TOMTOM_A_CDC_CONN_TX_SB_B1_CTL + 6, 0x60, 0x40 },
+		{ TOMTOM_A_CDC_CONN_TX_SB_B1_CTL + 7, 0x60, 0x40 },
 	};
 
 	wcd9330_update_set(comp, init, ARRAY_SIZE(init));

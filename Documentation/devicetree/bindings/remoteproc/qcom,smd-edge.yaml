@@ -82,6 +82,10 @@ properties:
     description:
       Qualcomm Resource Power Manager (RPM) over SMD.
 
+  wakeup-source:
+    description:
+      Messages from the remote processor wake the system from suspend.
+
   wcnss:
     $ref: /schemas/soc/qcom/qcom,wcnss.yaml
     required:

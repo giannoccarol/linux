@@ -85,6 +85,8 @@
 #define SLIM_USR_MC_REPEAT_CHANGE_VALUE	0x0
 /* status byte of a GENERIC_ACK from the manager */
 #define SLIM_USR_ACK_SUCCESS		BIT(5)
+/* CHAN_CTRL operation, bits 7:6 of its first byte */
+#define SLIM_USR_CH_REMOVE		2
 
 #define SLIM_RX_MSGQ_TIMEOUT_VAL	0x10000
 
@@ -1169,6 +1171,64 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
 	return qcom_slim_ngd_xfer_acked(ctrl, &txn);
 }
 
+/*
+ * The manager owns the channels of a satellite: it has to remove them when the
+ * stream stops, or it keeps them for the next stream.
+ */
+static int qcom_slim_ngd_disable_stream(struct slim_stream_runtime *rt)
+{
+	struct slim_device *sdev = rt->dev;
+	struct slim_controller *ctrl = sdev->ctrl;
+	struct qcom_slim_ngd_ctrl *ngd = dev_get_drvdata(ctrl->dev);
+	struct slim_val_inf msg = {0};
+	u8 wbuf[SLIM_MSGQ_BUF_LEN];
+	u8 rbuf[SLIM_MSGQ_BUF_LEN];
+	struct slim_msg_txn txn = {0,};
+	int i, ret;
+
+	/* the manager went down with its channels */
+	if (ngd->state == QCOM_SLIM_NGD_CTRL_DOWN || !rt->num_ports)
+		return 0;
+
+	txn.mt = SLIM_MSG_MT_DEST_REFERRED_USER;
+	txn.dt = SLIM_MSG_DEST_LOGICALADDR;
+	txn.la = SLIM_LA_MGR;
+	txn.msg = &msg;
+	txn.msg->wbuf = wbuf;
+	txn.msg->rbuf = rbuf;
+
+	ret = slim_alloc_txn_tid(ctrl, &txn);
+	if (ret)
+		return ret;
+
+	wbuf[0] = (SLIM_USR_CH_REMOVE << 6) | (sdev->laddr & 0x1f);
+	wbuf[1] = txn.tid;
+	txn.msg->num_bytes = 2;
+	for (i = 0; i < rt->num_ports; i++)
+		wbuf[txn.msg->num_bytes++] = rt->ports[i].ch.id;
+
+	txn.mc = SLIM_USR_MC_CHAN_CTRL;
+	txn.rl = txn.msg->num_bytes + 4;
+	ret = qcom_slim_ngd_xfer_acked(ctrl, &txn);
+	if (ret) {
+		dev_warn(&sdev->dev, "channel %u not removed: %d\n",
+			 rt->ports[0].ch.id, ret);
+		return ret;
+	}
+
+	txn.mc = SLIM_USR_MC_RECONFIG_NOW;
+	txn.msg->num_bytes = 2;
+	wbuf[1] = sdev->laddr;
+	txn.rl = txn.msg->num_bytes + 4;
+
+	ret = slim_alloc_txn_tid(ctrl, &txn);
+	if (ret)
+		return ret;
+
+	wbuf[0] = txn.tid;
+	return qcom_slim_ngd_xfer_acked(ctrl, &txn);
+}
+
 static int qcom_slim_ngd_get_laddr(struct slim_controller *ctrl,
 				   struct slim_eaddr *ea, u8 *laddr)
 {
@@ -1825,6 +1885,7 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
 	ctrl->ctrl.clkgear = SLIM_MAX_CLK_GEAR;
 	ctrl->ctrl.get_laddr = qcom_slim_ngd_get_laddr;
 	ctrl->ctrl.enable_stream = qcom_slim_ngd_enable_stream;
+	ctrl->ctrl.disable_stream = qcom_slim_ngd_disable_stream;
 	ctrl->ctrl.xfer_msg = qcom_slim_ngd_xfer_msg;
 	ctrl->ctrl.wakeup = NULL;
 	ctrl->state = QCOM_SLIM_NGD_CTRL_DOWN;

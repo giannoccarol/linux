@@ -2335,8 +2335,24 @@ static int wcd9330_codec_probe(struct snd_soc_component *component)
 	return 0;
 }
 
+/*
+ * The jack belongs to the sound card and goes with it, as when the ADSP
+ * restarts: stop reporting to it, after a running jack interrupt is done.
+ */
+static void wcd9330_codec_remove(struct snd_soc_component *component)
+{
+	struct wcd9330_codec *wcd = snd_soc_component_get_drvdata(component);
+
+	if (wcd->irq > 0)
+		disable_irq(wcd->irq);
+	wcd->hs_jack = NULL;
+	if (wcd->irq > 0)
+		enable_irq(wcd->irq);
+}
+
 static const struct snd_soc_component_driver wcd9330_component_drv = {
 	.probe = wcd9330_codec_probe,
+	.remove = wcd9330_codec_remove,
 	.controls = wcd9330_snd_controls,
 	.num_controls = ARRAY_SIZE(wcd9330_snd_controls),
 	.dapm_widgets = wcd9330_dapm_widgets,

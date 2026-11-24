@@ -3,13 +3,16 @@
 // Copyright (c) 2018, Linaro Limited
 
 #include <linux/device.h>
+#include <linux/dma-mapping.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/kref.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/sizes.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/soc/qcom/apr.h>
@@ -25,6 +28,14 @@
 #define ADM_CMDRSP_DEVICE_OPEN_V5	0x00010329
 #define ADM_CMD_DEVICE_CLOSE_V5		0x00010327
 #define ADM_CMD_MATRIX_MAP_ROUTINGS_V5	0x00010325
+#define ADM_CMD_SHARED_MEM_MAP_REGIONS	0x00010322
+#define ADM_CMDRSP_SHARED_MEM_MAP_REGIONS	0x00010323
+#define ADM_CMD_SET_PP_PARAMS_V5	0x00010328
+#define ADM_CMD_ADD_TOPOLOGIES		0x00010335
+#define ADSP_MEMORY_MAP_SHMEM8_4K_POOL	3
+
+/* Calibration and topology definitions go to the DSP through this buffer */
+#define ADM_CAL_BUF_SIZE		SZ_64K
 
 #define TIMEOUT_MS 1000
 #define RESET_COPP_ID 99
@@ -63,7 +74,32 @@ struct q6adm {
 	struct aprv2_ibasic_rsp_result_t result;
 	struct mutex lock;
 	wait_queue_head_t matrix_map_wait;
+
+	/* shared memory for out-of-band payloads, mapped once in the DSP */
+	struct mutex cal_lock;
+	void *cal_buf;
+	dma_addr_t cal_phys;
+	u32 cal_handle;
+	wait_queue_head_t cal_wait;
+	struct aprv2_ibasic_rsp_result_t cal_result;
 };
+
+/* the payload of the out-of-band commands (set params, add topologies) */
+struct q6adm_cmd_oob_payload {
+	u32 payload_addr_lsw;
+	u32 payload_addr_msw;
+	u32 mem_map_handle;
+	u32 payload_size;
+} __packed;
+
+struct q6adm_cmd_shared_mem_map_regions {
+	u16 mem_pool_id;
+	u16 num_regions;
+	u32 property_flag;
+	u32 shm_addr_lsw;
+	u32 shm_addr_msw;
+	u32 mem_size_bytes;
+} __packed;
 
 struct q6adm_cmd_device_open_v5 {
 	u16 flags;
@@ -231,6 +267,12 @@ static int q6adm_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 			adm->result = *result;
 			wake_up(&adm->matrix_map_wait);
 			break;
+		case ADM_CMD_SHARED_MEM_MAP_REGIONS:
+		case ADM_CMD_SET_PP_PARAMS_V5:
+		case ADM_CMD_ADD_TOPOLOGIES:
+			adm->cal_result = *result;
+			wake_up(&adm->cal_wait);
+			break;
 
 		default:
 			dev_err(&adev->dev, "Unknown Cmd: 0x%x\n",
@@ -238,6 +280,15 @@ static int q6adm_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 			break;
 		}
 		return 0;
+	}
+	case ADM_CMDRSP_SHARED_MEM_MAP_REGIONS: {
+		const u32 *handle = data->payload;
+
+		adm->cal_handle = *handle;
+		adm->cal_result.opcode = hdr->opcode;
+		adm->cal_result.status = 0;
+		wake_up(&adm->cal_wait);
+		break;
 	}
 	case ADM_CMDRSP_DEVICE_OPEN_V5: {
 		struct adm_cmd_rsp_device_open_v5 {
@@ -428,6 +479,151 @@ struct q6copp *q6adm_open(struct device *dev, int port_id, int path, int rate,
 }
 EXPORT_SYMBOL_GPL(q6adm_open);
 
+/* Send a command whose payload is in the calibration buffer; cal_lock held */
+static int q6adm_cal_send(struct q6adm *adm, struct apr_pkt *pkt, u32 rsp_opcode)
+{
+	u32 opcode = pkt->hdr.opcode;
+	int ret;
+
+	adm->cal_result.opcode = 0;
+	adm->cal_result.status = 0;
+	ret = apr_send_pkt(adm->apr, pkt);
+	if (ret < 0)
+		return ret;
+
+	ret = wait_event_timeout(adm->cal_wait,
+				 adm->cal_result.opcode == opcode ||
+				 (rsp_opcode && adm->cal_result.opcode == rsp_opcode),
+				 msecs_to_jiffies(TIMEOUT_MS));
+	if (!ret)
+		return -ETIMEDOUT;
+	if (adm->cal_result.status) {
+		dev_err(adm->dev, "cmd 0x%x: DSP returned error %d\n", opcode,
+			adm->cal_result.status);
+		return -EIO;
+	}
+	return 0;
+}
+
+/* Allocate the calibration buffer and map it in the DSP, once; cal_lock held */
+static int q6adm_cal_map(struct q6adm *adm)
+{
+	struct q6adm_cmd_shared_mem_map_regions *map;
+	int pkt_size = APR_HDR_SIZE + sizeof(*map);
+	struct apr_pkt *pkt;
+	int ret;
+
+	if (adm->cal_buf)
+		return 0;
+
+	adm->cal_buf = dmam_alloc_coherent(adm->dev, ADM_CAL_BUF_SIZE,
+					   &adm->cal_phys, GFP_KERNEL);
+	if (!adm->cal_buf)
+		return -ENOMEM;
+
+	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	pkt = p;
+	map = p + APR_HDR_SIZE;
+	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+					   APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
+	pkt->hdr.pkt_size = pkt_size;
+	pkt->hdr.opcode = ADM_CMD_SHARED_MEM_MAP_REGIONS;
+	map->mem_pool_id = ADSP_MEMORY_MAP_SHMEM8_4K_POOL;
+	map->num_regions = 1;
+	map->shm_addr_lsw = lower_32_bits(adm->cal_phys);
+	map->shm_addr_msw = upper_32_bits(adm->cal_phys);
+	map->mem_size_bytes = ADM_CAL_BUF_SIZE;
+
+	ret = q6adm_cal_send(adm, pkt, ADM_CMDRSP_SHARED_MEM_MAP_REGIONS);
+	if (ret) {
+		dmam_free_coherent(adm->dev, ADM_CAL_BUF_SIZE, adm->cal_buf,
+				   adm->cal_phys);
+		adm->cal_buf = NULL;
+	}
+	return ret;
+}
+
+static int q6adm_cal_oob(struct q6adm *adm, u32 opcode, u32 port, u32 token,
+			 const void *data, size_t size)
+{
+	struct q6adm_cmd_oob_payload *oob;
+	int pkt_size = APR_HDR_SIZE + sizeof(*oob);
+	struct apr_pkt *pkt;
+	int ret;
+
+	if (!size || size > ADM_CAL_BUF_SIZE)
+		return -EINVAL;
+
+	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	mutex_lock(&adm->cal_lock);
+	ret = q6adm_cal_map(adm);
+	if (ret)
+		goto out;
+
+	memcpy(adm->cal_buf, data, size);
+
+	pkt = p;
+	oob = p + APR_HDR_SIZE;
+	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+					   APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
+	pkt->hdr.pkt_size = pkt_size;
+	pkt->hdr.dest_port = port;
+	pkt->hdr.token = token;
+	pkt->hdr.opcode = opcode;
+	oob->payload_addr_lsw = lower_32_bits(adm->cal_phys);
+	oob->payload_addr_msw = upper_32_bits(adm->cal_phys);
+	oob->mem_map_handle = adm->cal_handle;
+	oob->payload_size = size;
+
+	ret = q6adm_cal_send(adm, pkt, 0);
+out:
+	mutex_unlock(&adm->cal_lock);
+	return ret;
+}
+
+/**
+ * q6adm_add_topologies() - define custom COPP topologies in the DSP
+ *
+ * @dev: Pointer to adm child device.
+ * @data: topology definitions, as the DSP takes them
+ * @size: size of @data
+ *
+ * Return: Will be an negative on error or a zero on success.
+ */
+int q6adm_add_topologies(struct device *dev, const void *data, size_t size)
+{
+	struct q6adm *adm = dev_get_drvdata(dev->parent);
+
+	return q6adm_cal_oob(adm, ADM_CMD_ADD_TOPOLOGIES, 0, 0, data, size);
+}
+EXPORT_SYMBOL_GPL(q6adm_add_topologies);
+
+/**
+ * q6adm_set_pp_params() - set parameters of the modules of a copp
+ *
+ * @dev: Pointer to adm child device.
+ * @copp: pointer to previously opened copp
+ * @data: parameter data: module id, param id, size, reserved, then data
+ * @size: size of @data
+ *
+ * Return: Will be an negative on error or a zero on success.
+ */
+int q6adm_set_pp_params(struct device *dev, struct q6copp *copp,
+			const void *data, size_t size)
+{
+	struct q6adm *adm = dev_get_drvdata(dev->parent);
+
+	return q6adm_cal_oob(adm, ADM_CMD_SET_PP_PARAMS_V5, copp->id,
+			     copp->afe_port << 16 | copp->copp_idx, data, size);
+}
+EXPORT_SYMBOL_GPL(q6adm_set_pp_params);
+
 /**
  * q6adm_get_copp_id() - get copp index
  *
@@ -569,6 +765,7 @@ static int q6adm_probe(struct apr_device *adev)
 {
 	struct device *dev = &adev->dev;
 	struct q6adm *adm;
+	int ret;
 
 	adm = devm_kzalloc(dev, sizeof(*adm), GFP_KERNEL);
 	if (!adm)
@@ -580,6 +777,16 @@ static int q6adm_probe(struct apr_device *adev)
 	q6core_get_svc_api_info(adev->svc_id, &adm->ainfo);
 	mutex_init(&adm->lock);
 	init_waitqueue_head(&adm->matrix_map_wait);
+	mutex_init(&adm->cal_lock);
+	init_waitqueue_head(&adm->cal_wait);
+
+	/* the audio heap the DSP is allowed to access, when the DT gives it */
+	ret = of_reserved_mem_device_init(dev);
+	if (ret && ret != -ENODEV)
+		return dev_err_probe(dev, ret, "reserved memory\n");
+	ret = dma_coerce_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (ret)
+		return ret;
 
 	INIT_LIST_HEAD(&adm->copps_list);
 	spin_lock_init(&adm->copps_list_lock);

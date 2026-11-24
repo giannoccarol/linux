@@ -23,5 +23,8 @@ int q6adm_close(struct device *dev, struct q6copp *copp);
 int q6adm_get_copp_id(struct q6copp *copp);
 int q6adm_matrix_map(struct device *dev, int path,
 		     struct route_payload payload_map, int perf_mode);
+int q6adm_add_topologies(struct device *dev, const void *data, size_t size);
+int q6adm_set_pp_params(struct device *dev, struct q6copp *copp,
+			const void *data, size_t size);
 
 #endif /* __Q6_ADM_V2_H__ */

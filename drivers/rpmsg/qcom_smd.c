@@ -12,10 +12,13 @@
 #include <linux/of_irq.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeirq.h>
+#include <linux/pm_wakeup.h>
 #include <linux/regmap.h>
 #include <linux/sched.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
+#include <linux/suspend.h>
 #include <linux/soc/qcom/smem.h>
 #include <linux/wait.h>
 #include <linux/rpmsg.h>
@@ -112,6 +115,7 @@ static const struct {
  * @new_channel_event:	wait queue for new channel events
  * @scan_work:		work item for discovering new channels
  * @state_work:		work item for edge state changes
+ * @pm_nb:		notifier for keeping the system up after this edge woke it
  */
 struct qcom_smd_edge {
 	struct device dev;
@@ -123,6 +127,8 @@ struct qcom_smd_edge {
 	unsigned remote_pid;
 
 	int irq;
+	bool wakeup;
+	struct notifier_block pm_nb;
 
 	struct regmap *ipc_regmap;
 	int ipc_offset;
@@ -675,6 +681,39 @@ static irqreturn_t qcom_smd_edge_intr(int irq, void *data)
 		schedule_work(&edge->state_work);
 
 	return IRQ_HANDLED;
+}
+
+/*
+ * Long enough for the message that woke the system to travel from the edge
+ * interrupt to the client that takes its own wakeup source for it, before
+ * suspend is tried again.
+ */
+#define SMD_WAKEUP_MS	500
+
+/*
+ * The wakeup source is a child device of the edge, so it has to go before the
+ * children of the edge are removed as rpmsg devices.
+ */
+static void qcom_smd_edge_wakeup_remove(struct qcom_smd_edge *edge)
+{
+	if (!edge->wakeup)
+		return;
+
+	unregister_pm_notifier(&edge->pm_nb);
+	dev_pm_clear_wake_irq(&edge->dev);
+	device_init_wakeup(&edge->dev, false);
+	edge->wakeup = false;
+}
+
+static int qcom_smd_edge_pm_notify(struct notifier_block *nb,
+				   unsigned long action, void *data)
+{
+	struct qcom_smd_edge *edge = container_of(nb, struct qcom_smd_edge, pm_nb);
+
+	if (action == PM_POST_SUSPEND && pm_wakeup_irq() == edge->irq)
+		pm_wakeup_dev_event(&edge->dev, SMD_WAKEUP_MS, false);
+
+	return NOTIFY_DONE;
 }
 
 /*
@@ -1418,9 +1457,18 @@ static int qcom_smd_parse_edge(struct device *dev,
 		goto put_node;
 	}
 
+	/*
+	 * A wakeup edge is suspended with the other device interrupts and only
+	 * armed for wakeup, so messages the remote sends while the system is
+	 * going down are handled as usual and only those arriving once it is
+	 * asleep wake it up.
+	 */
+	edge->wakeup = of_property_read_bool(node, "wakeup-source");
+
 	ret = devm_request_irq(dev, irq,
 			       qcom_smd_edge_intr,
-			       IRQF_TRIGGER_RISING | IRQF_NO_SUSPEND,
+			       IRQF_TRIGGER_RISING |
+			       (edge->wakeup ? 0 : IRQF_NO_SUSPEND),
 			       node->name, edge);
 	if (ret) {
 		dev_err(dev, "failed to request smd irq\n");
@@ -1428,6 +1476,16 @@ static int qcom_smd_parse_edge(struct device *dev,
 	}
 
 	edge->irq = irq;
+
+	if (edge->wakeup) {
+		device_init_wakeup(dev, true);
+		ret = dev_pm_set_wake_irq(dev, irq);
+		if (ret) {
+			dev_err(dev, "failed to set up wake irq\n");
+			device_init_wakeup(dev, false);
+			goto put_node;
+		}
+	}
 
 	return 0;
 
@@ -1515,11 +1573,20 @@ struct qcom_smd_edge *qcom_smd_register_edge(struct device *parent,
 		goto unregister_dev;
 	}
 
+	if (edge->wakeup) {
+		edge->pm_nb.notifier_call = qcom_smd_edge_pm_notify;
+		register_pm_notifier(&edge->pm_nb);
+	}
+
 	schedule_work(&edge->scan_work);
 
 	return edge;
 
 unregister_dev:
+	if (edge->wakeup) {
+		dev_pm_clear_wake_irq(&edge->dev);
+		device_init_wakeup(&edge->dev, false);
+	}
 	if (!IS_ERR_OR_NULL(edge->mbox_chan))
 		mbox_free_channel(edge->mbox_chan);
 
@@ -1542,6 +1609,8 @@ static int qcom_smd_remove_device(struct device *dev, void *data)
 void qcom_smd_unregister_edge(struct qcom_smd_edge *edge)
 {
 	int ret;
+
+	qcom_smd_edge_wakeup_remove(edge);
 
 	disable_irq(edge->irq);
 	cancel_work_sync(&edge->scan_work);

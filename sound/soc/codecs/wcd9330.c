@@ -142,7 +142,7 @@ static const struct wcd9330_slim_ch wcd9330_rx_chs[TOMTOM_RX_MAX] = {
 };
 
 /* 3.10 wcd9330.c: digital_gain / line_gain */
-static const DECLARE_TLV_DB_SCALE(digital_gain, 0, 1, 0);
+static const DECLARE_TLV_DB_SCALE(digital_gain, -8400, 100, -8400);
 static const DECLARE_TLV_DB_SCALE(line_gain, 0, 700, 1);
 static const DECLARE_TLV_DB_SCALE(analog_gain, 0, 25, 1);
 
@@ -956,16 +956,16 @@ static const struct snd_kcontrol_new hphl_switch[] = {
 };
 
 static const struct snd_kcontrol_new wcd9330_snd_controls[] = {
-	SOC_SINGLE_SX_TLV("RX1 Digital Volume", TOMTOM_A_CDC_RX1_VOL_CTL_B2_CTL,
-			  0, -84, 124, digital_gain),
-	SOC_SINGLE_SX_TLV("RX2 Digital Volume", TOMTOM_A_CDC_RX2_VOL_CTL_B2_CTL,
-			  0, -84, 124, digital_gain),
-	SOC_SINGLE_SX_TLV("DEC3 Volume", TOMTOM_A_CDC_TX1_VOL_CTL_GAIN + 8 * 2,
-			  0, -84, 124, digital_gain),
-	SOC_SINGLE_SX_TLV("DEC4 Volume", TOMTOM_A_CDC_TX1_VOL_CTL_GAIN + 8 * 3,
-			  0, -84, 124, digital_gain),
-	SOC_SINGLE_SX_TLV("DEC5 Volume", TOMTOM_A_CDC_TX1_VOL_CTL_GAIN + 8 * 4,
-			  0, -84, 124, digital_gain),
+	SOC_SINGLE_S8_TLV("RX1 Digital Volume", TOMTOM_A_CDC_RX1_VOL_CTL_B2_CTL,
+			  -84, 40, digital_gain),
+	SOC_SINGLE_S8_TLV("RX2 Digital Volume", TOMTOM_A_CDC_RX2_VOL_CTL_B2_CTL,
+			  -84, 40, digital_gain),
+	SOC_SINGLE_S8_TLV("DEC3 Volume", TOMTOM_A_CDC_TX1_VOL_CTL_GAIN + 8 * 2,
+			  -84, 40, digital_gain),
+	SOC_SINGLE_S8_TLV("DEC4 Volume", TOMTOM_A_CDC_TX1_VOL_CTL_GAIN + 8 * 3,
+			  -84, 40, digital_gain),
+	SOC_SINGLE_S8_TLV("DEC5 Volume", TOMTOM_A_CDC_TX1_VOL_CTL_GAIN + 8 * 4,
+			  -84, 40, digital_gain),
 	SOC_SINGLE_TLV("ADC2 Volume", TOMTOM_A_TX_2_GAIN, 2, 19, 0, analog_gain),
 	SOC_SINGLE_TLV("ADC3 Volume", TOMTOM_A_TX_3_GAIN, 2, 19, 0, analog_gain),
 	SOC_SINGLE_TLV("ADC4 Volume", TOMTOM_A_TX_4_GAIN, 2, 19, 0, analog_gain),

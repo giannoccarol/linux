@@ -748,6 +748,45 @@ static const struct venus_resources msm8939_res = {
 	.enc_nodename = "video-encoder",
 };
 
+static const struct freq_tbl msm8994_freq_table[] = {
+	{ 979200, 465000000 },	/* 4k UHD @ 30 + 1080p @ 30 */
+	{ 783360, 465000000 },	/* 4k UHD @ 24 + 1080p @ 30 */
+	{ 489600, 240000000 },	/* 1080p @ 60 */
+	{ 244800, 133330000 },	/* 1080p @ 30 */
+};
+
+static const struct reg_val msm8994_reg_preset[] = {
+	{ 0x800d8, 0x00000707 },
+	{ 0xe0020, 0x55555556 },
+	{ 0xe0024, 0x55555556 },
+	{ 0x80124, 0x00000003 },
+};
+
+static const struct venus_resources msm8994_res = {
+	.freq_tbl = msm8994_freq_table,
+	.freq_tbl_size = ARRAY_SIZE(msm8994_freq_table),
+	.reg_tbl = msm8994_reg_preset,
+	.reg_tbl_size = ARRAY_SIZE(msm8994_reg_preset),
+	.clks = { "core", "iface", "bus", "ocmem" },
+	.clks_num = 4,
+	.vcodec_clks = { "vcodec0_core", "vcodec1_core", "vcodec2_core" },
+	.vcodec_clks_num = 3,
+	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0", "vcodec1", "vcodec2" },
+	.vcodec_pmdomains_num = 4,
+	.max_load = 1281600, /* 4k UHD @ 30 + 1080p @ 30 */
+	.hfi_version = HFI_VERSION_1XX,
+	.vmem_id = VIDC_RESOURCE_NONE,
+	.vmem_size = 0,
+	.vmem_addr = 0,
+	.dma_mask = 0xddc00000 - 1,
+	.fwname = "qcom/venus-1.8/venus.mbn",
+	.regs_hold_iommu = true,
+	.dec_codec_blacklist = HFI_VIDEO_CODEC_SPARK,
+	.enc_codec_blacklist = HFI_VIDEO_CODEC_HEVC,
+	.dec_nodename = "video-decoder",
+	.enc_nodename = "video-encoder",
+};
+
 static const struct freq_tbl msm8996_freq_table[] = {
 	{ 1944000, 520000000 },	/* 4k UHD @ 60 (decode only) */
 	{  972000, 520000000 },	/* 4k UHD @ 30 */
@@ -1189,6 +1228,7 @@ static const struct venus_resources qcm2290_res = {
 static const struct of_device_id venus_dt_match[] = {
 	{ .compatible = "qcom,msm8916-venus", .data = &msm8916_res, },
 	{ .compatible = "qcom,msm8939-venus", .data = &msm8939_res, },
+	{ .compatible = "qcom,msm8994-venus", .data = &msm8994_res, },
 	{ .compatible = "qcom,msm8996-venus", .data = &msm8996_res, },
 	{ .compatible = "qcom,msm8998-venus", .data = &msm8998_res, },
 	{ .compatible = "qcom,qcm2290-venus", .data = &qcm2290_res, },

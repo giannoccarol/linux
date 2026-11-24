@@ -9,6 +9,8 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
+#include <linux/sizes.h>
+#include <linux/uaccess.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
 #include <sound/pcm.h>
@@ -78,10 +80,41 @@ struct q6asm_dai_rtd {
 	bool notify_on_drain;
 };
 
+#define Q6ASM_CAL_MAGIC		0x4c414351	/* "QCAL" */
+#define Q6ASM_CAL_MAX		SZ_4K
+#define Q6ASM_DAI_CAL_MAX	16
+
+/* "ASM Calibration" control: this header, then size bytes of parameters */
+struct q6asm_dai_cal_hdr {
+	__le32 magic;
+	__le32 fe;		/* front end (MultiMedia) dai id */
+	__le32 topology;	/* stream topology, 0 for none */
+	__le32 size;		/* stream set-parameters payload */
+} __packed;
+
+/*
+ * Calibration of a front end's streams, from the device's calibration
+ * database: the topology to open them with and the parameters to set after.
+ */
+struct q6asm_dai_cal {
+	u32 topology;
+	void *data;
+	size_t size;
+};
+
 struct q6asm_dai_data {
 	struct snd_soc_dai_driver *dais;
 	int num_dais;
 	long long int sid;
+	struct device *dev;
+	struct mutex cal_lock;
+	struct q6asm_dai_cal cal[Q6ASM_DAI_CAL_MAX];
+	/* custom topology definitions, given to the DSP before the next open */
+	void *topologies;
+	size_t topologies_size;
+	bool topologies_sent;
+	void *top_buf;
+	dma_addr_t top_phys;
 };
 
 static const struct snd_pcm_hardware q6asm_dai_hardware_capture = {
@@ -203,6 +236,56 @@ static void event_handler(uint32_t opcode, uint32_t token,
 	}
 }
 
+/* Give the DSP the custom topologies, once; take the front end's topology */
+static u32 q6asm_dai_cal_topology(struct q6asm_dai_data *pdata,
+				  struct q6asm_dai_rtd *prtd, int fe, int dir)
+{
+	u32 topology = 0;
+	int ret;
+
+	guard(mutex)(&pdata->cal_lock);
+	if (pdata->topologies && !pdata->topologies_sent) {
+		memcpy(pdata->top_buf, pdata->topologies, pdata->topologies_size);
+		ret = q6asm_add_topologies(prtd->audio_client, dir,
+					   pdata->top_phys,
+					   pdata->topologies_size);
+		if (ret)
+			dev_warn(pdata->dev, "custom topologies not added: %d\n",
+				 ret);
+		pdata->topologies_sent = true;
+	}
+	if (fe >= 0 && fe < Q6ASM_DAI_CAL_MAX)
+		topology = pdata->cal[fe].topology;
+	return topology;
+}
+
+static void q6asm_dai_cal_params(struct q6asm_dai_data *pdata,
+				 struct q6asm_dai_rtd *prtd, int fe)
+{
+	struct q6asm_dai_cal *cal;
+
+	if (fe < 0 || fe >= Q6ASM_DAI_CAL_MAX)
+		return;
+
+	guard(mutex)(&pdata->cal_lock);
+	cal = &pdata->cal[fe];
+	if (cal->size &&
+	    q6asm_stream_set_pp_params(prtd->audio_client, prtd->stream_id,
+				       cal->data, cal->size))
+		dev_warn(pdata->dev, "front end %d: calibration not applied\n",
+			 fe);
+}
+
+static int q6asm_dai_open_pcm(struct q6asm_dai_rtd *prtd, int dir)
+{
+	if (dir == SNDRV_PCM_STREAM_PLAYBACK)
+		return q6asm_open_write(prtd->audio_client, prtd->stream_id,
+					FORMAT_LINEAR_PCM, 0,
+					prtd->bits_per_sample, false);
+	return q6asm_open_read(prtd->audio_client, prtd->stream_id,
+			       FORMAT_LINEAR_PCM, prtd->bits_per_sample);
+}
+
 static int q6asm_dai_prepare(struct snd_soc_component *component,
 			     struct snd_pcm_substream *substream)
 {
@@ -211,6 +294,7 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 	struct q6asm_dai_rtd *prtd = runtime->private_data;
 	struct q6asm_dai_data *pdata;
 	struct device *dev = component->dev;
+	u32 topology;
 	int ret, i;
 
 	pdata = snd_soc_component_get_drvdata(component);
@@ -245,6 +329,9 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 		prtd->state = Q6ASM_STREAM_STOPPED;
 	}
 
+	topology = q6asm_dai_cal_topology(pdata, prtd, soc_prtd->dai_link->id,
+					  substream->stream);
+
 	ret = q6asm_map_memory_regions(substream->stream, prtd->audio_client,
 				       prtd->phys,
 				       (prtd->pcm_size / prtd->periods),
@@ -256,20 +343,23 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 		return -ENOMEM;
 	}
 
-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
-		ret = q6asm_open_write(prtd->audio_client, prtd->stream_id,
-				       FORMAT_LINEAR_PCM,
-				       0, prtd->bits_per_sample, false);
-	} else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
-		ret = q6asm_open_read(prtd->audio_client, prtd->stream_id,
-				      FORMAT_LINEAR_PCM,
-				      prtd->bits_per_sample);
+	q6asm_audio_client_set_topology(prtd->audio_client, topology);
+	ret = q6asm_dai_open_pcm(prtd, substream->stream);
+	if (ret < 0 && topology) {
+		/* the calibration must not cost the stream */
+		dev_warn(dev, "topology %#x refused, opening without\n",
+			 topology);
+		q6asm_audio_client_set_topology(prtd->audio_client, 0);
+		ret = q6asm_dai_open_pcm(prtd, substream->stream);
 	}
 
 	if (ret < 0) {
 		dev_err(dev, "%s: q6asm_open_write failed\n", __func__);
 		goto open_err;
 	}
+
+	if (topology)
+		q6asm_dai_cal_params(pdata, prtd, soc_prtd->dai_link->id);
 
 	prtd->session_id = q6asm_get_session_id(prtd->audio_client);
 	ret = q6routing_stream_open(soc_prtd->dai_link->id, LEGACY_PCM_MODE,
@@ -1219,6 +1309,83 @@ static const struct snd_soc_dapm_widget q6asm_dapm_widgets[] = {
 	SND_SOC_DAPM_AIF_OUT("MM_UL8", "MultiMedia8 Capture", 0, SND_SOC_NOPM, 0, 0),
 };
 
+static int q6asm_dai_cal_put(struct snd_kcontrol *kcontrol,
+			     const unsigned int __user *bytes, unsigned int size)
+{
+	struct snd_soc_component *comp = snd_kcontrol_chip(kcontrol);
+	struct q6asm_dai_data *pdata = snd_soc_component_get_drvdata(comp);
+	struct q6asm_dai_cal_hdr hdr;
+	struct q6asm_dai_cal *cal;
+	void *data = NULL;
+	u32 fe, len;
+
+	if (size < sizeof(hdr) || copy_from_user(&hdr, bytes, sizeof(hdr)))
+		return -EINVAL;
+
+	fe = le32_to_cpu(hdr.fe);
+	len = le32_to_cpu(hdr.size);
+	if (le32_to_cpu(hdr.magic) != Q6ASM_CAL_MAGIC ||
+	    fe >= Q6ASM_DAI_CAL_MAX || len > size - sizeof(hdr))
+		return -EINVAL;
+
+	if (len) {
+		data = memdup_user((const void __user *)bytes + sizeof(hdr), len);
+		if (IS_ERR(data))
+			return PTR_ERR(data);
+	}
+
+	/* streams open from now on use it */
+	guard(mutex)(&pdata->cal_lock);
+	cal = &pdata->cal[fe];
+	kfree(cal->data);
+	cal->topology = le32_to_cpu(hdr.topology);
+	cal->data = data;
+	cal->size = len;
+
+	return 0;
+}
+
+static int q6asm_dai_topologies_put(struct snd_kcontrol *kcontrol,
+				    const unsigned int __user *bytes,
+				    unsigned int size)
+{
+	struct snd_soc_component *comp = snd_kcontrol_chip(kcontrol);
+	struct q6asm_dai_data *pdata = snd_soc_component_get_drvdata(comp);
+	void *data;
+
+	if (!size || size > Q6ASM_CAL_MAX)
+		return -EINVAL;
+
+	data = memdup_user(bytes, size);
+	if (IS_ERR(data))
+		return PTR_ERR(data);
+
+	guard(mutex)(&pdata->cal_lock);
+	if (!pdata->top_buf) {
+		pdata->top_buf = dmam_alloc_coherent(pdata->dev, Q6ASM_CAL_MAX,
+						     &pdata->top_phys,
+						     GFP_KERNEL);
+		if (!pdata->top_buf) {
+			kfree(data);
+			return -ENOMEM;
+		}
+	}
+	kfree(pdata->topologies);
+	pdata->topologies = data;
+	pdata->topologies_size = size;
+	pdata->topologies_sent = false;
+
+	return 0;
+}
+
+static const struct snd_kcontrol_new q6asm_dai_controls[] = {
+	SND_SOC_BYTES_TLV("ASM Calibration",
+			  sizeof(struct q6asm_dai_cal_hdr) + Q6ASM_CAL_MAX,
+			  NULL, q6asm_dai_cal_put),
+	SND_SOC_BYTES_TLV("ASM Custom Topologies", Q6ASM_CAL_MAX,
+			  NULL, q6asm_dai_topologies_put),
+};
+
 static const struct snd_soc_component_driver q6asm_fe_dai_component = {
 	.name			= DRV_NAME,
 	.open			= q6asm_dai_open,
@@ -1232,6 +1399,8 @@ static const struct snd_soc_component_driver q6asm_fe_dai_component = {
 	.compress_ops		= &q6asm_dai_compress_ops,
 	.dapm_widgets		= q6asm_dapm_widgets,
 	.num_dapm_widgets	= ARRAY_SIZE(q6asm_dapm_widgets),
+	.controls		= q6asm_dai_controls,
+	.num_controls		= ARRAY_SIZE(q6asm_dai_controls),
 	.legacy_dai_naming	= 1,
 };
 
@@ -1305,6 +1474,16 @@ static int of_q6asm_parse_dai_data(struct device *dev,
 static phys_addr_t q6asm_granted_heap;
 static size_t q6asm_granted_heap_size;
 
+static void q6asm_dai_free_cal(void *data)
+{
+	struct q6asm_dai_data *pdata = data;
+	int i;
+
+	for (i = 0; i < Q6ASM_DAI_CAL_MAX; i++)
+		kfree(pdata->cal[i].data);
+	kfree(pdata->topologies);
+}
+
 static int q6asm_dai_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1361,6 +1540,12 @@ static int q6asm_dai_probe(struct platform_device *pdev)
 		}
 		rc = 0;
 	}
+
+	pdata->dev = dev;
+	mutex_init(&pdata->cal_lock);
+	rc = devm_add_action(dev, q6asm_dai_free_cal, pdata);
+	if (rc)
+		return rc;
 
 	dev_set_drvdata(dev, pdata);
 

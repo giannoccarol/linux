@@ -7,6 +7,8 @@
 #include <linux/init.h>
 #include <linux/err.h>
 #include <linux/module.h>
+#include <linux/uaccess.h>
+#include <linux/sizes.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/bitops.h>
@@ -367,9 +369,31 @@ struct session_data {
 	struct q6copp *copps[MAX_COPPS_PER_PORT];
 };
 
+/*
+ * Calibration of the COPPs of a port, from the device's calibration database:
+ * the topology to open them with and the parameters to set after.
+ */
+struct port_cal {
+	u32 topology;
+	void *data;
+	size_t size;
+};
+
+#define Q6ROUTING_CAL_MAGIC	0x4c414351	/* "QCAL" */
+#define Q6ROUTING_CAL_MAX	SZ_64K
+
+/* "ADM Calibration" control: this header, then size bytes of parameters */
+struct q6routing_cal_hdr {
+	__le32 magic;
+	__le32 port;		/* back end (AFE port) id */
+	__le32 topology;	/* COPP topology, 0 for none */
+	__le32 size;		/* ADM set-parameters payload */
+} __packed;
+
 struct msm_routing_data {
 	struct session_data sessions[MAX_SESSIONS];
 	struct session_data port_data[AFE_MAX_PORTS];
+	struct port_cal cal[AFE_MAX_PORTS];
 	struct device *dev;
 	struct mutex lock;
 };
@@ -390,6 +414,7 @@ static struct msm_routing_data *routing_data;
 static int q6routing_session_map(struct session_data *session, int stream_id)
 {
 	struct session_data *pdata = &routing_data->port_data[session->port_id];
+	struct port_cal *cal = &routing_data->cal[session->port_id];
 	struct route_payload payload;
 	struct q6copp *copp;
 	int j, copp_idx, num_copps = 0;
@@ -402,10 +427,16 @@ static int q6routing_session_map(struct session_data *session, int stream_id)
 	payload.num_copps = 0; /* only RX needs to use payload */
 	copp = q6adm_open(routing_data->dev, session->port_id,
 			  session->path_type, session->sample_rate,
-			  session->channels, NULL_COPP_TOPOLOGY,
+			  session->channels,
+			  cal->topology ?: NULL_COPP_TOPOLOGY,
 			  session->perf_mode, session->bits_per_sample, 0, 0);
 	if (IS_ERR_OR_NULL(copp))
 		return -EINVAL;
+
+	if (cal->size &&
+	    q6adm_set_pp_params(routing_data->dev, copp, cal->data, cal->size))
+		dev_warn(routing_data->dev, "port %d: calibration not applied\n",
+			 session->port_id);
 
 	copp_idx = q6adm_get_copp_id(copp);
 	set_bit(copp_idx, &session->copp_map);
@@ -1202,6 +1233,81 @@ static int routing_hw_params(struct snd_soc_component *component,
 	return 0;
 }
 
+static int q6routing_cal_put(struct snd_kcontrol *kcontrol,
+			     const unsigned int __user *bytes, unsigned int size)
+{
+	struct q6routing_cal_hdr hdr;
+	struct port_cal *cal;
+	void *data = NULL;
+	u32 port, len;
+	int i, j;
+
+	if (size < sizeof(hdr) || copy_from_user(&hdr, bytes, sizeof(hdr)))
+		return -EINVAL;
+
+	port = le32_to_cpu(hdr.port);
+	len = le32_to_cpu(hdr.size);
+	if (le32_to_cpu(hdr.magic) != Q6ROUTING_CAL_MAGIC ||
+	    port >= AFE_MAX_PORTS || len > size - sizeof(hdr))
+		return -EINVAL;
+
+	if (len) {
+		data = memdup_user((const void __user *)bytes + sizeof(hdr), len);
+		if (IS_ERR(data))
+			return PTR_ERR(data);
+	}
+
+	mutex_lock(&routing_data->lock);
+	cal = &routing_data->cal[port];
+	kfree(cal->data);
+	cal->topology = le32_to_cpu(hdr.topology);
+	cal->data = data;
+	cal->size = len;
+
+	/* the topology waits for the next open; the parameters apply now too */
+	for (i = 0; len && i < MAX_SESSIONS; i++) {
+		struct session_data *session = &routing_data->sessions[i];
+
+		if (session->port_id != port || session->fedai_id == -1)
+			continue;
+		for_each_set_bit(j, &session->copp_map, MAX_COPPS_PER_PORT)
+			if (session->copps[j])
+				q6adm_set_pp_params(routing_data->dev,
+						    session->copps[j], data, len);
+	}
+	mutex_unlock(&routing_data->lock);
+
+	return 0;
+}
+
+static int q6routing_topologies_put(struct snd_kcontrol *kcontrol,
+				    const unsigned int __user *bytes,
+				    unsigned int size)
+{
+	void *data;
+	int ret;
+
+	if (!size)
+		return -EINVAL;
+
+	data = memdup_user(bytes, size);
+	if (IS_ERR(data))
+		return PTR_ERR(data);
+
+	ret = q6adm_add_topologies(routing_data->dev, data, size);
+	kfree(data);
+
+	return ret;
+}
+
+static const struct snd_kcontrol_new q6routing_controls[] = {
+	SND_SOC_BYTES_TLV("ADM Calibration",
+			  sizeof(struct q6routing_cal_hdr) + Q6ROUTING_CAL_MAX,
+			  NULL, q6routing_cal_put),
+	SND_SOC_BYTES_TLV("ADM Custom Topologies", Q6ROUTING_CAL_MAX,
+			  NULL, q6routing_topologies_put),
+};
+
 static int msm_routing_probe(struct snd_soc_component *c)
 {
 	int i;
@@ -1232,6 +1338,8 @@ static const struct snd_soc_component_driver msm_soc_routing_component = {
 	.probe = msm_routing_probe,
 	.name = DRV_NAME,
 	.hw_params = routing_hw_params,
+	.controls = q6routing_controls,
+	.num_controls = ARRAY_SIZE(q6routing_controls),
 	.dapm_widgets = msm_qdsp6_widgets,
 	.num_dapm_widgets = ARRAY_SIZE(msm_qdsp6_widgets),
 	.dapm_routes = intercon,
@@ -1259,6 +1367,10 @@ static int q6pcm_routing_probe(struct platform_device *pdev)
 
 static void q6pcm_routing_remove(struct platform_device *pdev)
 {
+	int i;
+
+	for (i = 0; i < AFE_MAX_PORTS; i++)
+		kfree(routing_data->cal[i].data);
 	kfree(routing_data);
 	routing_data = NULL;
 }

@@ -955,6 +955,147 @@ static const struct snd_kcontrol_new hphl_switch[] = {
 	SOC_DAPM_SINGLE("Switch", TOMTOM_A_RX_HPH_L_DAC_CTL, 6, 1, 0)
 };
 
+/* 3.10 wcd9330.c: two IIR filters of five biquad bands, used for sidetone */
+enum { IIR1 = 0, IIR2 };
+enum { BAND1 = 0, BAND2, BAND3, BAND4, BAND5, BAND_MAX };
+
+struct wcd9330_iir_band {
+	unsigned int iir;
+	unsigned int band;
+};
+
+/* b0, b1, b2, a1, a2 of a band: Q2.28, the top two bits are reserved */
+#define WCD9330_IIR_COEFF_MAX	0x3fffffff
+
+static u32 wcd9330_get_iir_coeff(struct snd_soc_component *comp,
+				 unsigned int iir, unsigned int band,
+				 unsigned int coeff)
+{
+	u16 ptr = TOMTOM_A_CDC_IIR1_COEF_B1_CTL + 16 * iir;
+	u16 data = TOMTOM_A_CDC_IIR1_COEF_B2_CTL + 16 * iir;
+	unsigned int i;
+	u32 val = 0;
+
+	/* the pointer moves on writes only: set it for each byte read */
+	for (i = 0; i < sizeof(u32); i++) {
+		snd_soc_component_write(comp, ptr,
+			((band * BAND_MAX + coeff) * sizeof(u32) + i) & 0x7f);
+		val |= snd_soc_component_read(comp, data) << (8 * i);
+	}
+	return val & WCD9330_IIR_COEFF_MAX;
+}
+
+static int wcd9330_iir_band_info(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = BAND_MAX;
+	uinfo->value.integer.min = 0;
+	uinfo->value.integer.max = WCD9330_IIR_COEFF_MAX;
+	return 0;
+}
+
+static int wcd9330_iir_band_get(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *comp = snd_kcontrol_chip(kcontrol);
+	struct wcd9330_iir_band *b = (void *)kcontrol->private_value;
+	unsigned int i;
+
+	for (i = 0; i < BAND_MAX; i++)
+		ucontrol->value.integer.value[i] =
+			wcd9330_get_iir_coeff(comp, b->iir, b->band, i);
+	return 0;
+}
+
+static int wcd9330_iir_band_put(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *comp = snd_kcontrol_chip(kcontrol);
+	struct wcd9330_iir_band *b = (void *)kcontrol->private_value;
+	u16 data = TOMTOM_A_CDC_IIR1_COEF_B2_CTL + 16 * b->iir;
+	unsigned int i, j;
+
+	for (i = 0; i < BAND_MAX; i++)
+		if (ucontrol->value.integer.value[i] < 0 ||
+		    ucontrol->value.integer.value[i] > WCD9330_IIR_COEFF_MAX)
+			return -EINVAL;
+
+	/* each data write moves the pointer to the next byte */
+	snd_soc_component_write(comp, TOMTOM_A_CDC_IIR1_COEF_B1_CTL + 16 * b->iir,
+				(b->band * BAND_MAX * sizeof(u32)) & 0x7f);
+	for (i = 0; i < BAND_MAX; i++) {
+		u32 v = ucontrol->value.integer.value[i];
+
+		for (j = 0; j < sizeof(u32); j++)
+			snd_soc_component_write(comp, data, (v >> (8 * j)) & 0xff);
+	}
+	return 1;
+}
+
+#define WCD9330_IIR_BAND(xname, i, b) {					\
+	.iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = xname,		\
+	.info = wcd9330_iir_band_info,					\
+	.get = wcd9330_iir_band_get, .put = wcd9330_iir_band_put,	\
+	.private_value = (unsigned long)&(struct wcd9330_iir_band) {	\
+		.iir = i, .band = b,					\
+	},								\
+}
+
+static const char * const iir_inp1_text[] = {
+	"ZERO", "DEC1", "DEC2", "DEC3", "DEC4", "DEC5", "DEC6", "DEC7", "DEC8",
+	"DEC9", "DEC10", "RX1", "RX2", "RX3", "RX4", "RX5", "RX6", "RX7"
+};
+
+static const struct soc_enum iir1_inp1_enum =
+	SOC_ENUM_SINGLE(TOMTOM_A_CDC_CONN_EQ1_B1_CTL, 0, 18, iir_inp1_text);
+static const struct soc_enum iir2_inp1_enum =
+	SOC_ENUM_SINGLE(TOMTOM_A_CDC_CONN_EQ2_B1_CTL, 0, 18, iir_inp1_text);
+
+static const struct snd_kcontrol_new iir1_inp1_mux =
+	SOC_DAPM_ENUM("IIR1 INP1 Mux", iir1_inp1_enum);
+static const struct snd_kcontrol_new iir2_inp1_mux =
+	SOC_DAPM_ENUM("IIR2 INP1 Mux", iir2_inp1_enum);
+
+static const char * const rx_mix2_text[] = {
+	"ZERO", "SRC1", "SRC2", "IIR1", "IIR2"
+};
+
+static const struct soc_enum rx1_mix2_inp1_enum =
+	SOC_ENUM_SINGLE(TOMTOM_A_CDC_CONN_RX1_B3_CTL, 0, 5, rx_mix2_text);
+static const struct soc_enum rx1_mix2_inp2_enum =
+	SOC_ENUM_SINGLE(TOMTOM_A_CDC_CONN_RX1_B3_CTL, 3, 5, rx_mix2_text);
+static const struct soc_enum rx2_mix2_inp1_enum =
+	SOC_ENUM_SINGLE(TOMTOM_A_CDC_CONN_RX2_B3_CTL, 0, 5, rx_mix2_text);
+static const struct soc_enum rx2_mix2_inp2_enum =
+	SOC_ENUM_SINGLE(TOMTOM_A_CDC_CONN_RX2_B3_CTL, 3, 5, rx_mix2_text);
+
+static const struct snd_kcontrol_new rx1_mix2_inp1_mux =
+	SOC_DAPM_ENUM("RX1 MIX2 INP1 Mux", rx1_mix2_inp1_enum);
+static const struct snd_kcontrol_new rx1_mix2_inp2_mux =
+	SOC_DAPM_ENUM("RX1 MIX2 INP2 Mux", rx1_mix2_inp2_enum);
+static const struct snd_kcontrol_new rx2_mix2_inp1_mux =
+	SOC_DAPM_ENUM("RX2 MIX2 INP1 Mux", rx2_mix2_inp1_enum);
+static const struct snd_kcontrol_new rx2_mix2_inp2_mux =
+	SOC_DAPM_ENUM("RX2 MIX2 INP2 Mux", rx2_mix2_inp2_enum);
+
+/*
+ * 3.10 tomtom_codec_set_iir_gain: a gain written while the filter is
+ * stopped does not take effect, so write the input gains again.
+ */
+static int wcd9330_iir_event(struct snd_soc_dapm_widget *w,
+			     struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	u16 gain = TOMTOM_A_CDC_IIR1_GAIN_B1_CTL + 16 * w->shift;
+	unsigned int i;
+
+	for (i = 0; i < 4; i++)
+		snd_soc_component_write(comp, gain + i,
+				snd_soc_component_read(comp, gain + i));
+	return 0;
+}
+
 static const struct snd_kcontrol_new wcd9330_snd_controls[] = {
 	SOC_SINGLE_S8_TLV("RX1 Digital Volume", TOMTOM_A_CDC_RX1_VOL_CTL_B2_CTL,
 			  -84, 40, digital_gain),
@@ -971,6 +1112,31 @@ static const struct snd_kcontrol_new wcd9330_snd_controls[] = {
 	SOC_SINGLE_TLV("ADC4 Volume", TOMTOM_A_TX_4_GAIN, 2, 19, 0, analog_gain),
 	SOC_SINGLE_TLV("HPHL Volume", TOMTOM_A_RX_HPH_L_GAIN, 0, 20, 1, line_gain),
 	SOC_SINGLE_TLV("HPHR Volume", TOMTOM_A_RX_HPH_R_GAIN, 0, 20, 1, line_gain),
+
+	SOC_SINGLE_S8_TLV("IIR1 INP1 Volume", TOMTOM_A_CDC_IIR1_GAIN_B1_CTL,
+			  -84, 40, digital_gain),
+	SOC_SINGLE_S8_TLV("IIR2 INP1 Volume", TOMTOM_A_CDC_IIR2_GAIN_B1_CTL,
+			  -84, 40, digital_gain),
+	SOC_SINGLE("IIR1 Enable Band1", TOMTOM_A_CDC_IIR1_CTL, BAND1, 1, 0),
+	SOC_SINGLE("IIR1 Enable Band2", TOMTOM_A_CDC_IIR1_CTL, BAND2, 1, 0),
+	SOC_SINGLE("IIR1 Enable Band3", TOMTOM_A_CDC_IIR1_CTL, BAND3, 1, 0),
+	SOC_SINGLE("IIR1 Enable Band4", TOMTOM_A_CDC_IIR1_CTL, BAND4, 1, 0),
+	SOC_SINGLE("IIR1 Enable Band5", TOMTOM_A_CDC_IIR1_CTL, BAND5, 1, 0),
+	SOC_SINGLE("IIR2 Enable Band1", TOMTOM_A_CDC_IIR2_CTL, BAND1, 1, 0),
+	SOC_SINGLE("IIR2 Enable Band2", TOMTOM_A_CDC_IIR2_CTL, BAND2, 1, 0),
+	SOC_SINGLE("IIR2 Enable Band3", TOMTOM_A_CDC_IIR2_CTL, BAND3, 1, 0),
+	SOC_SINGLE("IIR2 Enable Band4", TOMTOM_A_CDC_IIR2_CTL, BAND4, 1, 0),
+	SOC_SINGLE("IIR2 Enable Band5", TOMTOM_A_CDC_IIR2_CTL, BAND5, 1, 0),
+	WCD9330_IIR_BAND("IIR1 Band1", IIR1, BAND1),
+	WCD9330_IIR_BAND("IIR1 Band2", IIR1, BAND2),
+	WCD9330_IIR_BAND("IIR1 Band3", IIR1, BAND3),
+	WCD9330_IIR_BAND("IIR1 Band4", IIR1, BAND4),
+	WCD9330_IIR_BAND("IIR1 Band5", IIR1, BAND5),
+	WCD9330_IIR_BAND("IIR2 Band1", IIR2, BAND1),
+	WCD9330_IIR_BAND("IIR2 Band2", IIR2, BAND2),
+	WCD9330_IIR_BAND("IIR2 Band3", IIR2, BAND3),
+	WCD9330_IIR_BAND("IIR2 Band4", IIR2, BAND4),
+	WCD9330_IIR_BAND("IIR2 Band5", IIR2, BAND5),
 };
 
 static int wcd9330_codec_enable_slimrx(struct snd_soc_dapm_widget *w,
@@ -1267,6 +1433,19 @@ static const struct snd_soc_dapm_widget wcd9330_dapm_widgets[] = {
 	SND_SOC_DAPM_MIXER("RX2 MIX1", SND_SOC_NOPM, 0, 0, NULL, 0),
 	SND_SOC_DAPM_MIXER("RX1 MIX2", SND_SOC_NOPM, 0, 0, NULL, 0),
 	SND_SOC_DAPM_MIXER("RX2 MIX2", SND_SOC_NOPM, 0, 0, NULL, 0),
+	SND_SOC_DAPM_MUX("RX1 MIX2 INP1", SND_SOC_NOPM, 0, 0, &rx1_mix2_inp1_mux),
+	SND_SOC_DAPM_MUX("RX1 MIX2 INP2", SND_SOC_NOPM, 0, 0, &rx1_mix2_inp2_mux),
+	SND_SOC_DAPM_MUX("RX2 MIX2 INP1", SND_SOC_NOPM, 0, 0, &rx2_mix2_inp1_mux),
+	SND_SOC_DAPM_MUX("RX2 MIX2 INP2", SND_SOC_NOPM, 0, 0, &rx2_mix2_inp2_mux),
+
+	SND_SOC_DAPM_MUX("IIR1 INP1 MUX", SND_SOC_NOPM, 0, 0, &iir1_inp1_mux),
+	SND_SOC_DAPM_MUX("IIR2 INP1 MUX", SND_SOC_NOPM, 0, 0, &iir2_inp1_mux),
+	SND_SOC_DAPM_MIXER_E("IIR1", TOMTOM_A_CDC_CLK_SD_CTL, IIR1, 0, NULL, 0,
+			     wcd9330_iir_event,
+			     SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
+	SND_SOC_DAPM_MIXER_E("IIR2", TOMTOM_A_CDC_CLK_SD_CTL, IIR2, 0, NULL, 0,
+			     wcd9330_iir_event,
+			     SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
 
 	SND_SOC_DAPM_MUX_E("RX1 INTERP", TOMTOM_A_CDC_CLK_RX_B1_CTL, 0, 0,
 			   &rx1_interp_mux, wcd9330_codec_enable_interpolator,
@@ -1387,6 +1566,31 @@ static const struct snd_soc_dapm_route wcd9330_audio_map[] = {
 	{ "RX2 MIX1", NULL, "RX2 MIX1 INP2" },
 	{ "RX1 MIX2", NULL, "RX1 MIX1" },
 	{ "RX2 MIX2", NULL, "RX2 MIX1" },
+	{ "RX1 MIX2", NULL, "RX1 MIX2 INP1" },
+	{ "RX1 MIX2", NULL, "RX1 MIX2 INP2" },
+	{ "RX2 MIX2", NULL, "RX2 MIX2 INP1" },
+	{ "RX2 MIX2", NULL, "RX2 MIX2 INP2" },
+	{ "RX1 MIX2 INP1", "IIR1", "IIR1" },
+	{ "RX1 MIX2 INP1", "IIR2", "IIR2" },
+	{ "RX1 MIX2 INP2", "IIR1", "IIR1" },
+	{ "RX1 MIX2 INP2", "IIR2", "IIR2" },
+	{ "RX2 MIX2 INP1", "IIR1", "IIR1" },
+	{ "RX2 MIX2 INP1", "IIR2", "IIR2" },
+	{ "RX2 MIX2 INP2", "IIR1", "IIR1" },
+	{ "RX2 MIX2 INP2", "IIR2", "IIR2" },
+
+	{ "IIR1", NULL, "IIR1 INP1 MUX" },
+	{ "IIR1 INP1 MUX", "DEC3", "DEC3 MUX" },
+	{ "IIR1 INP1 MUX", "DEC4", "DEC4 MUX" },
+	{ "IIR1 INP1 MUX", "DEC5", "DEC5 MUX" },
+	{ "IIR1 INP1 MUX", "RX1", "SLIM RX1" },
+	{ "IIR1 INP1 MUX", "RX2", "SLIM RX2" },
+	{ "IIR2", NULL, "IIR2 INP1 MUX" },
+	{ "IIR2 INP1 MUX", "DEC3", "DEC3 MUX" },
+	{ "IIR2 INP1 MUX", "DEC4", "DEC4 MUX" },
+	{ "IIR2 INP1 MUX", "DEC5", "DEC5 MUX" },
+	{ "IIR2 INP1 MUX", "RX1", "SLIM RX1" },
+	{ "IIR2 INP1 MUX", "RX2", "SLIM RX2" },
 	{ "RX1 INTERP", "RX1 MIX2", "RX1 MIX2" },
 	{ "RX2 INTERP", "RX2 MIX2", "RX2 MIX2" },
 	{ "RX1 CHAIN", NULL, "RX1 INTERP" },

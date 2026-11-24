@@ -8,6 +8,80 @@
 #include "q6cvs.h"
 #include "q6voice-common.h"
 
+#define VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION	0x00011140
+#define VSS_ISTREAM_CMD_REGISTER_CALIBRATION_DATA_V2	0x00011369
+#define VSS_ISTREAM_CMD_DEREGISTER_CALIBRATION_DATA	0x0001127A
+
+struct vss_istream_cmd_create_passive_control_session_cmd {
+	struct apr_hdr hdr;
+
+	/* Name of the stream session (the modem's) to control */
+	char name[20];
+} __packed;
+
+struct vss_istream_cmd_register_calibration_data_v2_cmd {
+	struct apr_hdr hdr;
+
+	u32 cal_mem_handle;
+	u64 cal_mem_address;
+	u32 cal_mem_size;
+	/* The table's columns, in the order the table has them */
+	u8 column_info[Q6VOICE_COL_INFO_MAX];
+} __packed;
+
+/*
+ * A passive control session on the modem's voice stream: the modem keeps
+ * the stream itself (vocoder, network), the stream calibration comes from us.
+ */
+struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path)
+{
+	struct vss_istream_cmd_create_passive_control_session_cmd cmd = {};
+
+	cmd.hdr.pkt_size = sizeof(cmd);
+	cmd.hdr.opcode = VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION;
+
+	switch (path) {
+	case Q6VOICE_PATH_VOICE:
+		strscpy(cmd.name, "default modem voice", sizeof(cmd.name));
+		break;
+	default:
+		return ERR_PTR(-EINVAL);
+	}
+
+	return q6voice_session_create(Q6VOICE_SERVICE_CVS, path, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6cvs_session_create);
+
+int q6cvs_register_cal(struct q6voice_session *cvs, u32 handle, u64 addr,
+		       u32 size, const void *col, u32 col_size)
+{
+	struct vss_istream_cmd_register_calibration_data_v2_cmd cmd = {};
+
+	if (col_size > sizeof(cmd.column_info))
+		return -EINVAL;
+
+	cmd.hdr.pkt_size = sizeof(cmd);
+	cmd.hdr.opcode = VSS_ISTREAM_CMD_REGISTER_CALIBRATION_DATA_V2;
+	cmd.cal_mem_handle = handle;
+	cmd.cal_mem_address = addr;
+	cmd.cal_mem_size = size;
+	memcpy(cmd.column_info, col, col_size);
+
+	return q6voice_common_send(cvs, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6cvs_register_cal);
+
+int q6cvs_deregister_cal(struct q6voice_session *cvs)
+{
+	struct apr_pkt cmd;
+
+	cmd.hdr.pkt_size = APR_HDR_SIZE;
+	cmd.hdr.opcode = VSS_ISTREAM_CMD_DEREGISTER_CALIBRATION_DATA;
+
+	return q6voice_common_send(cvs, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6cvs_deregister_cal);
+
 static int q6cvs_probe(struct apr_device *adev)
 {
 	return q6voice_common_probe(adev, Q6VOICE_SERVICE_CVS);

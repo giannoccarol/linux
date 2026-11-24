@@ -14,11 +14,19 @@ enum q6voice_path_type {
 	Q6VOICE_PATH_COUNT
 };
 
+/* Largest column description the calibration registration commands take */
+#define Q6VOICE_COL_INFO_MAX	324
+
 struct q6voice;
 
 struct q6voice *q6voice_create(struct device *dev);
 int q6voice_start(struct q6voice *v, enum q6voice_path_type path, bool capture);
 int q6voice_stop(struct q6voice *v, enum q6voice_path_type path, bool capture);
+
+int q6voice_set_cal(struct q6voice *v, const void *data, size_t size);
+int q6voice_set_rx_vol_step(struct q6voice *v, enum q6voice_path_type path,
+			    unsigned int step);
+int q6voice_get_rx_vol_step(struct q6voice *v);
 
 int q6voice_get_port(struct q6voice *v, enum q6voice_path_type path,
 		     bool capture);

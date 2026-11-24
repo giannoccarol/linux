@@ -2,9 +2,13 @@
 // Copyright (c) 2012-2017, The Linux Foundation. All rights reserved.
 // Copyright (c) 2020, Stephan Gerhold
 
+#include <linux/dma-mapping.h>
 #include <linux/module.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/sizes.h>
 #include <sound/soc.h>
+#include <sound/tlv.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/qcom,q6voice.h>
 #include "q6voice.h"
@@ -109,6 +113,62 @@ static int q6voice_put_mixer(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_
 	snd_soc_dapm_mixer_update_power(dapm, kcontrol, val, NULL);
 	return 1;
 }
+
+#define Q6VOICE_DAI_CAL_MAX	SZ_256K
+#define Q6VOICE_DAI_VOL_STEP_MAX	100
+
+/* "Voice Calibration": the calibration of the next call (q6voice_set_cal()) */
+static int q6voice_cal_put(struct snd_kcontrol *kcontrol,
+			   const unsigned int __user *bytes, unsigned int size)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+	void *data;
+	int ret;
+
+	data = vmemdup_user(bytes, size);
+	if (IS_ERR(data))
+		return PTR_ERR(data);
+	ret = q6voice_set_cal(v, data, size);
+	kvfree(data);
+
+	return ret;
+}
+
+static int q6voice_vol_step_get(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+
+	ucontrol->value.integer.value[0] = max(q6voice_get_rx_vol_step(v), 0);
+	return 0;
+}
+
+static int q6voice_vol_step_put(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+	long step = ucontrol->value.integer.value[0];
+	int ret;
+
+	if (step < 0 || step > Q6VOICE_DAI_VOL_STEP_MAX)
+		return -EINVAL;
+	if (step == q6voice_get_rx_vol_step(v))
+		return 0;
+	ret = q6voice_set_rx_vol_step(v, Q6VOICE_PATH_VOICE, step);
+
+	return ret ?: 1;
+}
+
+static const struct snd_kcontrol_new q6voice_controls[] = {
+	SND_SOC_BYTES_TLV("Voice Calibration", Q6VOICE_DAI_CAL_MAX,
+			  NULL, q6voice_cal_put),
+	SOC_SINGLE_EXT("Voice Rx Volume Step", SND_SOC_NOPM, 0,
+		       Q6VOICE_DAI_VOL_STEP_MAX, 0,
+		       q6voice_vol_step_get, q6voice_vol_step_put),
+};
 
 static const struct snd_kcontrol_new voice_tx_mixer_controls[] = {
 	SOC_SINGLE_EXT("PRI_MI2S_TX", PRIMARY_MI2S_TX, 1, 1, 0,
@@ -222,6 +282,9 @@ static const struct snd_soc_component_driver q6voice_dai_component = {
 	.name = DRV_NAME,
 	.open = q6voice_dai_open,
 
+	.controls = q6voice_controls,
+	.num_controls = ARRAY_SIZE(q6voice_controls),
+
 	.dapm_widgets = q6voice_dapm_widgets,
 	.num_dapm_widgets = ARRAY_SIZE(q6voice_dapm_widgets),
 	.dapm_routes = q6voice_dapm_routes,
@@ -237,6 +300,15 @@ static int q6voice_dai_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct q6voice *v;
+	int ret;
+
+	/* the audio heap the DSP is allowed to access, when the DT gives it */
+	ret = of_reserved_mem_device_init(dev);
+	if (ret && ret != -ENODEV)
+		return dev_err_probe(dev, ret, "reserved memory\n");
+	ret = dma_coerce_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (ret)
+		return ret;
 
 	v = q6voice_create(dev);
 	if (IS_ERR(v))

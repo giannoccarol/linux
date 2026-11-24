@@ -210,6 +210,19 @@ static int msm8994_init(struct snd_soc_pcm_runtime *rtd)
 	return 0;
 }
 
+/*
+ * The jack belongs to the card instance and goes with it, as when the ADSP
+ * restarts: make a new one when the card binds again.
+ */
+static int msm8994_card_remove(struct snd_soc_card *card)
+{
+	struct msm8994_data *priv = snd_soc_card_get_drvdata(card);
+
+	priv->jack_setup = false;
+
+	return 0;
+}
+
 static void msm8994_add_be_ops(struct snd_soc_card *card)
 {
 	struct snd_soc_dai_link *link;
@@ -260,6 +273,7 @@ static int msm8994_platform_probe(struct platform_device *pdev)
 	card->driver_name = "msm8994";
 	card->dev = dev;
 	card->owner = THIS_MODULE;
+	card->remove = msm8994_card_remove;
 	snd_soc_card_set_drvdata(card, priv);
 	dev_set_drvdata(dev, card);
 	ret = qcom_snd_parse_of(card);

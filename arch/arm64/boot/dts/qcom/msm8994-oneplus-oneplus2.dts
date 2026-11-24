@@ -70,6 +70,11 @@
 			no-map;
 		};
 
+		venus_mem: memory@e200000 {
+			reg = <0 0x0e200000 0 0x500000>;
+			no-map;
+		};
+
 		tzapp_mem: memory@e900000 {
 			reg = <0 0x0e900000 0 0x1900000>;
 			no-map;
@@ -1593,6 +1598,11 @@
 	};
 };
 
+/* The stock PIL packs the ADSP (24 MB) and then Venus into this region */
+&peripheral_region {
+	reg = <0 0x0ca00000 0 0x1800000>;
+};
+
 /* loaded where the stock PIL puts it; the image is relocatable */
 &adsp_pil {
 	memory-region = <&peripheral_region>;
@@ -1838,4 +1848,10 @@
 		drive-strength = <16>;
 		bias-pull-down;
 	};
+};
+
+&venus {
+	memory-region = <&venus_mem>;
+	firmware-name = "qcom/msm8994/oneplus/oneplus2/venus.mbn";
+	status = "okay";
 };

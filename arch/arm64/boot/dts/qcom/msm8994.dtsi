@@ -1039,6 +1039,35 @@
 			};
 		};
 
+		venus: video-codec@fdc00000 {
+			compatible = "qcom,msm8994-venus";
+			reg = <0xfdc00000 0xff000>;
+			interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmcc VENUS0_VCODEC0_CLK>,
+				 <&mmcc VENUS0_AHB_CLK>,
+				 <&mmcc VENUS0_AXI_CLK>,
+				 <&mmcc VENUS0_OCMEMNOC_CLK>,
+				 <&mmcc VENUS0_CORE0_VCODEC_CLK>,
+				 <&mmcc VENUS0_CORE1_VCODEC_CLK>,
+				 <&mmcc VENUS0_CORE2_VCODEC_CLK>;
+			clock-names = "core",
+				      "iface",
+				      "bus",
+				      "ocmem",
+				      "vcodec0_core",
+				      "vcodec1_core",
+				      "vcodec2_core";
+			power-domains = <&mmcc VENUS_GDSC>,
+					<&mmcc VENUS_CORE0_GDSC>,
+					<&mmcc VENUS_CORE1_GDSC>,
+					<&mmcc VENUS_CORE2_GDSC>;
+			power-domain-names = "venus", "vcodec0", "vcodec1", "vcodec2";
+			interconnects = <&mmssnoc MNOC_MAS_VIDEO_P0 &bimc BIMC_SLV_EBI_CH0>;
+			interconnect-names = "video-mem";
+			iommus = <&venus_iommu 0>;
+			status = "disabled";
+		};
+
 		venus_iommu: iommu@fdc84000 {
 			compatible = "qcom,msm8994-venus-iommu";
 			reg = <0xfdc84000 0x2600>;

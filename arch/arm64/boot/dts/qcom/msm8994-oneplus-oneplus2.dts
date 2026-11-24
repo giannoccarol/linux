@@ -1643,6 +1643,11 @@
 	memory-region = <&audio_mem>;
 };
 
+&q6voicedai {
+	/* voice calibration tables for the ADSP */
+	memory-region = <&audio_mem>;
+};
+
 &tlmm {
 	quat_mi2s_rx_default: quat-mi2s-rx-default-state {
 		pins = "gpio58", "gpio59", "gpio60";

@@ -56,6 +56,8 @@
 
 /* OnePlus 2 settings, as in its vendor device tree */
 #define HAP_VMAX_MV		3000
+/* the lowest drive that still starts the motor from rest */
+#define HAP_VMAX_MIN_MV		1392
 #define HAP_PLAY_RATE_US	5263
 #define HAP_SC_DEB_CYCLES	8
 #define HAP_BRAKE_PATTERN	0xf4	/* 0, 1, 3, 3: two bits per step */
@@ -69,7 +71,8 @@ struct pmi8994_haptics {
 	struct work_struct work;
 	struct mutex lock;	/* serialises on/off sequences */
 	u32 base;
-	bool want_on;
+	u16 want_magnitude;
+	u32 vmax;
 	bool on;
 };
 
@@ -114,13 +117,41 @@ static int pmi8994_haptics_set(struct pmi8994_haptics *hap, bool on)
 	return 0;
 }
 
+/* Full magnitude is the stock drive; lower ones scale down to the start voltage */
+static u32 pmi8994_haptics_vmax(u16 magnitude)
+{
+	const u32 lo = DIV_ROUND_UP(HAP_VMAX_MIN_MV, HAP_VMAX_STEP_MV);
+	const u32 hi = HAP_VMAX_MV / HAP_VMAX_STEP_MV;
+
+	return lo + DIV_ROUND_CLOSEST((hi - lo) * magnitude, U16_MAX);
+}
+
+static int pmi8994_haptics_set_vmax(struct pmi8994_haptics *hap, u32 vmax)
+{
+	int ret;
+
+	if (vmax == hap->vmax)
+		return 0;
+
+	ret = hap_update(hap, HAP_VMAX, HAP_VMAX_MASK, FIELD_PREP(HAP_VMAX_MASK, vmax));
+	if (ret)
+		return ret;
+
+	hap->vmax = vmax;
+	return 0;
+}
+
 static void pmi8994_haptics_work(struct work_struct *work)
 {
 	struct pmi8994_haptics *hap = container_of(work, struct pmi8994_haptics, work);
-	int ret;
+	u16 magnitude = READ_ONCE(hap->want_magnitude);
+	int ret = 0;
 
 	mutex_lock(&hap->lock);
-	ret = pmi8994_haptics_set(hap, READ_ONCE(hap->want_on));
+	if (magnitude)
+		ret = pmi8994_haptics_set_vmax(hap, pmi8994_haptics_vmax(magnitude));
+	if (!ret)
+		ret = pmi8994_haptics_set(hap, magnitude);
 	mutex_unlock(&hap->lock);
 	if (ret)
 		dev_err(hap->dev, "failed to switch the motor: %d\n", ret);
@@ -131,8 +162,8 @@ static int pmi8994_haptics_play(struct input_dev *input, void *data,
 {
 	struct pmi8994_haptics *hap = input_get_drvdata(input);
 
-	WRITE_ONCE(hap->want_on, effect->u.rumble.strong_magnitude ||
-				 effect->u.rumble.weak_magnitude);
+	WRITE_ONCE(hap->want_magnitude, max(effect->u.rumble.strong_magnitude,
+					    effect->u.rumble.weak_magnitude));
 	schedule_work(&hap->work);
 
 	return 0;
@@ -141,7 +172,7 @@ static int pmi8994_haptics_play(struct input_dev *input, void *data,
 static void pmi8994_haptics_stop(struct pmi8994_haptics *hap)
 {
 	cancel_work_sync(&hap->work);
-	WRITE_ONCE(hap->want_on, false);
+	WRITE_ONCE(hap->want_magnitude, 0);
 	mutex_lock(&hap->lock);
 	pmi8994_haptics_set(hap, false);
 	mutex_unlock(&hap->lock);
@@ -182,6 +213,7 @@ static int pmi8994_haptics_init(struct pmi8994_haptics *hap)
 			 FIELD_PREP(HAP_VMAX_MASK, HAP_VMAX_MV / HAP_VMAX_STEP_MV));
 	if (ret)
 		return ret;
+	hap->vmax = HAP_VMAX_MV / HAP_VMAX_STEP_MV;
 	ret = hap_update(hap, HAP_ILIM, HAP_ILIM_800MA, HAP_ILIM_800MA);
 	if (ret)
 		return ret;

@@ -380,6 +380,7 @@ static void venus_remove_dynamic_nodes(struct venus_core *core) {}
 static int venus_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	const struct venus_resources *res;
 	struct venus_core *core;
 	int ret;
 
@@ -389,9 +390,21 @@ static int venus_probe(struct platform_device *pdev)
 
 	core->dev = dev;
 
-	core->base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(core->base))
-		return PTR_ERR(core->base);
+	res = of_device_get_match_data(dev);
+	if (res && res->regs_hold_iommu) {
+		/* the IOMMU driver claims its window inside this block */
+		struct resource *r = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+
+		if (!r)
+			return -EINVAL;
+		core->base = devm_ioremap(dev, r->start, resource_size(r));
+		if (!core->base)
+			return -ENOMEM;
+	} else {
+		core->base = devm_platform_ioremap_resource(pdev, 0);
+		if (IS_ERR(core->base))
+			return PTR_ERR(core->base);
+	}
 
 	core->video_path = devm_of_icc_get(dev, "video-mem");
 	if (IS_ERR(core->video_path))

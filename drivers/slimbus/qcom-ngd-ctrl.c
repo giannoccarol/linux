@@ -83,6 +83,8 @@
 #define SLIM_USR_MC_CONNECT_SINK	0x2D
 #define SLIM_USR_MC_DISCONNECT_PORT	0x2E
 #define SLIM_USR_MC_REPEAT_CHANGE_VALUE	0x0
+/* status byte of a GENERIC_ACK from the manager */
+#define SLIM_USR_ACK_SUCCESS		BIT(5)
 
 #define SLIM_RX_MSGQ_TIMEOUT_VAL	0x10000
 
@@ -907,6 +909,7 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 		txn->msg->num_bytes = i;
 		txn->msg->wbuf = wbuf;
 		txn->msg->rbuf = rbuf;
+		rbuf[0] = 0;
 		txn->rl = txn->msg->num_bytes + 4;
 	}
 
@@ -957,6 +960,12 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 				txn->mc, txn->mt);
 			mutex_unlock(&ctrl->tx_lock);
 			return -ETIMEDOUT;
+		}
+		if (!(rbuf[0] & SLIM_USR_ACK_SUCCESS)) {
+			dev_err(sctrl->dev, "manager refused MC 0x%x: 0x%x\n",
+				txn->mc, rbuf[0]);
+			mutex_unlock(&ctrl->tx_lock);
+			return -EIO;
 		}
 	}
 
@@ -1044,6 +1053,27 @@ static int qcom_slim_calc_coef(struct slim_stream_runtime *rt, int *exp)
 	return coef;
 }
 
+/* Send a message the manager answers with a GENERIC_ACK, and check the ACK */
+static int qcom_slim_ngd_xfer_acked(struct slim_controller *ctrl,
+				    struct slim_msg_txn *txn)
+{
+	int ret;
+
+	txn->msg->rbuf[0] = 0;
+	ret = qcom_slim_ngd_xfer_msg_sync(ctrl, txn);
+	if (ret) {
+		/* no answer: the TID is still ours */
+		slim_free_txn_tid(ctrl, txn);
+		return ret;
+	}
+	if (!(txn->msg->rbuf[0] & SLIM_USR_ACK_SUCCESS)) {
+		dev_err(ctrl->dev, "manager refused MC 0x%x: 0x%x\n",
+			txn->mc, txn->msg->rbuf[0]);
+		return -EIO;
+	}
+	return 0;
+}
+
 static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
 {
 	struct slim_device *sdev = rt->dev;
@@ -1120,13 +1150,9 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
 
 	txn.mc = SLIM_USR_MC_DEF_ACT_CHAN;
 	txn.rl = txn.msg->num_bytes + 4;
-	ret = qcom_slim_ngd_xfer_msg_sync(ctrl, &txn);
-	if (ret) {
-		slim_free_txn_tid(ctrl, &txn);
-		dev_err(&sdev->dev, "TX timed out:MC:0x%x,mt:0x%x", txn.mc,
-				txn.mt);
+	ret = qcom_slim_ngd_xfer_acked(ctrl, &txn);
+	if (ret)
 		return ret;
-	}
 
 	txn.mc = SLIM_USR_MC_RECONFIG_NOW;
 	txn.msg->num_bytes = 2;
@@ -1140,14 +1166,7 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
 	}
 
 	wbuf[0] = txn.tid;
-	ret = qcom_slim_ngd_xfer_msg_sync(ctrl, &txn);
-	if (ret) {
-		slim_free_txn_tid(ctrl, &txn);
-		dev_err(&sdev->dev, "TX timed out:MC:0x%x,mt:0x%x", txn.mc,
-				txn.mt);
-	}
-
-	return ret;
+	return qcom_slim_ngd_xfer_acked(ctrl, &txn);
 }
 
 static int qcom_slim_ngd_get_laddr(struct slim_controller *ctrl,

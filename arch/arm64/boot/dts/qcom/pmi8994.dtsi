@@ -130,6 +130,16 @@
 			compatible = "qcom,pmi8994-regulators";
 		};
 
+		pmi8994_haptics: haptics@c000 {
+			compatible = "qcom,pmi8994-haptics";
+			reg = <0xc000>;
+			interrupts = <0x3 0xc0 0x0 IRQ_TYPE_EDGE_RISING>,
+				     <0x3 0xc0 0x1 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "short", "play";
+
+			status = "disabled";
+		};
+
 		pmi8994_wled: wled@d800 {
 			compatible = "qcom,pmi8994-wled";
 			reg = <0xd800>, <0xd900>;

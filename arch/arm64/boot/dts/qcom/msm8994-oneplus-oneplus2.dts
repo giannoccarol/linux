@@ -204,6 +204,10 @@
 	};
 };
 
+&pmi8994_haptics {
+	status = "okay";
+};
+
 &pmi8994_spmi_regulators {
 	/*
 	 * S2 (ganged with S3) is VDD_GFX, the GX GDSC's parent supply in the

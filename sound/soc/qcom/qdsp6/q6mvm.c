@@ -5,6 +5,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
+#include <linux/sizes.h>
 #include <linux/soc/qcom/apr.h>
 #include "q6mvm.h"
 #include "q6voice-common.h"
@@ -45,6 +46,39 @@ struct vss_imvm_cmd_attach_vocproc_cmd {
 
 #define VSS_IMVM_CMD_START_VOICE			0x00011190
 #define VSS_IMVM_CMD_STOP_VOICE				0x00011192
+
+#define VSS_IMEMORY_CMD_MAP_PHYSICAL			0x00011334
+#define VSS_IMEMORY_RSP_MAP				0x00011336
+#define VSS_IMEMORY_CMD_UNMAP				0x00011337
+
+/* Map shared memory, described by a table that is itself in shared memory */
+struct vss_imemory_cmd_map_physical_cmd {
+	struct apr_hdr hdr;
+
+	/* Location and size of the memory table */
+	u64 table_address;
+	u32 table_size;
+
+	bool is_cached;
+	u16 cache_line_size;
+	u32 access_mask;
+	u32 page_align;
+	u8 min_data_width;
+	u8 max_data_width;
+} __packed;
+
+/* One table: the next table's descriptor (none), then one memory block */
+struct vss_imemory_table {
+	u64 next_address;
+	u32 next_size;
+	u64 block_address;
+	u32 block_size;
+} __packed;
+
+struct vss_imemory_cmd_unmap_cmd {
+	struct apr_hdr hdr;
+	u32 mem_handle;
+} __packed;
 
 static inline const char *q6mvm_session_name(enum q6voice_path_type path)
 {
@@ -110,6 +144,55 @@ int q6mvm_attach(struct q6voice_session *mvm, struct q6voice_session *cvp,
 	return q6voice_common_send(mvm, &cmd.hdr);
 }
 EXPORT_SYMBOL_GPL(q6mvm_attach);
+
+/**
+ * q6mvm_map_memory() - Map memory for the voice services' calibration
+ * @mvm: MVM session
+ * @table: shared memory for the memory table (sizeof(struct vss_imemory_table))
+ * @table_phys: physical address of @table
+ * @phys: physical address of the memory to map, 4 KiB aligned
+ * @size: size of the memory to map, a multiple of 4 KiB
+ * @handle: the memory handle, for the CVP and CVS commands
+ */
+int q6mvm_map_memory(struct q6voice_session *mvm, void *table,
+		     phys_addr_t table_phys, phys_addr_t phys, size_t size,
+		     u32 *handle)
+{
+	struct vss_imemory_cmd_map_physical_cmd cmd = {};
+	struct vss_imemory_table *t = table;
+
+	t->next_address = 0;
+	t->next_size = 0;
+	t->block_address = phys;
+	t->block_size = size;
+
+	cmd.hdr.pkt_size = sizeof(cmd);
+	cmd.hdr.opcode = VSS_IMEMORY_CMD_MAP_PHYSICAL;
+	cmd.table_address = table_phys;
+	cmd.table_size = sizeof(*t);
+	cmd.is_cached = true;
+	cmd.cache_line_size = 128;
+	cmd.access_mask = 3;
+	cmd.page_align = SZ_4K;
+	cmd.min_data_width = 8;
+	cmd.max_data_width = 64;
+
+	return q6voice_common_send_rsp(mvm, &cmd.hdr, VSS_IMEMORY_RSP_MAP,
+				       handle);
+}
+EXPORT_SYMBOL_GPL(q6mvm_map_memory);
+
+int q6mvm_unmap_memory(struct q6voice_session *mvm, u32 handle)
+{
+	struct vss_imemory_cmd_unmap_cmd cmd;
+
+	cmd.hdr.pkt_size = sizeof(cmd);
+	cmd.hdr.opcode = VSS_IMEMORY_CMD_UNMAP;
+	cmd.mem_handle = handle;
+
+	return q6voice_common_send(mvm, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6mvm_unmap_memory);
 
 int q6mvm_start(struct q6voice_session *mvm, bool state)
 {

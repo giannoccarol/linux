@@ -167,8 +167,21 @@ static void q6voice_session_callback(struct q6voice_session *s,
 	struct aprv2_ibasic_rsp_result_t *result = data->payload;
 	unsigned long flags;
 
-	if (data->hdr.opcode != APR_BASIC_RSP_RESULT)
-		return; /* Not handled here */
+	if (data->hdr.opcode != APR_BASIC_RSP_RESULT) {
+		/* a command's own response: it comes from the service, not the session */
+		spin_lock_irqsave(&s->lock, flags);
+		if (!s->expected_opcode || data->hdr.opcode != s->rsp_opcode ||
+		    data->payload_size < sizeof(u32)) {
+			spin_unlock_irqrestore(&s->lock, flags);
+			return;
+		}
+		s->rsp = *(u32 *)data->payload;
+		s->result = 0;
+		s->expected_opcode = 0;
+		spin_unlock_irqrestore(&s->lock, flags);
+		wake_up(&s->wait);
+		return;
+	}
 
 	dev_dbg(s->dev, "basic result: opcode %#x, status: %#x\n",
 		result->opcode, result->status);
@@ -232,6 +245,17 @@ EXPORT_SYMBOL_GPL(q6voice_common_callback);
 
 int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
 {
+	return q6voice_common_send_rsp(s, hdr, 0, NULL);
+}
+EXPORT_SYMBOL_GPL(q6voice_common_send);
+
+/*
+ * Send a command and wait for its result; a command the DSP answers with a
+ * response of its own (rsp_opcode) stores the first payload word in *rsp.
+ */
+int q6voice_common_send_rsp(struct q6voice_session *s, struct apr_hdr *hdr,
+			    u32 rsp_opcode, u32 *rsp)
+{
 	unsigned long flags;
 	int ret;
 
@@ -243,7 +267,9 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
 
 	spin_lock_irqsave(&s->lock, flags);
 	s->expected_opcode = hdr->opcode;
+	s->rsp_opcode = rsp_opcode;
 	s->result = 0;
+	s->rsp = 0;
 	spin_unlock_irqrestore(&s->lock, flags);
 
 	ret = apr_send_pkt(s->svc->adev, (struct apr_pkt *)hdr);
@@ -263,9 +289,11 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
 		return -EIO;
 	}
 
+	if (rsp)
+		*rsp = s->rsp;
 	return 0;
 }
-EXPORT_SYMBOL_GPL(q6voice_common_send);
+EXPORT_SYMBOL_GPL(q6voice_common_send_rsp);
 
 MODULE_AUTHOR("Stephan Gerhold <stephan@gerhold.net>");
 MODULE_DESCRIPTION("Q6Voice common session management");

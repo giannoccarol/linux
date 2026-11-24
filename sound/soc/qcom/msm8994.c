@@ -26,6 +26,7 @@ struct msm8994_data {
 	void __iomem *quat_mux;
 	struct snd_soc_jack jack;
 	bool jack_setup;
+	unsigned int slim0_tx_channels;
 };
 
 static struct snd_soc_jack_pin msm8994_jack_pins[] = {
@@ -44,10 +45,12 @@ static int msm8994_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 					SNDRV_PCM_HW_PARAM_CHANNELS);
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
 
+	struct msm8994_data *priv = snd_soc_card_get_drvdata(rtd->card);
+
 	rate->min = rate->max = 48000;
-	/* one microphone at a time */
+	/* capture: one microphone, or two for dual-mic processing */
 	channels->min = channels->max =
-		rtd->dai_link->id == SLIMBUS_0_TX ? 1 : 2;
+		rtd->dai_link->id == SLIMBUS_0_TX ? priv->slim0_tx_channels : 2;
 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
 
 	return 0;
@@ -223,6 +226,40 @@ static int msm8994_card_remove(struct snd_soc_card *card)
 	return 0;
 }
 
+static const char * const slim0_tx_channels_text[] = { "One", "Two" };
+static SOC_ENUM_SINGLE_EXT_DECL(slim0_tx_channels_enum, slim0_tx_channels_text);
+
+static int slim0_tx_channels_get(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct msm8994_data *priv = snd_soc_card_get_drvdata(card);
+
+	ucontrol->value.enumerated.item[0] = priv->slim0_tx_channels - 1;
+	return 0;
+}
+
+static int slim0_tx_channels_put(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct msm8994_data *priv = snd_soc_card_get_drvdata(card);
+	unsigned int channels = ucontrol->value.enumerated.item[0] + 1;
+
+	if (channels > ARRAY_SIZE(slim0_tx_channels_text))
+		return -EINVAL;
+	if (channels == priv->slim0_tx_channels)
+		return 0;
+	priv->slim0_tx_channels = channels;
+	return 1;
+}
+
+/* the number of microphones on the SLIMbus capture back end, as stock */
+static const struct snd_kcontrol_new msm8994_controls[] = {
+	SOC_ENUM_EXT("SLIM_0_TX Channels", slim0_tx_channels_enum,
+		     slim0_tx_channels_get, slim0_tx_channels_put),
+};
+
 static void msm8994_add_be_ops(struct snd_soc_card *card)
 {
 	struct snd_soc_dai_link *link;
@@ -274,6 +311,9 @@ static int msm8994_platform_probe(struct platform_device *pdev)
 	card->dev = dev;
 	card->owner = THIS_MODULE;
 	card->remove = msm8994_card_remove;
+	card->controls = msm8994_controls;
+	card->num_controls = ARRAY_SIZE(msm8994_controls);
+	priv->slim0_tx_channels = 1;
 	snd_soc_card_set_drvdata(card, priv);
 	dev_set_drvdata(dev, card);
 	ret = qcom_snd_parse_of(card);

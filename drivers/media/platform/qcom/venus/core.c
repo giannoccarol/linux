@@ -411,6 +411,9 @@ static int venus_probe(struct platform_device *pdev)
 		return PTR_ERR(core->video_path);
 
 	core->cpucfg_path = devm_of_icc_get(dev, "cpu-cfg");
+	/* a SoC may describe the memory path only */
+	if (PTR_ERR(core->cpucfg_path) == -ENODATA)
+		core->cpucfg_path = NULL;
 	if (IS_ERR(core->cpucfg_path))
 		return PTR_ERR(core->cpucfg_path);
 

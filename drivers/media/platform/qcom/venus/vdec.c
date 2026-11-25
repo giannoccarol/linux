@@ -1227,6 +1227,8 @@ static void vdec_cancel_dst_buffers(struct venus_inst *inst)
 
 	while ((buf = v4l2_m2m_dst_buf_remove(inst->m2m_ctx)))
 		v4l2_m2m_buf_done(buf, VB2_BUF_STATE_ERROR);
+
+	venus_helper_drop_buf_refs(inst);
 }
 
 static int vdec_stop_capture(struct venus_inst *inst)

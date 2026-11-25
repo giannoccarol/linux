@@ -1403,13 +1403,26 @@ static int is_buf_refed(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 	struct venus_buffer *buf = to_venus_buffer(vbuf);
 
 	if (buf->flags & HFI_BUFFERFLAG_READONLY) {
-		list_add_tail(&buf->ref_list, &inst->delayed_process);
+		if (list_empty(&buf->ref_list))
+			list_add_tail(&buf->ref_list, &inst->delayed_process);
 		schedule_work(&inst->delayed_process_work);
 		return 1;
 	}
 
 	return 0;
 }
+
+void venus_helper_drop_buf_refs(struct venus_inst *inst)
+{
+	struct venus_buffer *buf, *n;
+
+	list_for_each_entry(buf, &inst->registeredbufs, reg_list)
+		buf->flags &= ~HFI_BUFFERFLAG_READONLY;
+
+	list_for_each_entry_safe(buf, n, &inst->delayed_process, ref_list)
+		list_del_init(&buf->ref_list);
+}
+EXPORT_SYMBOL_GPL(venus_helper_drop_buf_refs);
 
 struct vb2_v4l2_buffer *
 venus_helper_find_buf(struct venus_inst *inst, unsigned int type, u32 idx)
@@ -1449,6 +1462,7 @@ int venus_helper_vb2_buf_init(struct vb2_buffer *vb)
 
 	buf->size = vb2_plane_size(vb, 0);
 	buf->dma_addr = vb2_dma_contig_plane_dma_addr(vb, 0);
+	INIT_LIST_HEAD(&buf->ref_list);
 
 	if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
 		list_add_tail(&buf->reg_list, &inst->registeredbufs);

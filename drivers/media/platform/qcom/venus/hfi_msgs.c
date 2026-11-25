@@ -577,6 +577,17 @@ static void hfi_session_ftb_done(struct venus_core *core,
 		pic_type = pkt->picture_type;
 		output_tag = pkt->output_tag;
 
+		/* HFI 1xx firmware reports the crop with each frame only */
+		if (IS_V1(core) && filled_len && pkt->frame_width &&
+		    pkt->frame_height &&
+		    pkt->start_x_coord + pkt->frame_width <= inst->width &&
+		    pkt->start_y_coord + pkt->frame_height <= inst->height) {
+			inst->crop.left = pkt->start_x_coord;
+			inst->crop.top = pkt->start_y_coord;
+			inst->crop.width = pkt->frame_width;
+			inst->crop.height = pkt->frame_height;
+		}
+
 		if (pkt->stream_id == 0)
 			buffer_type = HFI_BUFFER_OUTPUT;
 		else if (pkt->stream_id == 1)

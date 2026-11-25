@@ -318,6 +318,8 @@ static int venc_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		pixmp->width = inst->width;
 		pixmp->height = inst->height;
+		/* report the bitstream buffer size S_FMT settled on */
+		pixmp->plane_fmt[0].sizeimage = inst->output_buf_size;
 		pixmp->colorspace = inst->colorspace;
 		pixmp->ycbcr_enc = inst->ycbcr_enc;
 		pixmp->quantization = inst->quantization;

@@ -25,6 +25,14 @@ properties:
   '#sound-dai-cells':
     const: 0
 
+  firmware-name:
+    maxItems: 1
+    description:
+      TFA9890 only. NXP container file (tfa98xx.cnt format) with the DSP
+      patch, speaker model, configuration and presets. When it loads, the
+      CoolFlux DSP runs SpeakerBoost; otherwise the DSP is bypassed.
+      Defaults to "tfa98xx.cnt".
+
   rcv-gpios:
     description: optional GPIO to be asserted when receiver mode is enabled.
 

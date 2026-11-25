@@ -114,6 +114,13 @@
 #define TFA_DSC_PATCH			5
 #define TFA_DSC_BITFIELD		0x80
 #define TFA_ID(a, b)			((a) | (b) << 8)
+#define TFA9890_MAX_PROFILES		8
+
+/* I2SREG CHS12: the DSP's input; bypass uses CHSA (left or right only) */
+#define TFA989X_I2SREG_CHS12_MSK	GENMASK(4, 3)
+enum { TFA9890_INPUT_MIX, TFA9890_INPUT_LEFT, TFA9890_INPUT_RIGHT };
+static const u8 tfa9890_input_chs12[] = { 3, 1, 2 };
+static const u8 tfa9890_input_chsa[] = { 0, 0, 1 };
 
 struct tfa989x_rev {
 	unsigned int rev;
@@ -133,7 +140,13 @@ struct tfa989x {
 	const char *fw_name;
 	const struct firmware *fw;
 	const u8 *cnt_dev;		/* this amplifier's device list */
-	const u8 *cnt_prof;		/* first profile (music) */
+	const u8 *cnt_profs[TFA9890_MAX_PROFILES];
+	const char *profile_names[TFA9890_MAX_PROFILES];
+	struct soc_enum profile_enum;
+	int num_profiles;
+	int profile;			/* selected */
+	int profile_loaded;		/* in the DSP, -1 for none */
+	int input;			/* TFA9890_INPUT_* */
 	bool fw_failed;
 	bool dsp_failed;
 	bool dsp_configured;
@@ -825,7 +838,8 @@ static int tfa9890_soft_mute(struct tfa989x *tfa)
 
 static int tfa9890_dsp_cold_start(struct tfa989x *tfa)
 {
-	const u8 *dev_list = tfa->cnt_dev + 12, *prof_list = tfa->cnt_prof + 8;
+	const u8 *prof = tfa->cnt_profs[tfa->profile];
+	const u8 *dev_list = tfa->cnt_dev + 12, *prof_list = prof + 8;
 	int ret, tries;
 
 	ret = regmap_write(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_I2CR));
@@ -834,7 +848,7 @@ static int tfa9890_dsp_cold_start(struct tfa989x *tfa)
 	if (!ret)
 		ret = tfa9890_write_regs(tfa, dev_list, tfa->cnt_dev[0]);
 	if (!ret)
-		ret = tfa9890_write_regs(tfa, prof_list, tfa->cnt_prof[0]);
+		ret = tfa9890_write_regs(tfa, prof_list, prof[0]);
 	if (!ret)
 		ret = regmap_clear_bits(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_PWDN));
 	if (ret)
@@ -868,14 +882,52 @@ static int tfa9890_dsp_cold_start(struct tfa989x *tfa)
 	if (!ret)
 		ret = tfa9890_write_files(tfa, dev_list, tfa->cnt_dev[0]);
 	if (!ret)
-		ret = tfa9890_write_files(tfa, prof_list, tfa->cnt_prof[0]);
+		ret = tfa9890_write_files(tfa, prof_list, prof[0]);
 	if (!ret)
 		ret = regmap_set_bits(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_SBSL));
 	if (ret)
 		return ret;
 
+	tfa->profile_loaded = tfa->profile;
 	tfa->dsp_configured = true;
 	return 0;
+}
+
+/*
+ * The selected profile's register fields (I2S data out for the voice
+ * profile, for one) on every start, and its files when it changed.
+ * DSP soft-muted.
+ */
+static int tfa9890_apply_profile(struct tfa989x *tfa)
+{
+	const u8 *prof = tfa->cnt_profs[tfa->profile];
+	int ret;
+
+	ret = tfa9890_write_regs(tfa, prof + 8, prof[0]);
+	if (!ret && tfa->profile_loaded != tfa->profile) {
+		tfa->profile_loaded = -1;
+		ret = tfa9890_write_files(tfa, prof + 8, prof[0]);
+		if (!ret)
+			tfa->profile_loaded = tfa->profile;
+	}
+	if (!ret)
+		ret = regmap_update_bits(tfa->regmap, TFA989X_I2SREG, TFA989X_I2SREG_CHS12_MSK,
+					 tfa9890_input_chs12[tfa->input] << 3);
+	return ret;
+}
+
+static int tfa9890_unmute(struct tfa989x *tfa)
+{
+	int ret;
+
+	usleep_range(10000, 11000);
+
+	/* DSP output on, amplifier on, boost converter on */
+	ret = regmap_clear_bits(tfa->regmap, TFA989X_AUDIO_CTR, BIT(TFA989X_AUDIO_CTR_CFSM));
+	if (!ret)
+		ret = regmap_set_bits(tfa->regmap, TFA989X_SYS_CTRL,
+				      BIT(TFA989X_SYS_CTRL_AMPE) | BIT(TFA989X_SYS_CTRL_DCA));
+	return ret;
 }
 
 static int tfa9890_dsp_warm_start(struct tfa989x *tfa)
@@ -893,9 +945,9 @@ static int tfa9890_dsp_warm_start(struct tfa989x *tfa)
 static int tfa9890_load_container(struct tfa989x *tfa)
 {
 	const struct firmware *fw;
-	const u8 *data, *dev = NULL, *prof = NULL;
+	const u8 *data, *dev = NULL;
 	u32 crc, off;
-	int ndev, i, j, ret;
+	int ndev, i, j, ret, n = 0;
 
 	ret = firmware_request_nowarn(&fw, tfa->fw_name, tfa->dev);
 	if (ret) {
@@ -934,24 +986,37 @@ static int tfa9890_load_container(struct tfa989x *tfa)
 		goto err;
 	}
 
-	for (j = 0; j < dev[0] && !prof; j++) {
+	for (j = 0; j < dev[0] && n < TFA9890_MAX_PROFILES; j++) {
 		u32 dsc = tfa9890_dsc(dev + 12, j);
+		const u8 *prof, *name;
+		size_t len;
 
 		if (dsc >> 24 != TFA_DSC_PROFILE)
 			continue;
 		prof = tfa9890_cnt_ptr(tfa, dsc & 0xffffff, 8);
 		if (!prof || !tfa9890_cnt_ptr(tfa, dsc & 0xffffff, 8 + 4 * prof[0]))
 			goto err;
+
+		/* the name is a NUL-terminated string in the container */
+		off = get_unaligned_le32(prof + 4) & 0xffffff;
+		name = tfa9890_cnt_ptr(tfa, off, 1);
+		len = name ? strnlen(name, fw->size - off) : 0;
+		if (!len || len == fw->size - off)
+			goto err;
+
+		tfa->cnt_profs[n] = prof;
+		tfa->profile_names[n++] = name;
 	}
-	if (!prof) {
+	if (!n) {
 		dev_err(tfa->dev, "%s: no profile\n", tfa->fw_name);
 		goto err;
 	}
 
 	tfa->cnt_dev = dev;
-	tfa->cnt_prof = prof;
-	dev_info(tfa->dev, "%s: %u items, first profile %u items\n",
-		 tfa->fw_name, dev[0], prof[0]);
+	tfa->num_profiles = n;
+	tfa->profile = 0;
+	tfa->profile_loaded = -1;
+	dev_info(tfa->dev, "%s: %u items, %d profiles\n", tfa->fw_name, dev[0], n);
 	return 0;
 
 err:
@@ -976,8 +1041,10 @@ static int tfa9890_bypass_start(struct tfa989x *tfa)
 	if (sr < 0)
 		return sr;
 
-	ret = regmap_update_bits(tfa->regmap, TFA989X_I2SREG, TFA989X_I2SREG_I2SSR_MSK,
-				 sr << TFA989X_I2SREG_I2SSR);
+	ret = regmap_update_bits(tfa->regmap, TFA989X_I2SREG,
+				 TFA989X_I2SREG_I2SSR_MSK | TFA989X_I2SREG_CHSA_MSK,
+				 sr << TFA989X_I2SREG_I2SSR |
+				 tfa9890_input_chsa[tfa->input] << TFA989X_I2SREG_CHSA);
 	if (!ret)
 		ret = regmap_clear_bits(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_PWDN));
 	if (!ret)
@@ -1036,19 +1103,14 @@ static int tfa9890_start(struct tfa989x *tfa)
 		return -ENODEV;
 	}
 
-	/* the speaker profiles do not use the I2S data output */
-	ret = regmap_clear_bits(tfa->regmap, TFA989X_I2SREG, BIT(TFA989X_I2SREG_I2SDOE));
-	if (ret)
+	ret = tfa9890_apply_profile(tfa);
+	if (ret) {
+		dev_err(tfa->dev, "profile %s failed: %d\n",
+			tfa->profile_names[tfa->profile], ret);
 		return ret;
+	}
 
-	usleep_range(10000, 11000);
-
-	/* unmute: DSP output on, amplifier on, boost converter on */
-	ret = regmap_clear_bits(tfa->regmap, TFA989X_AUDIO_CTR, BIT(TFA989X_AUDIO_CTR_CFSM));
-	if (!ret)
-		ret = regmap_set_bits(tfa->regmap, TFA989X_SYS_CTRL,
-				      BIT(TFA989X_SYS_CTRL_AMPE) | BIT(TFA989X_SYS_CTRL_DCA));
-	return ret;
+	return tfa9890_unmute(tfa);
 }
 
 static void tfa9890_stop(struct tfa989x *tfa)
@@ -1129,6 +1191,125 @@ static struct snd_soc_dai_driver tfa9890_dai = {
 	.ops = &tfa9890_dai_ops,
 };
 
+static bool tfa9890_dsp_running(struct tfa989x *tfa)
+{
+	return tfa->running && tfa->fw && !tfa->dsp_failed;
+}
+
+static int tfa9890_profile_get(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct tfa989x *tfa = snd_soc_component_get_drvdata(snd_kcontrol_chip(kcontrol));
+
+	ucontrol->value.enumerated.item[0] = tfa->profile;
+	return 0;
+}
+
+/* As stock: a running amplifier is muted, given the profile, unmuted */
+static int tfa9890_profile_put(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct tfa989x *tfa = snd_soc_component_get_drvdata(snd_kcontrol_chip(kcontrol));
+	unsigned int item = ucontrol->value.enumerated.item[0];
+	int ret = 1;
+
+	if (item >= tfa->num_profiles)
+		return -EINVAL;
+
+	mutex_lock(&tfa->lock);
+	if (item == tfa->profile) {
+		ret = 0;
+	} else {
+		tfa->profile = item;
+		if (tfa9890_dsp_running(tfa)) {
+			int err = tfa9890_soft_mute(tfa) ?: tfa9890_apply_profile(tfa) ?:
+				  tfa9890_unmute(tfa);
+
+			if (err) {
+				dev_err(tfa->dev, "profile %s failed: %d\n",
+					tfa->profile_names[item], err);
+				ret = err;
+			}
+		}
+	}
+	mutex_unlock(&tfa->lock);
+
+	return ret;
+}
+
+static int tfa9890_input_get(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	struct tfa989x *tfa = snd_soc_component_get_drvdata(snd_kcontrol_chip(kcontrol));
+
+	ucontrol->value.enumerated.item[0] = tfa->input;
+	return 0;
+}
+
+static int tfa9890_input_put(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	struct tfa989x *tfa = snd_soc_component_get_drvdata(snd_kcontrol_chip(kcontrol));
+	unsigned int item = ucontrol->value.enumerated.item[0];
+	int ret = 0;
+
+	if (item >= ARRAY_SIZE(tfa9890_input_chs12))
+		return -EINVAL;
+
+	mutex_lock(&tfa->lock);
+	if (item != tfa->input) {
+		tfa->input = item;
+		if (tfa9890_dsp_running(tfa))
+			regmap_update_bits(tfa->regmap, TFA989X_I2SREG, TFA989X_I2SREG_CHS12_MSK,
+					   tfa9890_input_chs12[item] << 3);
+		else if (tfa->running)
+			regmap_update_bits(tfa->regmap, TFA989X_I2SREG, TFA989X_I2SREG_CHSA_MSK,
+					   tfa9890_input_chsa[item] << TFA989X_I2SREG_CHSA);
+		ret = 1;
+	}
+	mutex_unlock(&tfa->lock);
+
+	return ret;
+}
+
+static const char * const tfa9890_input_text[] = { "Mix", "Left", "Right" };
+static SOC_ENUM_SINGLE_EXT_DECL(tfa9890_input_enum, tfa9890_input_text);
+
+static const struct snd_kcontrol_new tfa9890_controls[] = {
+	SOC_ENUM_EXT("Amp Input", tfa9890_input_enum, tfa9890_input_get, tfa9890_input_put),
+};
+
+static int tfa9890_component_probe(struct snd_soc_component *component)
+{
+	struct tfa989x *tfa = snd_soc_component_get_drvdata(component);
+	struct snd_kcontrol_new profile_ctl = {
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Profile",
+		.info = snd_soc_info_enum_double,
+		.get = tfa9890_profile_get,
+		.put = tfa9890_profile_put,
+		.private_value = (unsigned long)&tfa->profile_enum,
+	};
+	int ret;
+
+	ret = snd_soc_add_component_controls(component, tfa9890_controls,
+					     ARRAY_SIZE(tfa9890_controls));
+	if (ret)
+		return ret;
+
+	/* the profiles are named in the container */
+	mutex_lock(&tfa->lock);
+	if (!tfa->fw && !tfa->fw_failed && tfa9890_load_container(tfa))
+		tfa->fw_failed = true;
+	mutex_unlock(&tfa->lock);
+	if (!tfa->fw)
+		return 0;
+
+	tfa->profile_enum.items = tfa->num_profiles;
+	tfa->profile_enum.texts = tfa->profile_names;
+	tfa->profile_enum.reg = SND_SOC_NOPM;
+	return snd_soc_add_component_controls(component, &profile_ctl, 1);
+}
 
 /* The driver switches the amplifier itself, around the DSP */
 static const struct snd_soc_dapm_widget tfa9890_dapm_widgets[] = {
@@ -1141,6 +1322,7 @@ static const struct snd_soc_dapm_route tfa9890_dapm_routes[] = {
 };
 
 static const struct snd_soc_component_driver tfa9890_component = {
+	.probe			= tfa9890_component_probe,
 	.dapm_widgets		= tfa9890_dapm_widgets,
 	.num_dapm_widgets	= ARRAY_SIZE(tfa9890_dapm_widgets),
 	.dapm_routes		= tfa9890_dapm_routes,

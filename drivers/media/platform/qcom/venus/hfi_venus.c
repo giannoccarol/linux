@@ -12,6 +12,8 @@
 #include <linux/kernel.h>
 #include <linux/slab.h>
 
+#include <soc/qcom/ocmem.h>
+
 #include "core.h"
 #include "hfi_cmds.h"
 #include "hfi_msgs.h"
@@ -1110,6 +1112,8 @@ static irqreturn_t venus_isr_thread(struct venus_core *core)
 		case HFI_MSG_SYS_INIT:
 			venus_hfi_core_set_resource(core, res->vmem_id,
 						    res->vmem_size,
+						    core->ocmem_buf ?
+						    core->ocmem_buf->addr :
 						    res->vmem_addr,
 						    hdev);
 			break;

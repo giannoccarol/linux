@@ -33,6 +33,12 @@ static int core_clks_get(struct venus_core *core)
 		core->clks[i] = devm_clk_get(dev, res->clks[i]);
 		if (IS_ERR(core->clks[i]))
 			return PTR_ERR(core->clks[i]);
+		if (res->ocmem_noc_freq && !strcmp(res->clks[i], "ocmem")) {
+			int ret = clk_set_rate(core->clks[i], res->ocmem_noc_freq);
+
+			if (ret)
+				return ret;
+		}
 	}
 
 	return 0;

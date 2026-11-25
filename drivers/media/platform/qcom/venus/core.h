@@ -105,6 +105,7 @@ struct venus_resources {
 	u32 cp_nonpixel_size;
 	const char *fwname;
 	bool regs_hold_iommu;
+	unsigned long ocmem_noc_freq;
 	const char *enc_nodename;
 	const char *dec_nodename;
 	const struct firmware_version *min_fw;
@@ -193,6 +194,8 @@ struct venus_format {
  */
 struct venus_core {
 	void __iomem *base;
+	struct ocmem *ocmem;
+	struct ocmem_buf *ocmem_buf;
 	void __iomem *vbif_base;
 	void __iomem *cpu_base;
 	void __iomem *cpu_cs_base;

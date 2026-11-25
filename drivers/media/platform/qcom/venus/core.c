@@ -19,6 +19,7 @@
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/videodev2.h>
+#include <soc/qcom/ocmem.h>
 #include <media/videobuf2-v4l2.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-mem2mem.h>
@@ -377,6 +378,34 @@ static int venus_add_dynamic_nodes(struct venus_core *core)
 static void venus_remove_dynamic_nodes(struct venus_core *core) {}
 #endif
 
+static void venus_ocmem_free(void *data)
+{
+	struct venus_core *core = data;
+
+	ocmem_free(core->ocmem, OCMEM_VIDEO, core->ocmem_buf);
+}
+
+/* The firmware gets its OCMEM partition at system init */
+static int venus_ocmem_get(struct venus_core *core)
+{
+	struct device *dev = core->dev;
+
+	if (core->res->vmem_id != VIDC_RESOURCE_OCMEM)
+		return 0;
+
+	core->ocmem = of_get_ocmem(dev);
+	if (IS_ERR(core->ocmem))
+		return PTR_ERR(core->ocmem);
+
+	core->ocmem_buf = ocmem_allocate(core->ocmem, OCMEM_VIDEO,
+					 core->res->vmem_size);
+	if (IS_ERR(core->ocmem_buf))
+		return dev_err_probe(dev, PTR_ERR(core->ocmem_buf),
+				     "failed to allocate OCMEM\n");
+
+	return devm_add_action_or_reset(dev, venus_ocmem_free, core);
+}
+
 static int venus_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -424,6 +453,10 @@ static int venus_probe(struct platform_device *pdev)
 	core->res = of_device_get_match_data(dev);
 	if (!core->res)
 		return -ENODEV;
+
+	ret = venus_ocmem_get(core);
+	if (ret)
+		return ret;
 
 	mutex_init(&core->pm_lock);
 
@@ -749,8 +782,8 @@ static const struct venus_resources msm8939_res = {
 };
 
 static const struct freq_tbl msm8994_freq_table[] = {
-	{ 979200, 465000000 },	/* 4k UHD @ 30 + 1080p @ 30 */
-	{ 783360, 465000000 },	/* 4k UHD @ 24 + 1080p @ 30 */
+	{ 979200, 320000000 },	/* 4k UHD @ 30 + 1080p @ 30 */
+	{ 783360, 320000000 },	/* 4k UHD @ 24 + 1080p @ 30 */
 	{ 489600, 240000000 },	/* 1080p @ 60 */
 	{ 244800, 133330000 },	/* 1080p @ 30 */
 };
@@ -762,11 +795,30 @@ static const struct reg_val msm8994_reg_preset[] = {
 	{ 0x80124, 0x00000003 },
 };
 
+/* The DDR votes (kBps) of the vendor msm8994 vidc device tree */
+static const struct bw_tbl msm8994_bw_table_enc[] = {
+	{  489600, 2108700, 0, 2108700, 0 },	/* 1080p @ 60 */
+	{  244800,  889200, 0,  889200, 0 },	/* 1080p @ 30 */
+	{  108000,  458300, 0,  458300, 0 },	/* 720p @ 30 */
+};
+
+static const struct bw_tbl msm8994_bw_table_dec[] = {
+	{  979200, 2959800, 0, 2959800, 0 },	/* 4k UHD @ 30 */
+	{  783360, 2542300, 0, 2542300, 0 },	/* 4k UHD @ 24 */
+	{  489600, 1460700, 0, 1460700, 0 },	/* 1080p @ 60 */
+	{  244800,  749100, 0,  749100, 0 },	/* 1080p @ 30 */
+	{  108000,  393600, 0,  393600, 0 },	/* 720p @ 30 */
+};
+
 static const struct venus_resources msm8994_res = {
 	.freq_tbl = msm8994_freq_table,
 	.freq_tbl_size = ARRAY_SIZE(msm8994_freq_table),
 	.reg_tbl = msm8994_reg_preset,
 	.reg_tbl_size = ARRAY_SIZE(msm8994_reg_preset),
+	.bw_tbl_enc = msm8994_bw_table_enc,
+	.bw_tbl_enc_size = ARRAY_SIZE(msm8994_bw_table_enc),
+	.bw_tbl_dec = msm8994_bw_table_dec,
+	.bw_tbl_dec_size = ARRAY_SIZE(msm8994_bw_table_dec),
 	.clks = { "core", "iface", "bus", "ocmem" },
 	.clks_num = 4,
 	.vcodec_clks = { "vcodec0_core", "vcodec1_core", "vcodec2_core" },
@@ -775,12 +827,13 @@ static const struct venus_resources msm8994_res = {
 	.vcodec_pmdomains_num = 4,
 	.max_load = 1281600, /* 4k UHD @ 30 + 1080p @ 30 */
 	.hfi_version = HFI_VERSION_1XX,
-	.vmem_id = VIDC_RESOURCE_NONE,
-	.vmem_size = 0,
+	.vmem_id = VIDC_RESOURCE_OCMEM,
+	.vmem_size = SZ_512K,
 	.vmem_addr = 0,
 	.dma_mask = 0xddc00000 - 1,
 	.fwname = "qcom/venus-1.8/venus.mbn",
 	.regs_hold_iommu = true,
+	.ocmem_noc_freq = 320000000,
 	.dec_codec_blacklist = HFI_VIDEO_CODEC_SPARK,
 	.enc_codec_blacklist = HFI_VIDEO_CODEC_HEVC,
 	.dec_nodename = "video-decoder",

@@ -14,6 +14,7 @@
 #include <linux/reset.h>
 #include <linux/types.h>
 #include <media/v4l2-mem2mem.h>
+#include <soc/qcom/ocmem.h>
 
 #include "core.h"
 #include "hfi_parser.h"
@@ -33,15 +34,60 @@ static int core_clks_get(struct venus_core *core)
 		core->clks[i] = devm_clk_get(dev, res->clks[i]);
 		if (IS_ERR(core->clks[i]))
 			return PTR_ERR(core->clks[i]);
-		if (res->ocmem_noc_freq && !strcmp(res->clks[i], "ocmem")) {
-			int ret = clk_set_rate(core->clks[i], res->ocmem_noc_freq);
-
-			if (ret)
-				return ret;
-		}
 	}
 
 	return 0;
+}
+
+static struct clk *ocmem_noc_clk(struct venus_core *core)
+{
+	const struct venus_resources *res = core->res;
+	unsigned int i;
+
+	if (!res->ocmem_noc_freq)
+		return NULL;
+
+	for (i = 0; i < res->clks_num; i++)
+		if (!strcmp(res->clks[i], "ocmem"))
+			return core->clks[i];
+
+	return NULL;
+}
+
+/*
+ * The video OCMEM partition and the OCMEM NoC speed are needed only while
+ * the core is powered. The firmware gets the partition address once, at
+ * system init, and the partition always lands at the same offset.
+ */
+static int ocmem_get(struct venus_core *core)
+{
+	struct ocmem_buf *buf;
+	int ret;
+
+	ret = clk_set_rate(ocmem_noc_clk(core), core->res->ocmem_noc_freq);
+	if (ret)
+		return ret;
+
+	if (!core->ocmem || core->ocmem_buf)
+		return 0;
+
+	buf = ocmem_allocate(core->ocmem, OCMEM_VIDEO, core->res->vmem_size);
+	if (IS_ERR(buf)) {
+		clk_set_rate(ocmem_noc_clk(core), 0);
+		return PTR_ERR(buf);
+	}
+	core->ocmem_buf = buf;
+
+	return 0;
+}
+
+static void ocmem_put(struct venus_core *core)
+{
+	if (core->ocmem_buf) {
+		ocmem_free(core->ocmem, OCMEM_VIDEO, core->ocmem_buf);
+		core->ocmem_buf = NULL;
+	}
+	clk_set_rate(ocmem_noc_clk(core), 0);
 }
 
 static int core_clks_enable(struct venus_core *core)
@@ -431,9 +477,13 @@ static int core_power_v1(struct venus_core *core, int on)
 	int ret = 0;
 
 	if (on == POWER_ON) {
-		ret = vcodec_domains_enable(core);
+		ret = ocmem_get(core);
 		if (ret)
 			return ret;
+
+		ret = vcodec_domains_enable(core);
+		if (ret)
+			goto fail_ocmem;
 
 		ret = core_clks_enable(core);
 		if (ret)
@@ -457,6 +507,7 @@ static int core_power_v1(struct venus_core *core, int on)
 		}
 		core_clks_disable(core);
 		vcodec_domains_disable(core);
+		ocmem_put(core);
 	}
 
 	return 0;
@@ -467,6 +518,8 @@ fail_core_clks:
 	core_clks_disable(core);
 fail_pmdomains:
 	vcodec_domains_disable(core);
+fail_ocmem:
+	ocmem_put(core);
 	return ret;
 }
 

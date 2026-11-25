@@ -378,14 +378,7 @@ static int venus_add_dynamic_nodes(struct venus_core *core)
 static void venus_remove_dynamic_nodes(struct venus_core *core) {}
 #endif
 
-static void venus_ocmem_free(void *data)
-{
-	struct venus_core *core = data;
-
-	ocmem_free(core->ocmem, OCMEM_VIDEO, core->ocmem_buf);
-}
-
-/* The firmware gets its OCMEM partition at system init */
+/* The partition itself is held only while the core is powered */
 static int venus_ocmem_get(struct venus_core *core)
 {
 	struct device *dev = core->dev;
@@ -397,13 +390,7 @@ static int venus_ocmem_get(struct venus_core *core)
 	if (IS_ERR(core->ocmem))
 		return PTR_ERR(core->ocmem);
 
-	core->ocmem_buf = ocmem_allocate(core->ocmem, OCMEM_VIDEO,
-					 core->res->vmem_size);
-	if (IS_ERR(core->ocmem_buf))
-		return dev_err_probe(dev, PTR_ERR(core->ocmem_buf),
-				     "failed to allocate OCMEM\n");
-
-	return devm_add_action_or_reset(dev, venus_ocmem_free, core);
+	return 0;
 }
 
 static int venus_probe(struct platform_device *pdev)

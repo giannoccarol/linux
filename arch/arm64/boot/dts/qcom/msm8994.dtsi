@@ -1065,6 +1065,7 @@
 			interconnects = <&mmssnoc MNOC_MAS_VIDEO_P0 &bimc BIMC_SLV_EBI_CH0>;
 			interconnect-names = "video-mem";
 			iommus = <&venus_iommu 0>;
+			sram = <&venus_sram>;
 			status = "disabled";
 		};
 
@@ -2152,6 +2153,10 @@
 
 			gmu_sram: gmu-sram@0 {
 				reg = <0x0 0x180000>;
+			};
+
+			venus_sram: venus-sram@180000 {
+				reg = <0x180000 0x80000>;
 			};
 		};
 

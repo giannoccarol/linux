@@ -2499,6 +2499,7 @@ static struct clk_regmap *mmcc_msm8994_clocks[] = {
 	[CAMSS_VFE_VFE_AHB_CLK] = &camss_vfe_vfe_ahb_clk.clkr,
 	[CAMSS_VFE_VFE_AXI_CLK] = &camss_vfe_vfe_axi_clk.clkr,
 	[FD_AHB_CLK] = &fd_ahb_clk.clkr,
+	[VCODEC0_CLK_SRC] = &vcodec0_clk_src.clkr,
 	[FD_AXI_CLK] = &fd_axi_clk.clkr,
 	[FD_CORE_CLK] = &fd_core_clk.clkr,
 	[FD_CORE_UAR_CLK] = &fd_core_uar_clk.clkr,

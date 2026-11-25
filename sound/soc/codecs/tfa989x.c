@@ -7,15 +7,29 @@
  * Copyright (C) 2013 Sony Mobile Communications Inc.
  */
 
+#include <linux/crc32.h>
 #include <linux/delay.h>
+#include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/unaligned.h>
 #include <sound/soc.h>
 
 #define TFA989X_STATUSREG		0x00
+#define TFA989X_STATUSREG_VDDS		BIT(0)	/* power-on reset */
+#define TFA989X_STATUSREG_PLLS		BIT(1)	/* PLL locked */
+#define TFA989X_STATUSREG_CLKS		BIT(6)	/* clocks stable */
+#define TFA989X_STATUSREG_MTPB		BIT(8)	/* MTP busy */
+#define TFA989X_STATUSREG_SPKS		BIT(10)	/* speaker error */
+#define TFA989X_STATUSREG_ACS		BIT(11)	/* cold start */
+#define TFA989X_STATUSREG_SWS		BIT(12)	/* amplifier switching */
+#define TFA989X_STATUSREG_WDS		BIT(13)	/* DSP watchdog */
+#define TFA989X_STATUSREG_AMPS		BIT(14)	/* amplifier enabled */
+#define TFA989X_STATUSREG_AREFS		BIT(15)	/* references stable */
 #define TFA989X_BATTERYVOLTAGE		0x01
 #define TFA989X_TEMPERATURE		0x02
 #define TFA989X_REVISIONNUMBER		0x03
@@ -24,10 +38,13 @@
 #define TFA989X_I2SREG_RCV		2	/* receiver mode */
 #define TFA989X_I2SREG_CHSA		6	/* amplifier input select */
 #define TFA989X_I2SREG_CHSA_MSK		GENMASK(7, 6)
+#define TFA989X_I2SREG_I2SDOE		11	/* I2S data out enable */
 #define TFA989X_I2SREG_I2SSR		12	/* sample rate */
 #define TFA989X_I2SREG_I2SSR_MSK	GENMASK(15, 12)
 #define TFA989X_BAT_PROT		0x05
 #define TFA989X_AUDIO_CTR		0x06
+#define TFA989X_AUDIO_CTR_CFSM		5	/* CoolFlux soft mute */
+#define TFA989X_AUDIO_CTR_VOL_MSK	GENMASK(15, 8)	/* attenuation, 0.5 dB */
 #define TFA989X_DCDCBOOST		0x07
 #define TFA989X_SPKR_CALIBRATION	0x08
 #define TFA989X_SYS_CTRL		0x09
@@ -47,10 +64,56 @@
 #define TFA989X_CURRENTSENSE2		0x47
 #define TFA989X_CURRENTSENSE3		0x48
 #define TFA989X_CURRENTSENSE4		0x49
+#define TFA989X_CURRENTSENSE4_CLKGATECFOFF	BIT(2)
+#define TFA989X_CF_CONTROLS		0x70
+#define TFA989X_CF_CONTROLS_RST		BIT(0)
+#define TFA989X_CF_CONTROLS_DMEM_MSK	GENMASK(3, 1)	/* memory + AIF */
+#define TFA989X_CF_MAD			0x71
+#define TFA989X_CF_MEM			0x72
+#define TFA989X_CF_STATUS		0x73
+#define TFA989X_CF_STATUS_ACK1		BIT(8)
+#define TFA989X_MTP			0x80
+#define TFA989X_MTP_MTPOTC		BIT(0)	/* calibrate once */
+#define TFA989X_MTP_MTPEX		BIT(1)	/* calibration stored */
+#define TFA989X_MTP_RE25		0x83
+#define TFA989X_MTP0			0x84
 
 #define TFA9890_REVISION		0x80
 #define TFA9895_REVISION		0x12
 #define TFA9897_REVISION		0x97
+
+/* CoolFlux DSP memories and RPC */
+#define TFA9890_DMEM_XMEM		1
+#define TFA9890_XMEM_CAL_DONE		231
+#define TFA9890_MAX_I2C			252
+#define TFA9890_MAX_PARAM		(145 * 3)
+#define TFA9890_RPC_TRIES		50
+#define TFA9890_RPC_TRIES_LONG		2000
+#define TFA9890_MOD_FRAMEWORK		0
+#define TFA9890_MOD_SPEAKERBOOST	1
+#define TFA9890_MOD_BIQUAD		2
+#define TFA9890_FW_GET_FEATURES		0x85
+#define TFA9890_FEATURE1_DRC		0x200
+#define TFA9890_SB_SET_LSMODEL		0x06
+#define TFA9890_SB_SET_PRESET		0x0d
+#define TFA9890_SB_SET_CONFIG		0x0e
+#define TFA9890_SB_SET_AGCINS		0x10
+#define TFA9890_SB_GET_RE0		0x85
+#define TFA9890_PRESET_LEN		87
+#define TFA9890_BIQUADS			10
+
+/* "PM" container (tfa98xx.cnt): descriptors are 24-bit offset + 8-bit type */
+#define TFA_CNT_HDR_LEN			44
+#define TFA_FILE_HDR_LEN		36
+#define TFA_SPEAKER_HDR_LEN		73
+#define TFA_FILTER_LEN			32	/* 6 x int24 biquad, enable, type, 3 floats */
+#define TFA_VSTEP_LEN			(4 + TFA9890_PRESET_LEN + TFA9890_BIQUADS * TFA_FILTER_LEN)
+#define TFA_DSC_PROFILE			1
+#define TFA_DSC_REGISTER		2
+#define TFA_DSC_FILE			4
+#define TFA_DSC_PATCH			5
+#define TFA_DSC_BITFIELD		0x80
+#define TFA_ID(a, b)			((a) | (b) << 8)
 
 struct tfa989x_rev {
 	unsigned int rev;
@@ -61,6 +124,21 @@ struct tfa989x {
 	const struct tfa989x_rev *rev;
 	struct regulator *vddd_supply;
 	struct gpio_desc *rcv_gpiod;
+
+	/* TFA9890: amplifier driven by the driver, DSP set up from a container */
+	struct device *dev;
+	struct i2c_client *i2c;
+	struct regmap *regmap;
+	struct mutex lock;
+	const char *fw_name;
+	const struct firmware *fw;
+	const u8 *cnt_dev;		/* this amplifier's device list */
+	const u8 *cnt_prof;		/* first profile (music) */
+	bool fw_failed;
+	bool dsp_failed;
+	bool dsp_configured;
+	bool running;
+	unsigned int rate;
 };
 
 static bool tfa989x_writeable_reg(struct device *dev, unsigned int reg)
@@ -80,6 +158,19 @@ static const struct regmap_config tfa989x_regmap = {
 	.writeable_reg	= tfa989x_writeable_reg,
 	.volatile_reg	= tfa989x_volatile_reg,
 	.cache_type	= REGCACHE_RBTREE,
+};
+
+/*
+ * The TFA9890 DSP start resets the registers (I2CR) and its DSP changes
+ * SYS_CTRL itself, so a register cache would go stale: run it uncached.
+ */
+static const struct regmap_config tfa9890_regmap = {
+	.reg_bits = 8,
+	.val_bits = 16,
+	.max_register = 0x8f,
+
+	.writeable_reg	= tfa989x_writeable_reg,
+	.cache_type	= REGCACHE_NONE,
 };
 
 static const char * const chsa_text[] = { "Left", "Right", /* "DSP" */ };
@@ -283,6 +374,9 @@ static const struct tfa989x_rev tfa9897_rev = {
  *
  * Ideally NXP (or now Goodix) should release proper documentation for these
  * amplifiers so that support for the "CoolFlux DSP" can be implemented properly.
+ *
+ * The TFA9890 can run its DSP from such a container (see below); this
+ * bypass is its fallback.
  */
 static int tfa989x_dsp_bypass(struct regmap *regmap)
 {
@@ -307,6 +401,752 @@ static int tfa989x_dsp_bypass(struct regmap *regmap)
 				 BIT(TFA989X_SYS_CTRL_CFE) |
 				 BIT(TFA989X_SYS_CTRL_AMPC));
 }
+
+/*
+ * TFA9890 with its CoolFlux DSP running "SpeakerBoost": speaker model,
+ * excursion and clip protection, limiter and EQ. The settings come from the
+ * phone's NXP container file (tfa98xx.cnt, "PM" format), loaded the way the
+ * NXP tfa98xx kernel driver (GPL) does:
+ *
+ *   register reset, device and profile register fields, power up, DSP reset,
+ *   ROM patch (releases the DSP), soft mute, config + speaker model,
+ *   the first profile's volume step (preset + biquads), SBSL ("configured").
+ *
+ * The speaker calibration (Re25) stays in the amplifier's MTP: the DSP is
+ * only started when MTPOTC and MTPEX say it is there. This driver never
+ * writes the MTP.
+ *
+ * Without a usable container, or if the DSP does not start, the amplifier
+ * runs in DSP bypass as before.
+ */
+static int tfa9890_raw_write(struct tfa989x *tfa, u8 reg, const u8 *data, int len)
+{
+	u8 buf[TFA9890_MAX_I2C + 1];
+	int ret;
+
+	if (len > TFA9890_MAX_I2C)
+		return -EINVAL;
+
+	buf[0] = reg;
+	memcpy(buf + 1, data, len);
+	ret = i2c_master_send(tfa->i2c, buf, len + 1);
+	if (ret == len + 1)
+		return 0;
+	return ret < 0 ? ret : -EIO;
+}
+
+static int tfa9890_raw_read(struct tfa989x *tfa, u8 reg, u8 *data, int len)
+{
+	struct i2c_msg msgs[] = {
+		{ .addr = tfa->i2c->addr, .flags = 0, .len = 1, .buf = &reg },
+		{ .addr = tfa->i2c->addr, .flags = I2C_M_RD, .len = len, .buf = data },
+	};
+	int ret;
+
+	ret = i2c_transfer(tfa->i2c->adapter, msgs, ARRAY_SIZE(msgs));
+	if (ret == ARRAY_SIZE(msgs))
+		return 0;
+	return ret < 0 ? ret : -EIO;
+}
+
+static unsigned int tfa9890_read(struct tfa989x *tfa, unsigned int reg)
+{
+	unsigned int val = 0;
+
+	regmap_read(tfa->regmap, reg, &val);
+	return val;
+}
+
+static int tfa9890_read_xmem(struct tfa989x *tfa, u16 addr, int *value)
+{
+	u8 bytes[3];
+	int ret;
+
+	ret = regmap_update_bits(tfa->regmap, TFA989X_CF_CONTROLS,
+				 TFA989X_CF_CONTROLS_DMEM_MSK,
+				 TFA9890_DMEM_XMEM << 1);
+	if (!ret)
+		ret = regmap_write(tfa->regmap, TFA989X_CF_MAD, addr);
+	if (!ret)
+		ret = tfa9890_raw_read(tfa, TFA989X_CF_MEM, bytes, 3);
+	if (ret)
+		return ret;
+
+	*value = sign_extend32(get_unaligned_be24(bytes), 23);
+	return 0;
+}
+
+/* Run one DSP RPC: module/param id + data into XMEM, interrupt, wait, status */
+static int tfa9890_rpc(struct tfa989x *tfa, u8 module, u8 param,
+		       const u8 *wdata, int wlen, u8 *rdata, int rlen, int tries)
+{
+	u8 hdr[7] = { 0x00, TFA9890_DMEM_XMEM << 1, 0x00, 0x01, 0x00, module + 128, param };
+	u8 stat[4] = { 0x00, TFA9890_DMEM_XMEM << 1, 0x00, 0x00 };
+	unsigned int cf_status;
+	u8 mem[3];
+	int off, chunk, i, ret;
+
+	if (wlen % 3 || wlen > TFA9890_MAX_PARAM || rlen % 3 || rlen > TFA9890_MAX_PARAM)
+		return -EINVAL;
+
+	/* CF_CONTROLS, CF_MAD = 1 (id), CF_MEM: module and param, auto-increment */
+	ret = tfa9890_raw_write(tfa, TFA989X_CF_CONTROLS, hdr, sizeof(hdr));
+	for (off = 0; !ret && off < wlen; off += chunk) {
+		chunk = min(wlen - off, rounddown(TFA9890_MAX_I2C, 3));
+		ret = tfa9890_raw_write(tfa, TFA989X_CF_MEM, wdata + off, chunk);
+	}
+	if (ret)
+		return ret;
+
+	/* cf_req1 + cf_int wake the DSP */
+	ret = regmap_write(tfa->regmap, TFA989X_CF_CONTROLS,
+			   BIT(8) | BIT(4) | TFA9890_DMEM_XMEM << 1);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < tries; i++) {
+		ret = regmap_read(tfa->regmap, TFA989X_CF_STATUS, &cf_status);
+		if (ret)
+			return ret;
+		if (cf_status & TFA989X_CF_STATUS_ACK1)
+			break;
+	}
+	if (i == tries) {
+		dev_err(tfa->dev, "DSP RPC %u/%#x: no ack\n", module, param);
+		return -ETIMEDOUT;
+	}
+
+	ret = tfa9890_raw_write(tfa, TFA989X_CF_CONTROLS, stat, sizeof(stat));
+	if (!ret)
+		ret = tfa9890_raw_read(tfa, TFA989X_CF_MEM, mem, sizeof(mem));
+	if (ret)
+		return ret;
+	if (get_unaligned_be24(mem)) {
+		dev_dbg(tfa->dev, "DSP RPC %u/%#x: error %u\n", module, param,
+			get_unaligned_be24(mem) + 100);
+		return -EIO;
+	}
+
+	if (!rlen)
+		return 0;
+
+	ret = regmap_write(tfa->regmap, TFA989X_CF_MAD, 2);
+	for (off = 0; !ret && off < rlen; off += chunk) {
+		chunk = min(rlen - off, rounddown(TFA9890_MAX_I2C, 3));
+		ret = tfa9890_raw_read(tfa, TFA989X_CF_MEM, rdata + off, chunk);
+	}
+	return ret;
+}
+
+static int tfa9890_set_param(struct tfa989x *tfa, u8 module, u8 param,
+			     const u8 *data, int len, int tries)
+{
+	int ret = tfa9890_rpc(tfa, module, param, data, len, NULL, 0, tries);
+
+	if (ret)
+		dev_err(tfa->dev, "DSP param %u/%#x (%d bytes) failed: %d\n",
+			module, param, len, ret);
+	return ret;
+}
+
+/* SetConfig and SetLSmodel move the AGC gain after the DRC; stock puts it back */
+static int tfa9890_fix_agc(struct tfa989x *tfa)
+{
+	static const u8 pre_drc[3];
+	u8 feat[6];
+	int ret;
+
+	ret = tfa9890_rpc(tfa, TFA9890_MOD_FRAMEWORK, TFA9890_FW_GET_FEATURES,
+			  NULL, 0, feat, sizeof(feat), TFA9890_RPC_TRIES);
+	if (ret == -EIO)	/* older ROM: no feature bits, no DRC */
+		return 0;
+	if (ret)
+		return ret;
+
+	if (get_unaligned_be24(feat) & TFA9890_FEATURE1_DRC)
+		return 0;
+
+	return tfa9890_set_param(tfa, TFA9890_MOD_SPEAKERBOOST, TFA9890_SB_SET_AGCINS,
+				 pre_drc, sizeof(pre_drc), TFA9890_RPC_TRIES);
+}
+
+static const u8 *tfa9890_cnt_ptr(struct tfa989x *tfa, u32 off, size_t len)
+{
+	if (off > tfa->fw->size || len > tfa->fw->size - off)
+		return NULL;
+	return tfa->fw->data + off;
+}
+
+static u32 tfa9890_dsc(const u8 *list, int i)
+{
+	return get_unaligned_le32(list + 4 * i);
+}
+
+/* Register field items before the first file/patch/profile of a list */
+static int tfa9890_write_regs(struct tfa989x *tfa, const u8 *list, int n)
+{
+	const u8 *reg;
+	int i, ret = 0;
+
+	for (i = 0; i < n && !ret; i++) {
+		u32 dsc = tfa9890_dsc(list, i);
+		u8 type = dsc >> 24;
+
+		if (type == TFA_DSC_PROFILE || type == TFA_DSC_FILE || type == TFA_DSC_PATCH)
+			break;
+
+		if (type & TFA_DSC_BITFIELD) {
+			u16 field = (dsc >> 16) & 0x7fff, value = dsc & 0xffff;
+			unsigned int pos = (field >> 4) & 0xf, len = (field & 0xf) + 1;
+
+			ret = regmap_update_bits(tfa->regmap, field >> 8,
+						 GENMASK(pos + len - 1, pos),
+						 value << pos);
+		} else if (type == TFA_DSC_REGISTER) {
+			reg = tfa9890_cnt_ptr(tfa, dsc & 0xffffff, 5);
+			if (!reg)
+				return -EINVAL;
+			ret = regmap_update_bits(tfa->regmap, reg[0],
+						 get_unaligned_le16(reg + 3),
+						 get_unaligned_le16(reg + 1));
+		}
+	}
+
+	return ret;
+}
+
+static int tfa9890_write_vstep(struct tfa989x *tfa, const u8 *data, u32 size)
+{
+	const u8 *step, *filter;
+	u32 att, mant;
+	int exp, vol, i, ret;
+
+	if (size < TFA_FILE_HDR_LEN + 2 + TFA_VSTEP_LEN || !data[TFA_FILE_HDR_LEN])
+		return -EINVAL;
+
+	/* volume step 0 */
+	step = data + TFA_FILE_HDR_LEN + 2;
+
+	ret = tfa9890_set_param(tfa, TFA9890_MOD_SPEAKERBOOST, TFA9890_SB_SET_PRESET,
+				step + 4, TFA9890_PRESET_LEN, TFA9890_RPC_TRIES);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < TFA9890_BIQUADS; i++) {
+		static const u8 disabled[18] = { 0x80 };	/* b0 = -1.0: off */
+
+		filter = step + 4 + TFA9890_PRESET_LEN + i * TFA_FILTER_LEN;
+		ret = tfa9890_set_param(tfa, TFA9890_MOD_BIQUAD, i + 1,
+					filter[18] ? filter : disabled, 18,
+					TFA9890_RPC_TRIES);
+		if (ret)
+			return ret;
+	}
+
+	/* attenuation: IEEE float dB, register in 0.5 dB steps (magnitude, as NXP) */
+	att = get_unaligned_le32(step) & 0x7fffffff;
+	exp = (int)(att >> 23) - 127;
+	mant = (att & 0x7fffff) | 0x800000;
+	if (!att || exp < -1)
+		vol = 0;
+	else if (exp > 7)
+		vol = 255;
+	else
+		vol = min_t(u32, 255, (mant << 1) >> (23 - exp));
+
+	return regmap_update_bits(tfa->regmap, TFA989X_AUDIO_CTR,
+				  TFA989X_AUDIO_CTR_VOL_MSK, vol << 8);
+}
+
+static int tfa9890_write_file(struct tfa989x *tfa, u32 off)
+{
+	const u8 *dsc = tfa9890_cnt_ptr(tfa, off, 8);
+	const u8 *data;
+	u32 size;
+	u16 id;
+
+	if (!dsc)
+		return -EINVAL;
+	size = get_unaligned_le32(dsc + 4);
+	data = tfa9890_cnt_ptr(tfa, off + 8, size);
+	if (!data || size < TFA_FILE_HDR_LEN)
+		return -EINVAL;
+
+	id = get_unaligned_le16(data);
+	switch (id) {
+	case TFA_ID('C', 'O'):
+		return tfa9890_set_param(tfa, TFA9890_MOD_SPEAKERBOOST, TFA9890_SB_SET_CONFIG,
+					 data + TFA_FILE_HDR_LEN, size - TFA_FILE_HDR_LEN,
+					 TFA9890_RPC_TRIES) ?: tfa9890_fix_agc(tfa);
+	case TFA_ID('S', 'P'):
+		if (size < TFA_SPEAKER_HDR_LEN)
+			return -EINVAL;
+		return tfa9890_set_param(tfa, TFA9890_MOD_SPEAKERBOOST, TFA9890_SB_SET_LSMODEL,
+					 data + TFA_SPEAKER_HDR_LEN, size - TFA_SPEAKER_HDR_LEN,
+					 TFA9890_RPC_TRIES_LONG) ?: tfa9890_fix_agc(tfa);
+	case TFA_ID('P', 'R'):
+		return tfa9890_set_param(tfa, TFA9890_MOD_SPEAKERBOOST, TFA9890_SB_SET_PRESET,
+					 data + TFA_FILE_HDR_LEN, size - TFA_FILE_HDR_LEN,
+					 TFA9890_RPC_TRIES);
+	case TFA_ID('V', 'P'):
+		return tfa9890_write_vstep(tfa, data, size);
+	default:
+		dev_err(tfa->dev, "unsupported container file %.2s\n", data);
+		return -EINVAL;
+	}
+}
+
+static int tfa9890_write_files(struct tfa989x *tfa, const u8 *list, int n)
+{
+	int i, ret;
+
+	for (i = 0; i < n; i++) {
+		u32 dsc = tfa9890_dsc(list, i);
+
+		if (dsc >> 24 != TFA_DSC_FILE)
+			continue;
+		ret = tfa9890_write_file(tfa, dsc & 0xffffff);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static int tfa9890_write_patch(struct tfa989x *tfa)
+{
+	const u8 *list = tfa->cnt_dev + 12, *dsc, *data;
+	u32 off, size, pos, chunk;
+	int value, i, ret;
+
+	for (i = 0; i < tfa->cnt_dev[0]; i++)
+		if (tfa9890_dsc(list, i) >> 24 == TFA_DSC_PATCH)
+			break;
+	if (i == tfa->cnt_dev[0])
+		return -ENOENT;
+
+	off = tfa9890_dsc(list, i) & 0xffffff;
+	dsc = tfa9890_cnt_ptr(tfa, off, 8);
+	if (!dsc)
+		return -EINVAL;
+	size = get_unaligned_le32(dsc + 4);
+	data = tfa9890_cnt_ptr(tfa, off + 8, size);
+	if (!data || size < TFA_FILE_HDR_LEN + 6)
+		return -EINVAL;
+	data += TFA_FILE_HDR_LEN;
+	size -= TFA_FILE_HDR_LEN;
+
+	/* patch header: IC revision, XMEM address + value identifying the ROM */
+	if (data[0] != 0xff && data[0] != tfa->rev->rev)
+		return -ENODEV;
+	if (get_unaligned_be16(data + 1) != 0xffff) {
+		ret = tfa9890_read_xmem(tfa, get_unaligned_be16(data + 1), &value);
+		if (ret)
+			return ret;
+		if ((value & 0xffffff) != get_unaligned_be24(data + 3)) {
+			dev_err(tfa->dev, "DSP ROM %#x, patch is for %#x\n",
+				value & 0xffffff, get_unaligned_be24(data + 3));
+			return -ENODEV;
+		}
+	}
+
+	/* then raw I2C writes: le16 length, register + data */
+	for (pos = 6; pos + 2 <= size; pos += chunk) {
+		chunk = get_unaligned_le16(data + pos);
+		pos += 2;
+		if (!chunk || chunk > TFA9890_MAX_I2C + 1 || pos + chunk > size)
+			return -EINVAL;
+		ret = tfa9890_raw_write(tfa, data[pos], data + pos + 1, chunk - 1);
+		if (ret)
+			return ret;
+	}
+
+	return pos == size ? 0 : -EINVAL;
+}
+
+/* DSP subsystem ready for the patch: clocks, references, MTP copied */
+static int tfa9890_wait_stable(struct tfa989x *tfa)
+{
+	unsigned int status = 0;
+	int tries;
+
+	for (tries = 0; tries < 20; tries++) {
+		status = tfa9890_read(tfa, TFA989X_STATUSREG);
+		if (status & TFA989X_STATUSREG_AMPS)
+			return 0;
+		if ((status & (TFA989X_STATUSREG_AREFS | TFA989X_STATUSREG_CLKS)) ==
+		    (TFA989X_STATUSREG_AREFS | TFA989X_STATUSREG_CLKS) &&
+		    !(tfa9890_read(tfa, TFA989X_STATUSREG) & TFA989X_STATUSREG_MTPB) &&
+		    tfa9890_read(tfa, TFA989X_MTP0))
+			return 0;
+		usleep_range(5000, 6000);
+	}
+
+	dev_err(tfa->dev, "DSP subsystem not stable, status %#06x\n", status);
+	return -ETIMEDOUT;
+}
+
+static int tfa9890_dsp_reset(struct tfa989x *tfa, bool reset)
+{
+	int ret;
+
+	ret = regmap_set_bits(tfa->regmap, TFA989X_CURRENTSENSE4,
+			      TFA989X_CURRENTSENSE4_CLKGATECFOFF);
+	if (!ret)
+		ret = regmap_update_bits(tfa->regmap, TFA989X_CF_CONTROLS,
+					 TFA989X_CF_CONTROLS_RST,
+					 reset ? TFA989X_CF_CONTROLS_RST : 0);
+	if (!ret)
+		ret = regmap_clear_bits(tfa->regmap, TFA989X_CURRENTSENSE4,
+					TFA989X_CURRENTSENSE4_CLKGATECFOFF);
+	return ret;
+}
+
+static bool tfa9890_calibrated(struct tfa989x *tfa)
+{
+	unsigned int mtp = tfa9890_read(tfa, TFA989X_MTP);
+
+	return (mtp & (TFA989X_MTP_MTPOTC | TFA989X_MTP_MTPEX)) ==
+	       (TFA989X_MTP_MTPOTC | TFA989X_MTP_MTPEX);
+}
+
+/* DSP keeps the output quiet, amplifier on in follower mode */
+static int tfa9890_soft_mute(struct tfa989x *tfa)
+{
+	int ret;
+
+	ret = regmap_set_bits(tfa->regmap, TFA989X_AUDIO_CTR, BIT(TFA989X_AUDIO_CTR_CFSM));
+	if (!ret)
+		ret = regmap_update_bits(tfa->regmap, TFA989X_SYS_CTRL,
+					 BIT(TFA989X_SYS_CTRL_AMPE) | BIT(TFA989X_SYS_CTRL_DCA),
+					 BIT(TFA989X_SYS_CTRL_AMPE));
+	return ret;
+}
+
+static int tfa9890_dsp_cold_start(struct tfa989x *tfa)
+{
+	const u8 *dev_list = tfa->cnt_dev + 12, *prof_list = tfa->cnt_prof + 8;
+	int ret, tries;
+
+	ret = regmap_write(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_I2CR));
+	if (!ret)
+		ret = tfa->rev->init(tfa->regmap);
+	if (!ret)
+		ret = tfa9890_write_regs(tfa, dev_list, tfa->cnt_dev[0]);
+	if (!ret)
+		ret = tfa9890_write_regs(tfa, prof_list, tfa->cnt_prof[0]);
+	if (!ret)
+		ret = regmap_clear_bits(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_PWDN));
+	if (ret)
+		return ret;
+
+	for (tries = 0; tries < 10; tries++) {
+		if (tfa9890_read(tfa, TFA989X_STATUSREG) & TFA989X_STATUSREG_AREFS)
+			break;
+		usleep_range(1000, 1500);
+	}
+
+	ret = tfa9890_dsp_reset(tfa, true);
+	if (!ret)
+		ret = tfa9890_wait_stable(tfa);
+	if (ret)
+		return ret;
+
+	if (!tfa9890_calibrated(tfa)) {
+		dev_err(tfa->dev, "no speaker calibration in MTP (%#06x)\n",
+			tfa9890_read(tfa, TFA989X_MTP));
+		return -ENODEV;
+	}
+
+	ret = tfa9890_write_patch(tfa);
+	if (ret) {
+		dev_err(tfa->dev, "DSP patch failed: %d\n", ret);
+		return ret;
+	}
+
+	ret = tfa9890_soft_mute(tfa);
+	if (!ret)
+		ret = tfa9890_write_files(tfa, dev_list, tfa->cnt_dev[0]);
+	if (!ret)
+		ret = tfa9890_write_files(tfa, prof_list, tfa->cnt_prof[0]);
+	if (!ret)
+		ret = regmap_set_bits(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_SBSL));
+	if (ret)
+		return ret;
+
+	tfa->dsp_configured = true;
+	return 0;
+}
+
+static int tfa9890_dsp_warm_start(struct tfa989x *tfa)
+{
+	int ret;
+
+	ret = tfa9890_soft_mute(tfa);
+	if (!ret)
+		ret = regmap_clear_bits(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_PWDN));
+	if (!ret)
+		ret = tfa9890_wait_stable(tfa);
+	return ret;
+}
+
+static int tfa9890_load_container(struct tfa989x *tfa)
+{
+	const struct firmware *fw;
+	const u8 *data, *dev = NULL, *prof = NULL;
+	u32 crc, off;
+	int ndev, i, j, ret;
+
+	ret = firmware_request_nowarn(&fw, tfa->fw_name, tfa->dev);
+	if (ret) {
+		dev_info(tfa->dev, "no %s (%d), DSP bypassed\n", tfa->fw_name, ret);
+		return ret;
+	}
+	tfa->fw = fw;
+	data = fw->data;
+
+	ret = -EINVAL;
+	if (fw->size < TFA_CNT_HDR_LEN || get_unaligned_le16(data) != TFA_ID('P', 'M'))
+		goto err;
+
+	crc = ~crc32_le(~0, data + 14, fw->size - 14);
+	if (crc != get_unaligned_le32(data + 10)) {
+		dev_err(tfa->dev, "%s: bad checksum\n", tfa->fw_name);
+		goto err;
+	}
+
+	ndev = get_unaligned_le16(data + 40);
+	if (!tfa9890_cnt_ptr(tfa, TFA_CNT_HDR_LEN, 4 * ndev))
+		goto err;
+
+	for (i = 0; i < ndev && !dev; i++) {
+		const u8 *d;
+
+		off = get_unaligned_le32(data + TFA_CNT_HDR_LEN + 4 * i) & 0xffffff;
+		d = tfa9890_cnt_ptr(tfa, off, 12);
+		if (!d || !tfa9890_cnt_ptr(tfa, off, 12 + 4 * d[0]))
+			goto err;
+		if (d[2] == tfa->i2c->addr)
+			dev = d;
+	}
+	if (!dev) {
+		dev_err(tfa->dev, "%s: no device %#x\n", tfa->fw_name, tfa->i2c->addr);
+		goto err;
+	}
+
+	for (j = 0; j < dev[0] && !prof; j++) {
+		u32 dsc = tfa9890_dsc(dev + 12, j);
+
+		if (dsc >> 24 != TFA_DSC_PROFILE)
+			continue;
+		prof = tfa9890_cnt_ptr(tfa, dsc & 0xffffff, 8);
+		if (!prof || !tfa9890_cnt_ptr(tfa, dsc & 0xffffff, 8 + 4 * prof[0]))
+			goto err;
+	}
+	if (!prof) {
+		dev_err(tfa->dev, "%s: no profile\n", tfa->fw_name);
+		goto err;
+	}
+
+	tfa->cnt_dev = dev;
+	tfa->cnt_prof = prof;
+	dev_info(tfa->dev, "%s: %u items, first profile %u items\n",
+		 tfa->fw_name, dev[0], prof[0]);
+	return 0;
+
+err:
+	release_firmware(fw);
+	tfa->fw = NULL;
+	return ret;
+}
+
+static void tfa9890_release_container(void *data)
+{
+	struct tfa989x *tfa = data;
+
+	release_firmware(tfa->fw);
+}
+
+/* Amplifier straight from I2S, as without a container */
+static int tfa9890_bypass_start(struct tfa989x *tfa)
+{
+	int ret, sr;
+
+	sr = tfa989x_find_sample_rate(tfa->rate);
+	if (sr < 0)
+		return sr;
+
+	ret = regmap_update_bits(tfa->regmap, TFA989X_I2SREG, TFA989X_I2SREG_I2SSR_MSK,
+				 sr << TFA989X_I2SREG_I2SSR);
+	if (!ret)
+		ret = regmap_clear_bits(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_PWDN));
+	if (!ret)
+		ret = regmap_set_bits(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_AMPE));
+	return ret;
+}
+
+static int tfa9890_bypass_setup(struct tfa989x *tfa)
+{
+	int ret;
+
+	ret = regmap_write(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_I2CR));
+	if (!ret)
+		ret = tfa->rev->init(tfa->regmap);
+	if (!ret)
+		ret = tfa989x_dsp_bypass(tfa->regmap);
+	return ret;
+}
+
+static int tfa9890_start(struct tfa989x *tfa)
+{
+	unsigned int status;
+	int ret;
+
+	if (!tfa->fw && !tfa->fw_failed && tfa9890_load_container(tfa))
+		tfa->fw_failed = true;
+
+	if (tfa->fw_failed || tfa->dsp_failed)
+		return tfa9890_bypass_start(tfa);
+
+	if (tfa->rate != 48000) {
+		dev_err(tfa->dev, "DSP set up for 48 kHz, not %u Hz\n", tfa->rate);
+		return -EINVAL;
+	}
+
+	status = tfa9890_read(tfa, TFA989X_STATUSREG);
+	if (!tfa->dsp_configured || (status & TFA989X_STATUSREG_ACS)) {
+		if (tfa->dsp_configured)
+			dev_warn(tfa->dev, "DSP lost its configuration (%#06x)\n", status);
+		tfa->dsp_configured = false;
+		ret = tfa9890_dsp_cold_start(tfa);
+	} else {
+		ret = tfa9890_dsp_warm_start(tfa);
+	}
+
+	if (ret) {
+		dev_err(tfa->dev, "DSP start failed (%d), bypassing it\n", ret);
+		tfa->dsp_failed = true;
+		ret = tfa9890_bypass_setup(tfa);
+		return ret ?: tfa9890_bypass_start(tfa);
+	}
+
+	if (!tfa9890_calibrated(tfa)) {
+		dev_err(tfa->dev, "speaker calibration missing, amplifier off\n");
+		regmap_set_bits(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_PWDN));
+		return -ENODEV;
+	}
+
+	/* the speaker profiles do not use the I2S data output */
+	ret = regmap_clear_bits(tfa->regmap, TFA989X_I2SREG, BIT(TFA989X_I2SREG_I2SDOE));
+	if (ret)
+		return ret;
+
+	usleep_range(10000, 11000);
+
+	/* unmute: DSP output on, amplifier on, boost converter on */
+	ret = regmap_clear_bits(tfa->regmap, TFA989X_AUDIO_CTR, BIT(TFA989X_AUDIO_CTR_CFSM));
+	if (!ret)
+		ret = regmap_set_bits(tfa->regmap, TFA989X_SYS_CTRL,
+				      BIT(TFA989X_SYS_CTRL_AMPE) | BIT(TFA989X_SYS_CTRL_DCA));
+	return ret;
+}
+
+static void tfa9890_stop(struct tfa989x *tfa)
+{
+	int tries;
+
+	if (tfa->fw_failed || tfa->dsp_failed) {
+		regmap_clear_bits(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_AMPE));
+		regmap_set_bits(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_PWDN));
+		return;
+	}
+
+	/* amplifier off (the DSP ramps it down), wait for it to stop switching */
+	regmap_clear_bits(tfa->regmap, TFA989X_AUDIO_CTR, BIT(TFA989X_AUDIO_CTR_CFSM));
+	regmap_clear_bits(tfa->regmap, TFA989X_SYS_CTRL,
+			  BIT(TFA989X_SYS_CTRL_AMPE) | BIT(TFA989X_SYS_CTRL_DCA));
+	for (tries = 0; tries < 50; tries++) {
+		if (!(tfa9890_read(tfa, TFA989X_STATUSREG) & TFA989X_STATUSREG_SWS))
+			break;
+		usleep_range(10000, 11000);
+	}
+	if (tries == 50)
+		dev_warn(tfa->dev, "amplifier still switching\n");
+
+	regmap_set_bits(tfa->regmap, TFA989X_SYS_CTRL, BIT(TFA989X_SYS_CTRL_PWDN));
+	regmap_clear_bits(tfa->regmap, TFA989X_I2SREG, BIT(TFA989X_I2SREG_I2SDOE));
+}
+
+static int tfa9890_hw_params(struct snd_pcm_substream *substream,
+			     struct snd_pcm_hw_params *params,
+			     struct snd_soc_dai *dai)
+{
+	struct tfa989x *tfa = snd_soc_component_get_drvdata(dai->component);
+
+	if (tfa989x_find_sample_rate(params_rate(params)) < 0)
+		return -EINVAL;
+
+	tfa->rate = params_rate(params);
+	return 0;
+}
+
+/* Called with the I2S clocks running (after the AFE port start) */
+static int tfa9890_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
+{
+	struct tfa989x *tfa = snd_soc_component_get_drvdata(dai->component);
+	int ret = 0;
+
+	mutex_lock(&tfa->lock);
+	if (!mute) {
+		ret = tfa9890_start(tfa);
+		tfa->running = !ret;
+	} else if (tfa->running) {
+		tfa9890_stop(tfa);
+		tfa->running = false;
+	}
+	mutex_unlock(&tfa->lock);
+
+	return ret;
+}
+
+static const struct snd_soc_dai_ops tfa9890_dai_ops = {
+	.hw_params	= tfa9890_hw_params,
+	.mute_stream	= tfa9890_mute_stream,
+	.no_capture_mute = 1,
+};
+
+static struct snd_soc_dai_driver tfa9890_dai = {
+	.name = "tfa989x-hifi",
+	.playback = {
+		.stream_name	= "HiFi Playback",
+		.formats	= SNDRV_PCM_FMTBIT_S16_LE,
+		.rates		= SNDRV_PCM_RATE_8000_48000,
+		.rate_min	= 8000,
+		.rate_max	= 48000,
+		.channels_min	= 1,
+		.channels_max	= 2,
+	},
+	.ops = &tfa9890_dai_ops,
+};
+
+
+/* The driver switches the amplifier itself, around the DSP */
+static const struct snd_soc_dapm_widget tfa9890_dapm_widgets[] = {
+	SND_SOC_DAPM_OUTPUT("OUT"),
+	SND_SOC_DAPM_AIF_IN("AIFIN", "HiFi Playback", 0, SND_SOC_NOPM, 0, 0),
+};
+
+static const struct snd_soc_dapm_route tfa9890_dapm_routes[] = {
+	{"OUT", NULL, "AIFIN"},
+};
+
+static const struct snd_soc_component_driver tfa9890_component = {
+	.dapm_widgets		= tfa9890_dapm_widgets,
+	.num_dapm_widgets	= ARRAY_SIZE(tfa9890_dapm_widgets),
+	.dapm_routes		= tfa9890_dapm_routes,
+	.num_dapm_routes	= ARRAY_SIZE(tfa9890_dapm_routes),
+	.endianness		= 1,
+};
 
 static void tfa989x_regulator_disable(void *data)
 {
@@ -354,9 +1194,23 @@ static int tfa989x_i2c_probe(struct i2c_client *i2c)
 			return PTR_ERR(tfa989x->rcv_gpiod);
 	}
 
-	regmap = devm_regmap_init_i2c(i2c, &tfa989x_regmap);
+	regmap = devm_regmap_init_i2c(i2c, rev->rev == TFA9890_REVISION ?
+					  &tfa9890_regmap : &tfa989x_regmap);
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
+
+	tfa989x->dev = dev;
+	tfa989x->i2c = i2c;
+	tfa989x->regmap = regmap;
+	tfa989x->rate = 48000;
+	tfa989x->fw_name = "tfa98xx.cnt";
+	device_property_read_string(dev, "firmware-name", &tfa989x->fw_name);
+	ret = devm_mutex_init(dev, &tfa989x->lock);
+	if (ret)
+		return ret;
+	ret = devm_add_action(dev, tfa9890_release_container, tfa989x);
+	if (ret)
+		return ret;
 
 	ret = regulator_enable(tfa989x->vddd_supply);
 	if (ret) {
@@ -412,6 +1266,10 @@ static int tfa989x_i2c_probe(struct i2c_client *i2c)
 		return ret;
 	}
 	regcache_cache_bypass(regmap, false);
+
+	if (rev->rev == TFA9890_REVISION)
+		return devm_snd_soc_register_component(dev, &tfa9890_component,
+						       &tfa9890_dai, 1);
 
 	return devm_snd_soc_register_component(dev, &tfa989x_component,
 					       &tfa989x_dai, 1);

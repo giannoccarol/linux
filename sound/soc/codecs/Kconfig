@@ -2303,6 +2303,7 @@ config SND_SOC_TFA989X
 	tristate "NXP/Goodix TFA989X (TFA1) amplifiers"
 	depends on I2C
 	select REGMAP_I2C
+	select CRC32
 	help
 	  Enable support for NXP (now Goodix) TFA989X (TFA1 family) speaker
 	  amplifiers, e.g. TFA9895.

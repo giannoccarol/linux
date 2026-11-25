@@ -81,6 +81,9 @@ static int vdec_op_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 		if (!ret)
 			ctrl->val = hfi_bufreq_get_count_min(&bufreq, ver);
 		break;
+	case V4L2_CID_VENUS_HELD_CAPTURE_BUFS:
+		ctrl->val = (u32)READ_ONCE(inst->held_refs);
+		break;
 	default:
 		return -EINVAL;
 	}
@@ -93,12 +96,21 @@ static const struct v4l2_ctrl_ops vdec_ctrl_ops = {
 	.g_volatile_ctrl = vdec_op_g_volatile_ctrl,
 };
 
+static const struct v4l2_ctrl_config vdec_held_bufs_ctrl = {
+	.ops = &vdec_ctrl_ops,
+	.id = V4L2_CID_VENUS_HELD_CAPTURE_BUFS,
+	.name = "Held Capture Buffers",
+	.type = V4L2_CTRL_TYPE_BITMASK,
+	.max = 0xffffffff,
+	.flags = V4L2_CTRL_FLAG_READ_ONLY | V4L2_CTRL_FLAG_VOLATILE,
+};
+
 int vdec_ctrl_init(struct venus_inst *inst)
 {
 	struct v4l2_ctrl *ctrl;
 	int ret;
 
-	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 12);
+	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 13);
 	if (ret)
 		return ret;
 
@@ -166,6 +178,8 @@ int vdec_ctrl_init(struct venus_inst *inst)
 		V4L2_CID_MIN_BUFFERS_FOR_CAPTURE, 1, 32, 1, 1);
 	if (ctrl)
 		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
+
+	v4l2_ctrl_new_custom(&inst->ctrl_handler, &vdec_held_bufs_ctrl, NULL);
 
 	v4l2_ctrl_new_std(&inst->ctrl_handler, &vdec_ctrl_ops,
 			  V4L2_CID_MPEG_VIDEO_DEC_DISPLAY_DELAY,

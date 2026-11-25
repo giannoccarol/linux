@@ -1406,6 +1406,9 @@ void venus_helper_release_buf_ref(struct venus_inst *inst, unsigned int idx)
 {
 	struct venus_buffer *buf;
 
+	if (idx < BITS_PER_LONG)
+		clear_bit(idx, &inst->held_refs);
+
 	list_for_each_entry(buf, &inst->registeredbufs, reg_list) {
 		if (buf->vb.vb2_buf.index == idx) {
 			buf->flags &= ~HFI_BUFFERFLAG_READONLY;
@@ -1442,6 +1445,7 @@ void venus_helper_drop_buf_refs(struct venus_inst *inst)
 {
 	struct venus_buffer *buf, *n;
 
+	inst->held_refs = 0;
 	list_for_each_entry(buf, &inst->registeredbufs, reg_list)
 		buf->flags &= ~HFI_BUFFERFLAG_READONLY;
 

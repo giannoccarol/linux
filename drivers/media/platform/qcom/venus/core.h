@@ -461,6 +461,7 @@ enum venus_inst_modes {
  * @drain_active:	Drain sequence is in progress
  * @flags:	bitmask flags describing current instance mode
  * @dpb_ids:	DPB buffer ID's
+ * @held_refs:	capture buffer indexes the firmware holds as references
  */
 struct venus_inst {
 	struct list_head list;
@@ -532,6 +533,7 @@ struct venus_inst {
 	bool drain_active;
 	enum venus_inst_modes flags;
 	struct ida dpb_ids;
+	unsigned long held_refs;
 };
 
 #define IS_V1(core)	((core)->res->hfi_version == HFI_VERSION_1XX)

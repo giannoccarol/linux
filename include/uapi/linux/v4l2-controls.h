@@ -234,6 +234,15 @@ enum v4l2_colorfx {
  */
 #define V4L2_CID_USER_MALI_C55_BASE		(V4L2_CID_USER_BASE + 0x1230)
 
+/*
+ * The base for the Qualcomm Venus driver controls.
+ * We reserve 16 controls for this driver.
+ */
+#define V4L2_CID_USER_VENUS_BASE		(V4L2_CID_USER_BASE + 0x1240)
+
+/* Capture buffers, by index, that the decoder still uses as references */
+#define V4L2_CID_VENUS_HELD_CAPTURE_BUFS	(V4L2_CID_USER_VENUS_BASE + 0)
+
 /* MPEG-class control IDs */
 /* The MPEG controls are applicable to all codec controls
  * and the 'MPEG' part of the define is historical */

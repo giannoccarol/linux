@@ -1465,8 +1465,11 @@ static void vdec_buf_done(struct venus_inst *inst, unsigned int buf_type,
 
 	venus_helper_get_ts_metadata(inst, timestamp_us, vbuf);
 
-	if (hfi_flags & HFI_BUFFERFLAG_READONLY)
+	if (hfi_flags & HFI_BUFFERFLAG_READONLY) {
 		venus_helper_acquire_buf_ref(vbuf);
+		if (vbuf->vb2_buf.index < BITS_PER_LONG)
+			set_bit(vbuf->vb2_buf.index, &inst->held_refs);
+	}
 
 	if (hfi_flags & HFI_BUFFERFLAG_DATACORRUPT)
 		state = VB2_BUF_STATE_ERROR;

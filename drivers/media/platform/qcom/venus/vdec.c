@@ -1237,9 +1237,8 @@ static int vdec_stop_capture(struct venus_inst *inst)
 
 	switch (inst->codec_state) {
 	case VENUS_DEC_STATE_DECODING:
-		ret = hfi_session_flush(inst, HFI_FLUSH_ALL, true);
-		fallthrough;
 	case VENUS_DEC_STATE_DRAIN:
+		ret = hfi_session_flush(inst, HFI_FLUSH_ALL, true);
 		inst->codec_state = VENUS_DEC_STATE_STOPPED;
 		inst->drain_active = false;
 		fallthrough;

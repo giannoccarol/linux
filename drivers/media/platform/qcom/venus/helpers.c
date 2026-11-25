@@ -4,6 +4,7 @@
  * Copyright (C) 2017 Linaro Ltd.
  */
 #include <linux/idr.h>
+#include <linux/dma-mapping.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
@@ -495,6 +496,25 @@ void venus_helper_get_ts_metadata(struct venus_inst *inst, u64 timestamp_us,
 }
 EXPORT_SYMBOL_GPL(venus_helper_get_ts_metadata);
 
+/*
+ * An imported DMABUF is contiguous in the IOMMU address space only: its pages
+ * are scattered in memory. A single dma_sync over the whole range translates
+ * the first IOVA page and cleans the rest of the length from there in the
+ * linear map, over unrelated memory. Clean one page at a time.
+ */
+static void sync_dmabuf_for_device(struct device *dev, dma_addr_t addr,
+				   size_t len)
+{
+	while (len) {
+		size_t chunk = min_t(size_t, len,
+				     PAGE_SIZE - (addr & (PAGE_SIZE - 1)));
+
+		dma_sync_single_for_device(dev, addr, chunk, DMA_TO_DEVICE);
+		addr += chunk;
+		len -= chunk;
+	}
+}
+
 static int
 session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 {
@@ -518,6 +538,12 @@ session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 
 		if (vbuf->flags & V4L2_BUF_FLAG_LAST || !fdata.filled_len)
 			fdata.flags |= HFI_BUFFERFLAG_EOS;
+
+		if (inst->session_type == VIDC_SESSION_TYPE_DEC &&
+		    vb->memory == VB2_MEMORY_DMABUF && fdata.filled_len)
+			sync_dmabuf_for_device(inst->core->dev,
+					       buf->dma_addr + fdata.offset,
+					       fdata.filled_len);
 
 		if (inst->session_type == VIDC_SESSION_TYPE_DEC)
 			put_ts_metadata(inst, vbuf);

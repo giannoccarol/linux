@@ -1109,6 +1109,11 @@ static int venc_queue_setup(struct vb2_queue *q,
 		    sizes[0] < inst->output_buf_size)
 			return -EINVAL;
 
+		if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+		    q->memory == VB2_MEMORY_DMABUF &&
+		    !venus_helper_is_dyn_bufmode(inst))
+			return -EINVAL;
+
 		return 0;
 	}
 
@@ -1155,6 +1160,11 @@ static int venc_queue_setup(struct vb2_queue *q,
 		inst->input_buf_size = sizes[0];
 		break;
 	case V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE:
+		if (q->memory == VB2_MEMORY_DMABUF &&
+		    !venus_helper_is_dyn_bufmode(inst)) {
+			ret = -EINVAL;
+			break;
+		}
 		*num_planes = inst->fmt_cap->num_planes;
 		*num_buffers = max(*num_buffers, min);
 		inst->num_output_bufs = *num_buffers;

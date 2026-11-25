@@ -580,6 +580,12 @@ static bool is_dynamic_bufmode(struct venus_inst *inst)
 	return caps->cap_bufs_mode_dynamic;
 }
 
+bool venus_helper_is_dyn_bufmode(struct venus_inst *inst)
+{
+	return is_dynamic_bufmode(inst);
+}
+EXPORT_SYMBOL_GPL(venus_helper_is_dyn_bufmode);
+
 int venus_helper_unregister_bufs(struct venus_inst *inst)
 {
 	struct venus_buffer *buf, *n;

@@ -1054,7 +1054,8 @@ static int qcom_iommu_ctx_probe(struct platform_device *pdev)
 	if (irq < 0)
 		return irq;
 
-	if (of_device_is_compatible(dev->of_node, "qcom,msm-iommu-v2-sec"))
+	if (of_device_is_compatible(dev->of_node, "qcom,msm-iommu-v2-sec") ||
+	    of_device_is_compatible(dev->of_node, "qcom,msm-iommu-v1-sec"))
 		ctx->secured_ctx = true;
 
 	/* clear IRQs before registering fault handler, just in case the
@@ -1069,13 +1070,15 @@ static int qcom_iommu_ctx_probe(struct platform_device *pdev)
 		pm_runtime_put_sync(dev->parent);
 	}
 
-	ret = devm_request_irq(dev, irq,
-			       qcom_iommu_fault,
-			       IRQF_SHARED,
-			       "qcom-iommu-fault",
-			       ctx);
-	if (ret)
-		return ret;
+	if (!ctx->secured_ctx) {
+		ret = devm_request_irq(dev, irq,
+				       qcom_iommu_fault,
+				       IRQF_SHARED,
+				       "qcom-iommu-fault",
+				       ctx);
+		if (ret)
+			return ret;
+	}
 
 	ret = get_asid(dev->of_node);
 	if (ret < 0) {

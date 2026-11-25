@@ -150,9 +150,18 @@ static unsigned long device_address(struct ocmem *ocmem __always_unused,
 				    enum ocmem_client client,
 				    unsigned long offset)
 {
-	WARN_ON(client != OCMEM_GRAPHICS);
-	/* Graphics GMEM is an offset, not a CPU physical address. */
+	/*
+	 * Graphics (on its own port) and video (through the OCMEM NoC) both
+	 * address OCMEM by offset, not by CPU physical address.
+	 */
+	WARN_ON(client != OCMEM_GRAPHICS && client != OCMEM_VIDEO);
 	return offset;
+}
+
+static enum qcom_scm_ocmem_client ocmem_tz_id(enum ocmem_client client)
+{
+	return client == OCMEM_VIDEO ? QCOM_SCM_OCMEM_VIDEO_ID :
+				       QCOM_SCM_OCMEM_GRAPHICS_ID;
 }
 
 static void update_range(struct ocmem *ocmem, struct ocmem_buf *buf,
@@ -212,7 +221,7 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
 	int ret;
 
 	/* TODO: add support for other clients... */
-	if (WARN_ON(client != OCMEM_GRAPHICS))
+	if (WARN_ON(client != OCMEM_GRAPHICS && client != OCMEM_VIDEO))
 		return ERR_PTR(-ENODEV);
 
 	if (size < OCMEM_MIN_ALLOC || !IS_ALIGNED(size, OCMEM_MIN_ALIGN))
@@ -227,7 +236,9 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
 		goto err_unlock;
 	}
 
-	buf->offset = 0;
+	/* graphics from the bottom, video at the top, as the vendor partitions */
+	buf->offset = client == OCMEM_VIDEO ?
+		      resource_size(ocmem->memory) - size : 0;
 	buf->addr = device_address(ocmem, client, buf->offset);
 	buf->len = size;
 
@@ -238,7 +249,7 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
 			if (ret)
 				goto err_unlock;
 		}
-		ret = qcom_scm_ocmem_lock(QCOM_SCM_OCMEM_GRAPHICS_ID,
+		ret = qcom_scm_ocmem_lock(ocmem_tz_id(client),
 					  buf->offset, buf->len, WIDE_MODE);
 		if (ret) {
 			dev_err(ocmem->dev, "could not lock: %d\n", ret);
@@ -248,9 +259,11 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
 		update_range(ocmem, buf, CORE_ON, WIDE_MODE);
 	} else {
 		update_range(ocmem, buf, CORE_ON, WIDE_MODE);
-		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, buf->offset);
-		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END,
-			    buf->offset + buf->len);
+		if (client == OCMEM_GRAPHICS) {
+			ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, buf->offset);
+			ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END,
+				    buf->offset + buf->len);
+		}
 	}
 
 	dev_dbg(ocmem->dev, "using %ldK of OCMEM at 0x%08lx for client %d\n",
@@ -269,7 +282,7 @@ void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
 		struct ocmem_buf *buf)
 {
 	/* TODO: add support for other clients... */
-	if (WARN_ON(client != OCMEM_GRAPHICS))
+	if (WARN_ON(client != OCMEM_GRAPHICS && client != OCMEM_VIDEO))
 		return;
 
 	update_range(ocmem, buf, CLK_OFF, MODE_DEFAULT);
@@ -277,11 +290,11 @@ void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
 	if (qcom_scm_ocmem_lock_available()) {
 		int ret;
 
-		ret = qcom_scm_ocmem_unlock(QCOM_SCM_OCMEM_GRAPHICS_ID,
+		ret = qcom_scm_ocmem_unlock(ocmem_tz_id(client),
 					    buf->offset, buf->len);
 		if (ret)
 			dev_err(ocmem->dev, "could not unlock: %d\n", ret);
-	} else {
+	} else if (client == OCMEM_GRAPHICS) {
 		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, 0x0);
 		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END, 0x0);
 	}

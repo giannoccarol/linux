@@ -18,6 +18,8 @@
 enum ocmem_client {
 	/* GMEM clients */
 	OCMEM_GRAPHICS = 0x0,
+	/* Venus, at the top of OCMEM */
+	OCMEM_VIDEO,
 	/*
 	 * TODO add more once ocmem_allocate() is clever enough to
 	 * deal with multiple clients.

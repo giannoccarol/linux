@@ -134,6 +134,7 @@
 #define VENUS0_CORE2_VCODEC_CLK			124
 #define AHB_CLK_SRC						125
 #define FD_AHB_CLK						126
+#define VCODEC0_CLK_SRC					127
 
 /* GDSCs */
 #define VENUS_GDSC						0

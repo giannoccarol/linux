@@ -256,6 +256,15 @@ struct msm_gem_object {
 	 * torn down.
 	 */
 	atomic_t vma_ref;
+
+	/**
+	 * @handle_ref: Number of handles on the object, in all contexts.
+	 *
+	 * In the GPU's global VM (no per-process pagetables) the mapping
+	 * holds a reference to the object, so it must be torn down when the
+	 * last handle goes, see msm_gem_close().
+	 */
+	atomic_t handle_ref;
 };
 #define to_msm_bo(x) container_of(x, struct msm_gem_object, base)
 

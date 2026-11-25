@@ -42,6 +42,7 @@ static void update_ctx_mem(struct drm_file *file, ssize_t size)
 
 static int msm_gem_open(struct drm_gem_object *obj, struct drm_file *file)
 {
+	atomic_inc(&to_msm_bo(obj)->handle_ref);
 	msm_gem_vma_get(obj);
 	update_ctx_mem(file, obj->size);
 	return 0;
@@ -50,14 +51,61 @@ static int msm_gem_open(struct drm_gem_object *obj, struct drm_file *file)
 static void put_iova_spaces(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 			    bool close, const char *reason);
 
+/*
+ * Tear the object's mapping in the GPU's global VM down once no handle on
+ * it is left in any context.  Another context may import it again while we
+ * wait: then it owns the mapping and its own last close tears it down.
+ */
+static void put_global_vm_iova(struct drm_gem_object *obj,
+			       struct drm_gpuvm *vm)
+{
+	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+	struct drm_exec exec;
+
+	if (list_empty(&obj->gpuva.list))
+		return;
+
+	for (;;) {
+		dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP, false,
+				      MAX_SCHEDULE_TIMEOUT);
+
+		msm_gem_lock_vm_and_obj(&exec, obj, vm);
+
+		if (atomic_read(&msm_obj->handle_ref))
+			break;
+
+		if (dma_resv_test_signaled(obj->resv, DMA_RESV_USAGE_BOOKKEEP)) {
+			put_iova_spaces(obj, vm, true, "close");
+			break;
+		}
+
+		drm_exec_fini(&exec);
+	}
+
+	drm_exec_fini(&exec);     /* drop locks */
+}
+
 static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 {
 	struct msm_context *ctx = file->driver_priv;
 	struct msm_drm_private *priv = obj->dev->dev_private;
+	bool last = atomic_dec_and_test(&to_msm_bo(obj)->handle_ref);
 	struct drm_exec exec;
 
 	update_ctx_mem(file, -obj->size);
 	msm_gem_vma_put(obj);
+
+	/*
+	 * Without per-process pagetables every context shares the GPU's VM,
+	 * and a buffer one context closes may still be used by another
+	 * (gralloc buffers are imported by several processes), so its
+	 * mapping there goes away with the last handle on the device rather
+	 * than with this context's.  This runs whether or not the closing
+	 * context ever created a VM: the last closer of a shared buffer is
+	 * often one that never submitted (the allocator, the composer).
+	 */
+	if (last && priv->gpu && priv->gpu->vm)
+		put_global_vm_iova(obj, priv->gpu->vm);
 
 	/*
 	 * If VM isn't created yet, nothing to cleanup.  And in fact calling
@@ -75,15 +123,8 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	if (msm_context_is_vmbind(ctx))
 		return;
 
-	/*
-	 * Without per-process pagetables every context shares the GPU's VM,
-	 * and a buffer this context closes may still be used by another one
-	 * (a gralloc buffer imported by several processes).  Tearing its
-	 * mapping down here races with a submit from that other context that
-	 * pins it after the wait below: the GPU then faults on a live buffer.
-	 * The mapping goes away with the object instead.
-	 */
-	if (priv->gpu && ctx->vm == priv->gpu->vm)
+	/* Handled above */
+	if (ctx->vm == priv->gpu->vm)
 		return;
 
 	/*

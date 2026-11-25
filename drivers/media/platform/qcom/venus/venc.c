@@ -1260,6 +1260,26 @@ static int venc_verify_conf(struct venus_inst *inst)
 	return 0;
 }
 
+static void venc_register_cap_bufs(struct venus_inst *inst)
+{
+	struct vb2_queue *q = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
+	struct venus_buffer *buf;
+	struct vb2_buffer *vb;
+	unsigned int i;
+
+	if (venus_helper_is_dyn_bufmode(inst))
+		return;
+
+	for (i = 0; i < vb2_get_num_buffers(q); i++) {
+		vb = vb2_get_buffer(q, i);
+		if (!vb)
+			continue;
+		buf = to_venus_buffer(to_vb2_v4l2_buffer(vb));
+		if (list_empty(&buf->reg_list))
+			list_add_tail(&buf->reg_list, &inst->registeredbufs);
+	}
+}
+
 static int venc_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct venus_inst *inst = vb2_get_drv_priv(q);
@@ -1285,6 +1305,12 @@ static int venc_start_streaming(struct vb2_queue *q, unsigned int count)
 	ret = venc_pm_get(inst);
 	if (ret)
 		goto error;
+
+	ret = venc_init_session(inst);
+	if (ret)
+		goto put_power;
+
+	venc_register_cap_bufs(inst);
 
 	ret = venus_pm_acquire_core(inst);
 	if (ret)

@@ -355,7 +355,7 @@
 
 struct session_data {
 	int state;
-	int port_id;
+	DECLARE_BITMAP(ports, AFE_MAX_PORTS);	/* back ends of a stream */
 	int path_type;
 	int app_type;
 	int acdb_id;
@@ -363,9 +363,10 @@ struct session_data {
 	int bits_per_sample;
 	int channels;
 	int perf_mode;
-	int numcopps;
 	int fedai_id;
-	unsigned long copp_map;
+	/* COPPs of a running stream, one per back end */
+	int num_copps;
+	int copp_port[MAX_COPPS_PER_PORT];
 	struct q6copp *copps[MAX_COPPS_PER_PORT];
 };
 
@@ -400,6 +401,77 @@ struct msm_routing_data {
 
 static struct msm_routing_data *routing_data;
 
+/*
+ * Open a COPP on each back end of the session and route the stream to all of
+ * them: the ADM matrix takes several COPPs, on any ports, per stream.
+ * Lock held.
+ */
+static int q6routing_session_map(struct session_data *session, int stream_id)
+{
+	struct route_payload payload = {};
+	struct q6copp *copp;
+	int port, ret;
+
+	for_each_set_bit(port, session->ports, AFE_MAX_PORTS) {
+		struct session_data *pdata = &routing_data->port_data[port];
+		struct port_cal *cal = &routing_data->cal[port];
+
+		if (session->num_copps == ARRAY_SIZE(session->copps))
+			break;
+
+		session->path_type = pdata->path_type;
+		session->sample_rate = pdata->sample_rate;
+		session->channels = pdata->channels;
+		session->bits_per_sample = pdata->bits_per_sample;
+
+		copp = q6adm_open(routing_data->dev, port,
+				  session->path_type, session->sample_rate,
+				  session->channels,
+				  cal->topology ?: NULL_COPP_TOPOLOGY,
+				  session->perf_mode, session->bits_per_sample,
+				  0, 0);
+		if (IS_ERR_OR_NULL(copp)) {
+			dev_err(routing_data->dev, "port %d: COPP open failed\n", port);
+			continue;
+		}
+
+		if (cal->size &&
+		    q6adm_set_pp_params(routing_data->dev, copp, cal->data, cal->size))
+			dev_warn(routing_data->dev, "port %d: calibration not applied\n",
+				 port);
+
+		payload.port_id[payload.num_copps] = port;
+		payload.copp_idx[payload.num_copps] = q6adm_get_copp_id(copp);
+		payload.num_copps++;
+		session->copp_port[session->num_copps] = port;
+		session->copps[session->num_copps++] = copp;
+	}
+
+	if (!payload.num_copps)
+		return -EINVAL;
+
+	payload.session_id = stream_id;
+	ret = q6adm_matrix_map(routing_data->dev, session->path_type,
+			       payload, session->perf_mode);
+	if (ret < 0)
+		dev_err(routing_data->dev, "stream %d: routing to %d COPPs failed: %d\n",
+			stream_id, payload.num_copps, ret);
+
+	return 0;
+}
+
+/* Close the COPPs of a session; lock held */
+static void q6routing_session_unmap(struct session_data *session)
+{
+	int i;
+
+	for (i = 0; i < session->num_copps; i++) {
+		q6adm_close(routing_data->dev, session->copps[i]);
+		session->copps[i] = NULL;
+	}
+	session->num_copps = 0;
+}
+
 /**
  * q6routing_stream_open() - Register a new stream for route setup
  *
@@ -410,68 +482,6 @@ static struct msm_routing_data *routing_data;
  *
  * Return: Will be an negative on error or a zero on success.
  */
-/* Open a COPP on the session's port and map the stream to it; lock held */
-static int q6routing_session_map(struct session_data *session, int stream_id)
-{
-	struct session_data *pdata = &routing_data->port_data[session->port_id];
-	struct port_cal *cal = &routing_data->cal[session->port_id];
-	struct route_payload payload;
-	struct q6copp *copp;
-	int j, copp_idx, num_copps = 0;
-
-	session->path_type = pdata->path_type;
-	session->sample_rate = pdata->sample_rate;
-	session->channels = pdata->channels;
-	session->bits_per_sample = pdata->bits_per_sample;
-
-	payload.num_copps = 0; /* only RX needs to use payload */
-	copp = q6adm_open(routing_data->dev, session->port_id,
-			  session->path_type, session->sample_rate,
-			  session->channels,
-			  cal->topology ?: NULL_COPP_TOPOLOGY,
-			  session->perf_mode, session->bits_per_sample, 0, 0);
-	if (IS_ERR_OR_NULL(copp))
-		return -EINVAL;
-
-	if (cal->size &&
-	    q6adm_set_pp_params(routing_data->dev, copp, cal->data, cal->size))
-		dev_warn(routing_data->dev, "port %d: calibration not applied\n",
-			 session->port_id);
-
-	copp_idx = q6adm_get_copp_id(copp);
-	set_bit(copp_idx, &session->copp_map);
-	session->copps[copp_idx] = copp;
-
-	for_each_set_bit(j, &session->copp_map, MAX_COPPS_PER_PORT) {
-		payload.port_id[num_copps] = session->port_id;
-		payload.copp_idx[num_copps] = j;
-		num_copps++;
-	}
-
-	if (num_copps) {
-		payload.num_copps = num_copps;
-		payload.session_id = stream_id;
-		q6adm_matrix_map(routing_data->dev, session->path_type,
-				 payload, session->perf_mode);
-	}
-
-	return 0;
-}
-
-/* Close the COPPs of a session; lock held */
-static void q6routing_session_unmap(struct session_data *session)
-{
-	int idx;
-
-	for_each_set_bit(idx, &session->copp_map, MAX_COPPS_PER_PORT) {
-		if (session->copps[idx]) {
-			q6adm_close(routing_data->dev, session->copps[idx]);
-			session->copps[idx] = NULL;
-		}
-	}
-	session->copp_map = 0;
-}
-
 int q6routing_stream_open(int fedai_id, int perf_mode,
 			   int stream_id, int stream_type)
 {
@@ -484,7 +494,7 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 	}
 
 	session = &routing_data->sessions[stream_id - 1];
-	if (session->port_id < 0) {
+	if (bitmap_empty(session->ports, AFE_MAX_PORTS)) {
 		dev_err(routing_data->dev, "Routing not setup for MultiMedia%d Session\n",
 			session->fedai_id);
 		return -EINVAL;
@@ -547,10 +557,7 @@ static int msm_routing_get_audio_mixer(struct snd_kcontrol *kcontrol,
 	struct msm_routing_data *priv = dev_get_drvdata(c->dev);
 	struct session_data *session = &priv->sessions[session_id];
 
-	if (session->port_id == mc->reg)
-		ucontrol->value.integer.value[0] = 1;
-	else
-		ucontrol->value.integer.value[0] = 0;
+	ucontrol->value.integer.value[0] = test_bit(mc->reg, session->ports);
 
 	return 0;
 }
@@ -570,39 +577,34 @@ static int msm_routing_put_audio_mixer(struct snd_kcontrol *kcontrol,
 
 	bool running = session->fedai_id != -1;
 
-	if (ucontrol->value.integer.value[0]) {
-		if (session->port_id == be_id)
-			return 0;
+	bool on = ucontrol->value.integer.value[0];
 
-		/*
-		 * A running stream keeps the COPPs it opened: move it to the
-		 * new port, once DPCM has set the new back end up.
-		 */
-		if (running) {
-			mutex_lock(&data->lock);
-			q6routing_session_unmap(session);
-			mutex_unlock(&data->lock);
-		}
-		session->port_id = be_id;
-		snd_soc_dapm_mixer_update_power(dapm, kcontrol, 1, update);
-		if (running) {
-			mutex_lock(&data->lock);
-			if (q6routing_session_map(session, session_id + 1))
-				dev_err(c->dev, "failed to route MultiMedia%d to port %d\n",
-					session_id + 1, be_id);
-			mutex_unlock(&data->lock);
-		}
-	} else {
-		if (session->port_id == -1 || session->port_id != be_id)
-			return 0;
+	if (on == test_bit(be_id, session->ports))
+		return 0;
 
-		if (running) {
-			mutex_lock(&data->lock);
-			q6routing_session_unmap(session);
-			mutex_unlock(&data->lock);
-		}
-		session->port_id = -1;
-		snd_soc_dapm_mixer_update_power(dapm, kcontrol, 0, update);
+	/*
+	 * A stream can play on several back ends. A running stream is
+	 * routed again over its new set of ports, once DPCM has started or
+	 * stopped the back end.
+	 */
+	if (running) {
+		mutex_lock(&data->lock);
+		q6routing_session_unmap(session);
+		mutex_unlock(&data->lock);
+	}
+
+	if (on)
+		set_bit(be_id, session->ports);
+	else
+		clear_bit(be_id, session->ports);
+	snd_soc_dapm_mixer_update_power(dapm, kcontrol, on, update);
+
+	if (running && !bitmap_empty(session->ports, AFE_MAX_PORTS)) {
+		mutex_lock(&data->lock);
+		if (q6routing_session_map(session, session_id + 1))
+			dev_err(c->dev, "failed to route MultiMedia%d\n",
+				session_id + 1);
+		mutex_unlock(&data->lock);
 	}
 
 	return 1;
@@ -1268,10 +1270,10 @@ static int q6routing_cal_put(struct snd_kcontrol *kcontrol,
 	for (i = 0; len && i < MAX_SESSIONS; i++) {
 		struct session_data *session = &routing_data->sessions[i];
 
-		if (session->port_id != port || session->fedai_id == -1)
+		if (session->fedai_id == -1)
 			continue;
-		for_each_set_bit(j, &session->copp_map, MAX_COPPS_PER_PORT)
-			if (session->copps[j])
+		for (j = 0; j < session->num_copps; j++)
+			if (session->copp_port[j] == port)
 				q6adm_set_pp_params(routing_data->dev,
 						    session->copps[j], data, len);
 	}
@@ -1313,7 +1315,7 @@ static int msm_routing_probe(struct snd_soc_component *c)
 	int i;
 
 	for (i = 0; i < MAX_SESSIONS; i++) {
-		routing_data->sessions[i].port_id = -1;
+		bitmap_zero(routing_data->sessions[i].ports, AFE_MAX_PORTS);
 		routing_data->sessions[i].fedai_id = -1;
 	}
 

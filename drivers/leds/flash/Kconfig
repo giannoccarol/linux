@@ -92,6 +92,19 @@ config LEDS_QCOM_FLASH
 
 	  This driver can be built as a module, it will be called "leds-qcom-flash".
 
+config LEDS_QCOM_PMI8994_FLASH
+	tristate "LED support for the flash module in the Qualcomm PMI8994"
+	depends on MFD_SPMI_PMIC || COMPILE_TEST
+	depends on LEDS_CLASS && OF
+	depends on LEDS_CLASS_FLASH
+	select REGMAP
+	help
+	  This option enables support for the two-channel flash/torch module
+	  in the Qualcomm PMI8994 PMIC, used with MSM8994 and MSM8992.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called leds-qcom-pmi8994-flash.
+
 config LEDS_RT4505
 	tristate "LED support for RT4505 flashlight controller"
 	depends on I2C && OF

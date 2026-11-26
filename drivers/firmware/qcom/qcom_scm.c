@@ -2337,6 +2337,49 @@ int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
 
+/**
+ * qcom_scm_qseecom_call_raw() - Perform a QSEECOM SCM call given by its parts.
+ * @owner:   SMC owner (QSEE OS or TZ apps).
+ * @svc:     Service ID (for TZ apps, the app ID placeholder).
+ * @cmd:     Command ID.
+ * @arginfo: Argument description, see QCOM_SCM_ARGS().
+ * @args:    Arguments.
+ * @nargs:   Number of arguments, at most MAX_QCOM_SCM_ARGS.
+ * @res:     Result, response type and data of the QSEE response (output).
+ *
+ * For drivers that load and talk to QSEE apps on firmware the helpers above
+ * don't cover. The caller drives the listener (INCOMPLETE) protocol itself.
+ *
+ * Return: Zero on success, nonzero if the SCM call itself failed.
+ */
+int qcom_scm_qseecom_call_raw(u32 owner, u32 svc, u32 cmd, u32 arginfo,
+			      const u64 *args, unsigned int nargs, u64 res[3])
+{
+	struct qcom_scm_qseecom_resp r = {};
+	struct qcom_scm_desc desc = {};
+	int status;
+
+	if (!__scm || nargs > MAX_QCOM_SCM_ARGS)
+		return -EINVAL;
+
+	desc.owner = owner;
+	desc.svc = svc;
+	desc.cmd = cmd;
+	desc.arginfo = arginfo;
+	memcpy(desc.args, args, nargs * sizeof(*args));
+
+	mutex_lock(&qcom_scm_qseecom_call_lock);
+	status = __qcom_scm_qseecom_call(&desc, &r);
+	mutex_unlock(&qcom_scm_qseecom_call_lock);
+
+	res[0] = r.result;
+	res[1] = r.resp_type;
+	res[2] = r.data;
+
+	return status;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_call_raw);
+
 /*
  * We do not yet support re-entrant calls via the qseecom interface. To prevent
  + any potential issues with this, only allow validated machines for now.

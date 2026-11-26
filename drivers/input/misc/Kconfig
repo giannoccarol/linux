@@ -369,6 +369,16 @@ config INPUT_GPIO_DECODER
 	 To compile this driver as a module, choose M here: the module
 	 will be called gpio_decoder.
 
+config INPUT_TRI_STATE_KEY
+	tristate "Three-position slider on two GPIOs"
+	depends on GPIOLIB && OF
+	help
+	  Say Y here to support the three-position alert slider of the
+	  OnePlus 2, read through two GPIOs and reported as key codes.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called tri-state-key.
+
 config INPUT_GPIO_VIBRA
 	tristate "GPIO vibrator support"
 	depends on GPIOLIB || COMPILE_TEST

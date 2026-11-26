@@ -8,6 +8,7 @@
  * Copyright (C) 2016-2018 Linaro Ltd.
  */
 
+#include "camss.h"
 #include "camss-csiphy.h"
 
 #include <linux/delay.h>
@@ -16,6 +17,8 @@
 
 #define CAMSS_CSI_PHY_LNn_CFG2(n)		(0x004 + 0x40 * (n))
 #define CAMSS_CSI_PHY_LNn_CFG3(n)		(0x008 + 0x40 * (n))
+#define CAMSS_CSI_PHY_LNn_TEST_IMP(n)		(0x01c + 0x40 * (n))
+#define CAMSS_CSI_PHY_LNn_MISC1(n)		(0x028 + 0x40 * (n))
 #define		CAMSS_CSI_PHY_LN_CLK		1
 #define CAMSS_CSI_PHY_GLBL_RESET		0x140
 #define CAMSS_CSI_PHY_GLBL_PWR_CFG		0x144
@@ -94,6 +97,37 @@ static u8 csiphy_settle_cnt_calc(s64 link_freq, u32 timer_clk_rate)
 	return settle_cnt;
 }
 
+/*
+ * The 20 nm CSIPHY v3.1 (MSM8994) also needs each lane's role and the
+ * number of data lanes after it in LNn_MISC1, and a fixed termination
+ * impedance.  The sequence follows the vendor driver: lanes are walked in
+ * position order, the clock lane (position 1) gets 0x4, every later data
+ * lane gets 0x8 | (lanes left << 4), and position 0 keeps 0.
+ */
+static void csiphy_lanes_enable_20nm(struct csiphy_device *csiphy,
+				     struct csiphy_lanes_cfg *c, u8 lane_mask)
+{
+	u32 lane_val = 0;
+	int curr_lane = 0;
+	int j;
+
+	for (j = 0; j < 5; j++) {
+		if (!(lane_mask & BIT(j)))
+			continue;
+
+		if (j > CAMSS_CSI_PHY_LN_CLK)
+			lane_val = 0x8 | ((c->num_data - curr_lane) << 4);
+		else if (j == CAMSS_CSI_PHY_LN_CLK)
+			lane_val = 0x4;
+
+		writel_relaxed(lane_val,
+			       csiphy->base + CAMSS_CSI_PHY_LNn_MISC1(j));
+		writel_relaxed(0x17,
+			       csiphy->base + CAMSS_CSI_PHY_LNn_TEST_IMP(j));
+		curr_lane++;
+	}
+}
+
 static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 				struct csiphy_config *cfg,
 				s64 link_freq, u8 lane_mask)
@@ -132,6 +166,9 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 		writel_relaxed(0x3f, csiphy->base +
 			       CAMSS_CSI_PHY_INTERRUPT_CLEARn(l));
 	}
+
+	if (csiphy->camss->res->version == CAMSS_8x94)
+		csiphy_lanes_enable_20nm(csiphy, c, lane_mask);
 }
 
 static void csiphy_lanes_disable(struct csiphy_device *csiphy,

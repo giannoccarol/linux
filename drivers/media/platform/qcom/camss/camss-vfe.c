@@ -878,7 +878,10 @@ void vfe_isr_reset_ack(struct vfe_device *vfe)
  */
 void vfe_pm_domain_off(struct vfe_device *vfe)
 {
-	if (!vfe->genpd)
+	if (!vfe->genpd || !vfe->genpd_link)
+		return;
+
+	if (--vfe->genpd_link_users)
 		return;
 
 	device_link_del(vfe->genpd_link);
@@ -896,12 +899,23 @@ int vfe_pm_domain_on(struct vfe_device *vfe)
 	if (!vfe->genpd)
 		return 0;
 
+	/*
+	 * ISPIF resets and the CSID power-up both turn the VFE domain on, so
+	 * the link is shared and dropped by the last user only.
+	 */
+	if (vfe->genpd_link) {
+		vfe->genpd_link_users++;
+		return 0;
+	}
+
 	vfe->genpd_link = device_link_add(camss->dev, vfe->genpd,
 					  DL_FLAG_STATELESS |
 					  DL_FLAG_PM_RUNTIME |
 					  DL_FLAG_RPM_ACTIVE);
 	if (!vfe->genpd_link)
 		return -EINVAL;
+
+	vfe->genpd_link_users = 1;
 
 	return 0;
 }

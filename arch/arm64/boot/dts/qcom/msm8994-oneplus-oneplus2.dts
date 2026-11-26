@@ -16,6 +16,7 @@
 #include <dt-bindings/input/gpio-keys.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/thermal/thermal.h>
 
@@ -1908,6 +1909,65 @@
 
 	fpc_enable_default: fpc-enable-default-state {
 		pins = "gpio41";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+/* notification LED: the TRI_LED channels of the PMI8994 LPG */
+&pmi8994_lpg {
+	qcom,power-source = <1>;
+	status = "okay";
+
+	led@1 {
+		reg = <1>;
+		color = <LED_COLOR_ID_BLUE>;
+		function = LED_FUNCTION_STATUS;
+	};
+
+	led@2 {
+		reg = <2>;
+		color = <LED_COLOR_ID_GREEN>;
+		function = LED_FUNCTION_STATUS;
+	};
+
+	led@3 {
+		reg = <3>;
+		color = <LED_COLOR_ID_RED>;
+		function = LED_FUNCTION_STATUS;
+	};
+};
+
+/*
+ * MPP4 is the current sink of the back and recents key lights.  Navigation
+ * is by gestures, so the sink stays off.
+ */
+&pmi8994_mpps {
+	pinctrl-0 = <&key_lights_off>;
+	pinctrl-names = "default";
+
+	key_lights_off: key-lights-off-state {
+		pins = "mpp4";
+		bias-high-impedance;
+	};
+};
+
+/ {
+	alert-slider {
+		compatible = "oneplus,tri-state-key";
+		key1-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+		key2-gpios = <&tlmm 77 GPIO_ACTIVE_HIGH>;
+		/* top, middle, bottom, as the stock driver reported them */
+		linux,codes = <601 602 603>;
+		pinctrl-0 = <&slider_key2_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&tlmm {
+	slider_key2_default: slider-key2-default-state {
+		pins = "gpio77";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;

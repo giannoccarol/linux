@@ -475,6 +475,16 @@ config VIDEO_OV13B10
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV13B10 camera.
 
+config VIDEO_OV13860
+	tristate "OmniVision OV13860 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OV13860 13 MP camera, used in the OnePlus 2.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov13860.
+
 config VIDEO_OV2640
 	tristate "OmniVision OV2640 sensor support"
 	help

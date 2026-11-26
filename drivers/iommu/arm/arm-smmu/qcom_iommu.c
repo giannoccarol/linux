@@ -1632,15 +1632,17 @@ static const struct qcom_iommu_cfg msm8994_venus_cfg = {
 };
 
 static const struct qcom_iommu_bfb_reg msm8994_vfe_bfb[] = {
+	/* qcom,iommu-bfb-regs/-data of the vendor vfe_iommu node, in order */
+	{ 0x000, 0x00000003 },
 	{ 0x04c, 0x000fffff },
 	{ 0x060, 0x00001555 },
 	{ 0x514, 0x00000000 },
 	{ 0x540, 0x00000004 },
-	{ 0x56c, 0x00002400 },
-	{ 0x0ac, 0x00008844 },
-	{ 0x15c, 0x00002400 },
-	{ 0x20c, 0x00008812 },
-	{ 0x2bc, 0x00000000 },
+	{ 0x56c, 0x00000004 },
+	{ 0x0ac, 0x00002400 },
+	{ 0x15c, 0x00008844 },
+	{ 0x20c, 0x00002400 },
+	{ 0x2bc, 0x00008812 },
 	{ 0x314, 0x00000000 },
 	{ 0x394, 0x00000000 },
 	{ 0x414, 0x00000012 },
@@ -1651,6 +1653,16 @@ static const struct qcom_iommu_bfb_reg msm8994_vfe_bfb[] = {
 	{ 0x014, 0x00000000 },
 };
 
+/*
+ * Retail MSM8994 TrustZone has no secure camera, so the vendor kernel keeps
+ * this SMMU non-secure ("vfe_iommu: Keeping vfe non-secure") and maps both
+ * VFE stream IDs to the "vfe" context itself.
+ */
+static const struct qcom_iommu_sid msm8994_vfe_sids[] = {
+	{ .cbndx = 0, .sid = 0 },	/* VFE0 */
+	{ .cbndx = 0, .sid = 1 },	/* VFE1 */
+};
+
 static const struct qcom_iommu_cfg msm8994_vfe_cfg = {
 	.halt = true,
 	.no_stall = true,
@@ -1659,6 +1671,8 @@ static const struct qcom_iommu_cfg msm8994_vfe_cfg = {
 	.ctx_restore = true,
 	.bfb = msm8994_vfe_bfb,
 	.num_bfb = ARRAY_SIZE(msm8994_vfe_bfb),
+	.sids = msm8994_vfe_sids,
+	.num_sids = ARRAY_SIZE(msm8994_vfe_sids),
 };
 
 static const struct of_device_id qcom_iommu_of_match[] = {

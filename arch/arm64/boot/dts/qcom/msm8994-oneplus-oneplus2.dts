@@ -36,6 +36,7 @@
 		serial0 = &blsp1_uart2;
 		serial1 = &blsp2_uart2;
 		mmc0 = &sdhc1;
+		spi12 = &fingerprint;
 	};
 
 	chosen {
@@ -107,7 +108,9 @@
 			no-map;
 		};
 
+		/* the stock qsecom ION heap: buffers shared with the TZ apps */
 		qseecom_mem: memory@dfc00000 {
+			compatible = "shared-dma-pool";
 			reg = <0 0xdfc00000 0 0x1800000>;
 			no-map;
 		};
@@ -1854,4 +1857,59 @@
 	memory-region = <&venus_mem>;
 	firmware-name = "qcom/msm8994/oneplus/oneplus2/venus.mbn";
 	status = "okay";
+};
+
+/ {
+	qseecom {
+		compatible = "qcom,msm8994-qseecom";
+		memory-region = <&qseecom_mem>;
+		qcom,app-region = <&tzapp_mem>;
+	};
+
+	/* FPC1150: its SPI controller, BLSP2 QUP6, belongs to the TZ app */
+	fingerprint: fingerprint {
+		compatible = "fpc,fpc1020-tee";
+		clocks = <&gcc GCC_BLSP2_AHB_CLK>,
+			 <&gcc GCC_BLSP2_QUP6_SPI_APPS_CLK>;
+		clock-names = "iface", "core";
+		spi-max-frequency = <4800000>;
+		irq-gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 89 GPIO_ACTIVE_LOW>;
+		enable-gpios = <&tlmm 41 GPIO_ACTIVE_HIGH>;
+		vdd-io-supply = <&vreg_s4a_1p8>;
+		vdd-ana-supply = <&vreg_l18a_2p85>;
+		pinctrl-0 = <&fpc_spi_default>, <&fpc_irq_default>,
+			    <&fpc_reset_default>, <&fpc_enable_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&tlmm {
+	fpc_spi_default: fpc-spi-default-state {
+		pins = "gpio85", "gpio86", "gpio87", "gpio88";
+		function = "blsp_spi12";
+		drive-strength = <12>;
+		bias-disable;
+	};
+
+	fpc_irq_default: fpc-irq-default-state {
+		pins = "gpio90";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	fpc_reset_default: fpc-reset-default-state {
+		pins = "gpio89";
+		function = "gpio";
+		drive-strength = <12>;
+		bias-disable;
+	};
+
+	fpc_enable_default: fpc-enable-default-state {
+		pins = "gpio41";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 };

@@ -1973,3 +1973,146 @@
 		bias-disable;
 	};
 };
+
+&camss {
+	vdda-supply = <&vreg_l2a_1p25>;
+	status = "okay";
+
+	ports {
+		port@0 {
+			reg = <0>;
+
+			csiphy0_ep: endpoint {
+				data-lanes = <0 2 3 4>;
+				remote-endpoint = <&ov13860_ep>;
+			};
+		};
+
+		port@2 {
+			reg = <2>;
+
+			csiphy2_ep: endpoint {
+				data-lanes = <0 2>;
+				remote-endpoint = <&ov5648_ep>;
+			};
+		};
+	};
+};
+
+&cci {
+	status = "okay";
+};
+
+&cci_i2c0 {
+	/* Rear: OV13860 behind a ROHM BU63165 OIS/AF controller */
+	camera@10 {
+		compatible = "ovti,ov13860";
+		reg = <0x10>;
+
+		clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		assigned-clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
+		powerdown-gpios = <&tlmm 102 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_rear_default>;
+
+		dovdd-supply = <&vreg_lvs1a_1p8>;
+		avdd-supply = <&vreg_l17a_2p7>;
+		dvdd-supply = <&vreg_l3a_1p25>;
+
+		orientation = <1>;	/* back */
+		/*
+		 * The vendor mount angle is 90, but with the vendor readout
+		 * (0x3820/0x3821) the picture comes out upside down at 90.
+		 */
+		rotation = <270>;
+
+		port {
+			ov13860_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <600000000 300000000>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+};
+
+&cci_i2c1 {
+	camera@36 {
+		compatible = "ovti,ov5648";
+		reg = <0x36>;
+
+		clocks = <&mmcc CAMSS_MCLK2_CLK>;
+		assigned-clocks = <&mmcc CAMSS_MCLK2_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 104 GPIO_ACTIVE_LOW>;
+		powerdown-gpios = <&tlmm 105 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_front_default>;
+
+		dovdd-supply = <&vreg_lvs1a_1p8>;
+		avdd-supply = <&vreg_l17a_2p7>;
+		dvdd-supply = <&vreg_l3a_1p25>;
+
+		orientation = <0>;	/* front */
+		rotation = <270>;
+
+		port {
+			ov5648_ep: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <210000000 168000000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
+&pmi8994_flash {
+	torch-supply = <&vreg_bst_byp>;
+	status = "okay";
+
+	led {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-max-microamp = <200000>;
+		flash-max-microamp = <1000000>;
+		flash-max-timeout-us = <1280000>;
+	};
+};
+
+&tlmm {
+	cam_rear_default: cam-rear-default-state {
+		mclk-pins {
+			pins = "gpio13";
+			function = "cam_mclk0";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		ctrl-pins {
+			pins = "gpio92", "gpio102";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_front_default: cam-front-default-state {
+		mclk-pins {
+			pins = "gpio15";
+			function = "cam_mclk2";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		ctrl-pins {
+			pins = "gpio104", "gpio105";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};

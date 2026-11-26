@@ -1089,6 +1089,53 @@ static inline struct ov13860 *to_ov13860(struct v4l2_subdev *sd)
 	return container_of(sd, struct ov13860, sd);
 }
 
+/* Only modes whose link frequency the board lists in its endpoint */
+static bool ov13860_mode_usable(const struct ov13860 *ov,
+				const struct ov13860_mode *mode)
+{
+	return ov->link_freq_mask & BIT(mode->link_freq_index);
+}
+
+static const struct ov13860_mode *
+ov13860_find_mode(const struct ov13860 *ov, u32 width, u32 height)
+{
+	const struct ov13860_mode *best = NULL;
+	u32 best_dist = U32_MAX;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(ov13860_modes); i++) {
+		const struct ov13860_mode *m = &ov13860_modes[i];
+		u32 dist;
+
+		if (!ov13860_mode_usable(ov, m))
+			continue;
+
+		dist = abs((int)m->width - (int)width) +
+		       abs((int)m->height - (int)height);
+		if (dist < best_dist) {
+			best = m;
+			best_dist = dist;
+		}
+	}
+
+	return best;
+}
+
+static const struct ov13860_mode *
+ov13860_nth_mode(const struct ov13860 *ov, unsigned int n)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(ov13860_modes); i++) {
+		if (!ov13860_mode_usable(ov, &ov13860_modes[i]))
+			continue;
+		if (!n--)
+			return &ov13860_modes[i];
+	}
+
+	return NULL;
+}
+
 static u64 ov13860_pixel_rate(const struct ov13860_mode *mode)
 {
 	/* DDR: two bits per lane per link clock */
@@ -1229,7 +1276,7 @@ static void ov13860_update_mode_ctrls(struct ov13860 *ov,
 
 static int ov13860_init_controls(struct ov13860 *ov)
 {
-	const struct ov13860_mode *mode = &ov13860_modes[0];
+	const struct ov13860_mode *mode = ov->mode;
 	struct v4l2_fwnode_device_properties props;
 	struct v4l2_ctrl_handler *hdl = &ov->ctrls;
 	s64 vblank_def = mode->vts_def - mode->height;
@@ -1241,15 +1288,18 @@ static int ov13860_init_controls(struct ov13860 *ov)
 	ov->link_freq = v4l2_ctrl_new_int_menu(hdl, &ov13860_ctrl_ops,
 					       V4L2_CID_LINK_FREQ,
 					       ARRAY_SIZE(ov13860_link_freqs) - 1,
-					       0, ov13860_link_freqs);
+					       mode->link_freq_index,
+					       ov13860_link_freqs);
 	if (ov->link_freq)
 		ov->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
 	ov->pixel_rate = v4l2_ctrl_new_std(hdl, &ov13860_ctrl_ops,
 					   V4L2_CID_PIXEL_RATE,
-					   ov13860_pixel_rate(&ov13860_modes[ARRAY_SIZE(ov13860_modes) - 1]),
-					   ov13860_pixel_rate(mode), 1,
-					   ov13860_pixel_rate(mode));
+					   div_u64(OV13860_LINK_FREQ_300MHZ * 2 *
+						   OV13860_LANES, OV13860_BPP),
+					   div_u64(OV13860_LINK_FREQ_600MHZ * 2 *
+						   OV13860_LANES, OV13860_BPP),
+					   1, ov13860_pixel_rate(mode));
 
 	ov->hblank = v4l2_ctrl_new_std(hdl, &ov13860_ctrl_ops, V4L2_CID_HBLANK,
 				       hblank, hblank, 1, hblank);
@@ -1370,13 +1420,15 @@ static int ov13860_enum_frame_size(struct v4l2_subdev *sd,
 				   struct v4l2_subdev_state *state,
 				   struct v4l2_subdev_frame_size_enum *fse)
 {
-	if (fse->index >= ARRAY_SIZE(ov13860_modes) ||
-	    fse->code != MEDIA_BUS_FMT_SBGGR10_1X10)
+	const struct ov13860_mode *mode = ov13860_nth_mode(to_ov13860(sd),
+							   fse->index);
+
+	if (!mode || fse->code != MEDIA_BUS_FMT_SBGGR10_1X10)
 		return -EINVAL;
 
-	fse->min_width = ov13860_modes[fse->index].width;
+	fse->min_width = mode->width;
 	fse->max_width = fse->min_width;
-	fse->min_height = ov13860_modes[fse->index].height;
+	fse->min_height = mode->height;
 	fse->max_height = fse->min_height;
 
 	return 0;
@@ -1389,9 +1441,7 @@ static int ov13860_set_fmt(struct v4l2_subdev *sd,
 	struct ov13860 *ov = to_ov13860(sd);
 	const struct ov13860_mode *mode;
 
-	mode = v4l2_find_nearest_size(ov13860_modes, ARRAY_SIZE(ov13860_modes),
-				      width, height, fmt->format.width,
-				      fmt->format.height);
+	mode = ov13860_find_mode(ov, fmt->format.width, fmt->format.height);
 
 	ov13860_fill_fmt(mode, &fmt->format);
 	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
@@ -1437,8 +1487,8 @@ static int ov13860_init_state(struct v4l2_subdev *sd,
 	struct v4l2_subdev_format fmt = {
 		.which = V4L2_SUBDEV_FORMAT_TRY,
 		.format = {
-			.width = ov13860_modes[0].width,
-			.height = ov13860_modes[0].height,
+			.width = OV13860_ACTIVE_WIDTH,
+			.height = OV13860_ACTIVE_HEIGHT,
 		},
 	};
 
@@ -1534,7 +1584,6 @@ static int ov13860_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	ov->dev = dev;
-	ov->mode = &ov13860_modes[0];
 
 	v4l2_i2c_subdev_init(&ov->sd, client, &ov13860_subdev_ops);
 	ov->sd.internal_ops = &ov13860_internal_ops;
@@ -1542,6 +1591,11 @@ static int ov13860_probe(struct i2c_client *client)
 	ret = ov13860_check_hwcfg(ov);
 	if (ret)
 		return ret;
+
+	ov->mode = ov13860_nth_mode(ov, 0);
+	if (!ov->mode)
+		return dev_err_probe(dev, -EINVAL,
+				     "no mode for the endpoint link frequencies\n");
 
 	ov->regmap = devm_cci_regmap_init_i2c(client, 16);
 	if (IS_ERR(ov->regmap))

@@ -579,6 +579,14 @@ source "drivers/misc/genwqe/Kconfig"
 source "drivers/misc/ocxl/Kconfig"
 source "drivers/misc/bcm-vk/Kconfig"
 source "drivers/misc/cardreader/Kconfig"
+config FPC1020_TEE
+	tristate "FPC1020/FPC1150 fingerprint sensor run by a TrustZone app"
+	depends on SPI && INPUT && OF
+	help
+	  Power, reset, clock and interrupt handling for an FPC fingerprint
+	  sensor whose SPI controller belongs to a TrustZone app, as on the
+	  OnePlus 2. The vendor userspace finds it as SPI device spi12.0.
+
 source "drivers/misc/uacce/Kconfig"
 source "drivers/misc/pvpanic/Kconfig"
 source "drivers/misc/mchp_pci1xxxx/Kconfig"

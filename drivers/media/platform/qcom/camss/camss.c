@@ -4698,6 +4698,13 @@ static int vfe_parent_dev_ops_get(struct camss *camss, int id)
 		struct vfe_device *vfe = &camss->vfe[id];
 
 		ret = vfe_get(vfe);
+	} else if (camss->ispif) {
+		/*
+		 * With an ISPIF there are more CSIDs than VFEs and any CSID
+		 * feeds any VFE, so a CSID past the last VFE has no VFE of
+		 * its own to power up first.
+		 */
+		ret = 0;
 	}
 
 	return ret;

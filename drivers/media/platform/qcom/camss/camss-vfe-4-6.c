@@ -14,6 +14,7 @@
  */
 
 #include <linux/device.h>
+#include <linux/firmware.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -50,6 +51,23 @@
 #define VFE_0_CORE_CFG_PIXEL_PATTERN_CBYCRY	0x6
 #define VFE_0_CORE_CFG_PIXEL_PATTERN_CRYCBY	0x7
 #define VFE_0_CORE_CFG_COMPOSITE_REG_UPDATE_EN	BIT(4)
+#define VFE_0_CORE_CFG_PIXEL_PATTERN_RGRGRG	0x0
+#define VFE_0_CORE_CFG_PIXEL_PATTERN_GRGRGR	0x1
+#define VFE_0_CORE_CFG_PIXEL_PATTERN_BGBGBG	0x2
+#define VFE_0_CORE_CFG_PIXEL_PATTERN_GBGBGB	0x3
+
+/* ISP block window and data memory interface */
+/* Clock gating overrides: lens, stats, colour, zoom blocks (0x2c..0x38) */
+#define VFE_0_CGC_OVERRIDE(n)			(0x02c + 4 * (n))
+#define VFE_0_CGC_OVERRIDE_BLOCK_GROUPS		4
+#define VFE_0_MODULE_STATS_EN			0x044
+#define VFE_0_MODULE_COLOR_EN			0x048
+#define VFE_0_ISP_BLOCKS_START			0x400
+#define VFE_0_DMI_CFG				0xac4
+#define VFE_0_DMI_CFG_DEFAULT			0x100
+#define VFE_0_DMI_ADDR				0xac8
+#define VFE_0_DMI_DATA_HI			0xacc
+#define VFE_0_DMI_DATA_LO			0xad0
 
 #define VFE_0_IRQ_CMD			0x058
 #define VFE_0_IRQ_CMD_GLOBAL_CLEAR	BIT(0)
@@ -191,46 +209,46 @@
 #define VFE_0_REG_UPDATE_line_n(n)		\
 			((n) == VFE_LINE_PIX ? 1 : VFE_0_REG_UPDATE_RDIn(n))
 
-#define VFE_0_DEMUX_CFG				0x560
+#define VFE_0_DEMUX_CFG				0x48c
 #define VFE_0_DEMUX_CFG_PERIOD			0x3
-#define VFE_0_DEMUX_GAIN_0			0x564
+#define VFE_0_DEMUX_GAIN_0			0x490
 #define VFE_0_DEMUX_GAIN_0_CH0_EVEN		(0x80 << 0)
 #define VFE_0_DEMUX_GAIN_0_CH0_ODD		(0x80 << 16)
-#define VFE_0_DEMUX_GAIN_1			0x568
+#define VFE_0_DEMUX_GAIN_1			0x494
 #define VFE_0_DEMUX_GAIN_1_CH1			(0x80 << 0)
 #define VFE_0_DEMUX_GAIN_1_CH2			(0x80 << 16)
-#define VFE_0_DEMUX_EVEN_CFG			0x574
+#define VFE_0_DEMUX_EVEN_CFG			0x4a0
 #define VFE_0_DEMUX_EVEN_CFG_PATTERN_YUYV	0x9cac
 #define VFE_0_DEMUX_EVEN_CFG_PATTERN_YVYU	0xac9c
 #define VFE_0_DEMUX_EVEN_CFG_PATTERN_UYVY	0xc9ca
 #define VFE_0_DEMUX_EVEN_CFG_PATTERN_VYUY	0xcac9
-#define VFE_0_DEMUX_ODD_CFG			0x578
+#define VFE_0_DEMUX_ODD_CFG			0x4a4
 #define VFE_0_DEMUX_ODD_CFG_PATTERN_YUYV	0x9cac
 #define VFE_0_DEMUX_ODD_CFG_PATTERN_YVYU	0xac9c
 #define VFE_0_DEMUX_ODD_CFG_PATTERN_UYVY	0xc9ca
 #define VFE_0_DEMUX_ODD_CFG_PATTERN_VYUY	0xcac9
 
-#define VFE_0_SCALE_ENC_Y_CFG			0x91c
-#define VFE_0_SCALE_ENC_Y_H_IMAGE_SIZE		0x920
-#define VFE_0_SCALE_ENC_Y_H_PHASE		0x924
-#define VFE_0_SCALE_ENC_Y_V_IMAGE_SIZE		0x934
-#define VFE_0_SCALE_ENC_Y_V_PHASE		0x938
-#define VFE_0_SCALE_ENC_CBCR_CFG		0x948
-#define VFE_0_SCALE_ENC_CBCR_H_IMAGE_SIZE	0x94c
-#define VFE_0_SCALE_ENC_CBCR_H_PHASE		0x950
-#define VFE_0_SCALE_ENC_CBCR_V_IMAGE_SIZE	0x960
-#define VFE_0_SCALE_ENC_CBCR_V_PHASE		0x964
+#define VFE_0_SCALE_ENC_Y_CFG			0x824
+#define VFE_0_SCALE_ENC_Y_H_IMAGE_SIZE		0x828
+#define VFE_0_SCALE_ENC_Y_H_PHASE		0x82c
+#define VFE_0_SCALE_ENC_Y_V_IMAGE_SIZE		0x83c
+#define VFE_0_SCALE_ENC_Y_V_PHASE		0x840
+#define VFE_0_SCALE_ENC_CBCR_CFG		0x850
+#define VFE_0_SCALE_ENC_CBCR_H_IMAGE_SIZE	0x854
+#define VFE_0_SCALE_ENC_CBCR_H_PHASE		0x858
+#define VFE_0_SCALE_ENC_CBCR_V_IMAGE_SIZE	0x868
+#define VFE_0_SCALE_ENC_CBCR_V_PHASE		0x86c
 
-#define VFE_0_CROP_ENC_Y_WIDTH			0x974
-#define VFE_0_CROP_ENC_Y_HEIGHT			0x978
-#define VFE_0_CROP_ENC_CBCR_WIDTH		0x97c
-#define VFE_0_CROP_ENC_CBCR_HEIGHT		0x980
+#define VFE_0_CROP_ENC_Y_WIDTH			0x87c
+#define VFE_0_CROP_ENC_Y_HEIGHT			0x880
+#define VFE_0_CROP_ENC_CBCR_WIDTH		0x884
+#define VFE_0_CROP_ENC_CBCR_HEIGHT		0x888
 
-#define VFE_0_CLAMP_ENC_MAX_CFG			0x984
+#define VFE_0_CLAMP_ENC_MAX_CFG			0x88c
 #define VFE_0_CLAMP_ENC_MAX_CFG_CH0		(0xff << 0)
 #define VFE_0_CLAMP_ENC_MAX_CFG_CH1		(0xff << 8)
 #define VFE_0_CLAMP_ENC_MAX_CFG_CH2		(0xff << 16)
-#define VFE_0_CLAMP_ENC_MIN_CFG			0x988
+#define VFE_0_CLAMP_ENC_MIN_CFG			0x890
 #define VFE_0_CLAMP_ENC_MIN_CFG_CH0		(0x0 << 0)
 #define VFE_0_CLAMP_ENC_MIN_CFG_CH1		(0x0 << 8)
 #define VFE_0_CLAMP_ENC_MIN_CFG_CH2		(0x0 << 16)
@@ -740,9 +758,151 @@ static void vfe_enable_irq_common(struct vfe_device *vfe)
 	vfe_reg_set(vfe, VFE_0_IRQ_MASK_1, irq_en1);
 }
 
+static bool vfe_code_is_bayer(u32 code)
+{
+	switch (code) {
+	case MEDIA_BUS_FMT_SBGGR10_1X10:
+	case MEDIA_BUS_FMT_SGBRG10_1X10:
+	case MEDIA_BUS_FMT_SGRBG10_1X10:
+	case MEDIA_BUS_FMT_SRGGB10_1X10:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool vfe_pix_is_bayer(struct vfe_device *vfe)
+{
+	return vfe->res->line_num > VFE_LINE_PIX &&
+	       vfe_code_is_bayer(vfe->line[VFE_LINE_PIX].fmt[MSM_VFE_PAD_SINK].code);
+}
+
+/*
+ * ISP block programming records, little-endian u32 words:
+ *   type, offset (or DMI bank), count, data[count]
+ * type 0: write count registers starting at offset
+ * type 3: count words to a 32-bit DMI bank
+ * type 4: count words (lo, hi pairs) to a 64-bit DMI bank
+ * Writes are confined to the module enables, the clock gating override and
+ * the ISP block window below the DMI interface.
+ */
+#define VFE_ISP_REC_WRITE	0
+#define VFE_ISP_REC_DMI32	3
+#define VFE_ISP_REC_DMI64	4
+
+static bool vfe_isp_reg_ok(u32 off, u32 count)
+{
+	u32 end = off + count * 4;
+
+	if (off & 3 || end < off)
+		return false;
+	if (off >= VFE_0_MODULE_LENS_EN && end <= VFE_0_CORE_CFG)
+		return true;
+	return off >= VFE_0_ISP_BLOCKS_START && end <= VFE_0_DMI_CFG;
+}
+
+static int vfe_isp_apply(struct vfe_device *vfe, const u8 *buf, size_t len)
+{
+	u32 cgc[VFE_0_CGC_OVERRIDE_BLOCK_GROUPS];
+	size_t pos = 0;
+	int ret = 0;
+	int g;
+
+	/* Keep the block clocks on while their memories are written */
+	for (g = 0; g < VFE_0_CGC_OVERRIDE_BLOCK_GROUPS; g++) {
+		cgc[g] = readl_relaxed(vfe->base + VFE_0_CGC_OVERRIDE(g));
+		writel_relaxed(0xffffffff, vfe->base + VFE_0_CGC_OVERRIDE(g));
+	}
+	wmb();
+
+	while (pos + 12 <= len) {
+		const __le32 *w = (const __le32 *)(buf + pos);
+		u32 type = le32_to_cpu(w[0]);
+		u32 off = le32_to_cpu(w[1]);
+		u32 count = le32_to_cpu(w[2]);
+		u32 i;
+
+		if (count > (len - pos - 12) / 4) {
+			ret = -EINVAL;
+			break;
+		}
+		w += 3;
+
+		switch (type) {
+		case VFE_ISP_REC_WRITE:
+			if (!vfe_isp_reg_ok(off, count)) {
+				dev_err(vfe->camss->dev, "ISP write 0x%x+%u refused\n",
+					off, count);
+				ret = -EINVAL;
+				goto out;
+			}
+			for (i = 0; i < count; i++)
+				writel_relaxed(le32_to_cpu(w[i]), vfe->base + off + 4 * i);
+			break;
+		case VFE_ISP_REC_DMI32:
+		case VFE_ISP_REC_DMI64:
+			if ((off & ~0xffu) != VFE_0_DMI_CFG_DEFAULT ||
+			    (type == VFE_ISP_REC_DMI64 && count & 1)) {
+				ret = -EINVAL;
+				goto out;
+			}
+			writel_relaxed(off, vfe->base + VFE_0_DMI_CFG);
+			writel_relaxed(0, vfe->base + VFE_0_DMI_ADDR);
+			wmb();
+			for (i = 0; i < count; i++) {
+				if (type == VFE_ISP_REC_DMI64) {
+					writel_relaxed(le32_to_cpu(w[i + 1]),
+						       vfe->base + VFE_0_DMI_DATA_HI);
+					writel_relaxed(le32_to_cpu(w[i]),
+						       vfe->base + VFE_0_DMI_DATA_LO);
+					i++;
+				} else {
+					writel_relaxed(le32_to_cpu(w[i]),
+						       vfe->base + VFE_0_DMI_DATA_LO);
+				}
+			}
+			wmb();
+			writel_relaxed(VFE_0_DMI_CFG_DEFAULT, vfe->base + VFE_0_DMI_CFG);
+			writel_relaxed(0, vfe->base + VFE_0_DMI_ADDR);
+			break;
+		default:
+			ret = -EINVAL;
+			goto out;
+		}
+		pos += 12 + count * 4;
+	}
+
+out:
+	wmb();
+	for (g = 0; g < VFE_0_CGC_OVERRIDE_BLOCK_GROUPS; g++)
+		writel_relaxed(cgc[g], vfe->base + VFE_0_CGC_OVERRIDE(g));
+	return ret;
+}
+
+/* Initial ISP state for a Bayer stream, from the board's firmware file */
+static int vfe_isp_load_defaults(struct vfe_device *vfe)
+{
+	const struct firmware *fw;
+	char name[64];
+	int ret;
+
+	snprintf(name, sizeof(name), "qcom/msm8994/vfe46-isp.bin");
+	ret = request_firmware(&fw, name, vfe->camss->dev);
+	if (ret) {
+		dev_err(vfe->camss->dev, "no ISP defaults (%s): %d\n", name, ret);
+		return ret;
+	}
+	ret = vfe_isp_apply(vfe, fw->data, fw->size);
+	release_firmware(fw);
+	return ret;
+}
+
 static void vfe_set_demux_cfg(struct vfe_device *vfe, struct vfe_line *line)
 {
 	u32 val, even_cfg, odd_cfg;
+
+	if (vfe_code_is_bayer(line->fmt[MSM_VFE_PAD_SINK].code))
+		return;
 
 	writel_relaxed(VFE_0_DEMUX_CFG_PERIOD, vfe->base + VFE_0_DEMUX_CFG);
 
@@ -864,7 +1024,9 @@ static void vfe_set_crop_cfg(struct vfe_device *vfe, struct vfe_line *line)
 
 static void vfe_set_clamp_cfg(struct vfe_device *vfe)
 {
-	u32 val = VFE_0_CLAMP_ENC_MAX_CFG_CH0 |
+	u32 val;
+
+	val = VFE_0_CLAMP_ENC_MAX_CFG_CH0 |
 		VFE_0_CLAMP_ENC_MAX_CFG_CH1 |
 		VFE_0_CLAMP_ENC_MAX_CFG_CH2;
 
@@ -921,9 +1083,46 @@ static void vfe_set_cgc_override(struct vfe_device *vfe, u8 wm, u8 enable)
 	/* empty */
 }
 
+static void vfe_set_camif_cfg_bayer(struct vfe_device *vfe, struct vfe_line *line)
+{
+	u32 w = line->fmt[MSM_VFE_PAD_SINK].width;
+	u32 h = line->fmt[MSM_VFE_PAD_SINK].height;
+	u32 val;
+
+	switch (line->fmt[MSM_VFE_PAD_SINK].code) {
+	case MEDIA_BUS_FMT_SRGGB10_1X10:
+		val = VFE_0_CORE_CFG_PIXEL_PATTERN_RGRGRG;
+		break;
+	case MEDIA_BUS_FMT_SGRBG10_1X10:
+		val = VFE_0_CORE_CFG_PIXEL_PATTERN_GRGRGR;
+		break;
+	case MEDIA_BUS_FMT_SGBRG10_1X10:
+		val = VFE_0_CORE_CFG_PIXEL_PATTERN_GBGBGB;
+		break;
+	case MEDIA_BUS_FMT_SBGGR10_1X10:
+	default:
+		val = VFE_0_CORE_CFG_PIXEL_PATTERN_BGBGBG;
+		break;
+	}
+	writel_relaxed(val, vfe->base + VFE_0_CORE_CFG);
+
+	writel_relaxed(h << 16 | w, vfe->base + VFE_0_CAMIF_FRAME_CFG);
+	writel_relaxed(w - 1, vfe->base + VFE_0_CAMIF_WINDOW_WIDTH_CFG);
+	writel_relaxed(h - 1, vfe->base + VFE_0_CAMIF_WINDOW_HEIGHT_CFG);
+	writel_relaxed(0xffffffff, vfe->base + VFE_0_CAMIF_IRQ_SUBSAMPLE_PATTERN);
+
+	vfe_reg_set(vfe, VFE_0_RDI_CFG_x(0), VFE_0_RDI_CFG_x_MIPI_EN_BITS);
+	writel_relaxed(VFE_0_CAMIF_CFG_VFE_OUTPUT_EN, vfe->base + VFE_0_CAMIF_CFG);
+}
+
 static void vfe_set_camif_cfg(struct vfe_device *vfe, struct vfe_line *line)
 {
 	u32 val;
+
+	if (vfe_code_is_bayer(line->fmt[MSM_VFE_PAD_SINK].code)) {
+		vfe_set_camif_cfg_bayer(vfe, line);
+		return;
+	}
 
 	switch (line->fmt[MSM_VFE_PAD_SINK].code) {
 	case MEDIA_BUS_FMT_YUYV8_1X16:
@@ -994,6 +1193,18 @@ static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
 		       VFE_0_MODULE_LENS_EN_CHROMA_UPSAMPLE;
 	u32 val_zoom = VFE_0_MODULE_ZOOM_EN_SCALE_ENC |
 		       VFE_0_MODULE_ZOOM_EN_CROP_ENC;
+
+	if (vfe_pix_is_bayer(vfe)) {
+		if (enable) {
+			vfe_isp_load_defaults(vfe);
+		} else {
+			writel_relaxed(0, vfe->base + VFE_0_MODULE_LENS_EN);
+			writel_relaxed(0, vfe->base + VFE_0_MODULE_STATS_EN);
+			writel_relaxed(0, vfe->base + VFE_0_MODULE_COLOR_EN);
+			writel_relaxed(0, vfe->base + VFE_0_MODULE_ZOOM_EN);
+		}
+		return;
+	}
 
 	if (enable) {
 		vfe_reg_set(vfe, VFE_0_MODULE_LENS_EN, val_lens);

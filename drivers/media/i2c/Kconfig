@@ -935,6 +935,17 @@ config VIDEO_DW9714
 	  capability. This is designed for linear control of
 	  voice coil motors, controlled via I2C serial interface.
 
+config VIDEO_BU63165
+	tristate "ROHM BU63165 OIS/AF lens controller support"
+	depends on I2C && VIDEO_DEV
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_ASYNC
+	help
+	  This is a driver for the ROHM BU63165GWL lens controller, used
+	  for autofocus. The chip needs a vendor program loaded as
+	  firmware at power-up.
+
 config VIDEO_DW9719
 	tristate "DW9719 lens voice coil support"
 	select V4L2_CCI_I2C

@@ -638,7 +638,8 @@ static const struct camss_subdev_resources vfe_res_8x94[] = {
 		.reg = { "vfe0" },
 		.interrupt = { "vfe0" },
 		.vfe = {
-			.line_num = 4,
+			/* RDI0-2, PIX (encoder path), PIX_VIEW (viewfinder) */
+			.line_num = 5,
 			.has_pd = true,
 			.pd_name = "vfe0",
 			.hw_ops = &vfe_ops_4_6,
@@ -660,7 +661,8 @@ static const struct camss_subdev_resources vfe_res_8x94[] = {
 		.reg = { "vfe1" },
 		.interrupt = { "vfe1" },
 		.vfe = {
-			.line_num = 4,
+			/* RDI0-2, PIX (encoder path), PIX_VIEW (viewfinder) */
+			.line_num = 5,
 			.has_pd = true,
 			.pd_name = "vfe1",
 			.hw_ops = &vfe_ops_4_6,

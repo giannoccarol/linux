@@ -53,8 +53,22 @@ enum vfe_line_id {
 	VFE_LINE_RDI1 = 1,
 	VFE_LINE_RDI2 = 2,
 	VFE_LINE_PIX = 3,
-	VFE_LINE_NUM_MAX = 4
+	/*
+	 * Second PIX output (VFE 4.6 viewfinder path): its own scaler, crop
+	 * and write masters, fed by the PIX line's CAMIF and processing.
+	 */
+	VFE_LINE_PIX_VIEW = 4,
+	VFE_LINE_NUM_MAX = 5
 };
+
+/* Composite IRQ group of the PIX_VIEW write masters (PIX uses 0) */
+#define VFE_PIX_VIEW_COMP 1
+
+/* Lines that write processed PIX output */
+static inline bool vfe_line_is_pix(enum vfe_line_id id)
+{
+	return id == VFE_LINE_PIX || id == VFE_LINE_PIX_VIEW;
+}
 
 struct vfe_output {
 	u8 wm_num;

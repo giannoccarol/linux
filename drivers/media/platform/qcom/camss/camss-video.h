@@ -46,6 +46,12 @@ struct camss_video {
 	struct mutex q_lock;
 	unsigned int bpl_alignment;
 	unsigned int line_based;
+	/*
+	 * The subdev feeding this node takes its input from a pipeline that
+	 * another video node starts and stops: streaming here only starts and
+	 * stops that subdev, not the sources upstream of it.
+	 */
+	bool shares_source;
 	const struct camss_format_info *formats;
 	unsigned int nformats;
 };

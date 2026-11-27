@@ -39,6 +39,12 @@ struct vfe_hw_ops_gen1 {
 	void (*set_demux_cfg)(struct vfe_device *vfe, struct vfe_line *line);
 	void (*set_ds)(struct vfe_device *vfe);
 	void (*set_module_cfg)(struct vfe_device *vfe, u8 enable);
+	/*
+	 * Optional: program (or tear down) a PIX_VIEW output path, its scaler,
+	 * crop, clamp, bus crossbar and composite IRQ, leaving everything the
+	 * PIX line shares with it alone
+	 */
+	void (*set_pix_view_cfg)(struct vfe_device *vfe, struct vfe_line *line, u8 enable);
 	void (*set_scale_cfg)(struct vfe_device *vfe, struct vfe_line *line);
 	void (*set_rdi_cid)(struct vfe_device *vfe, enum vfe_line_id id, u8 cid);
 	void (*set_realign_cfg)(struct vfe_device *vfe, struct vfe_line *line, u8 enable);

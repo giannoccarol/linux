@@ -284,6 +284,9 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
 		if (ret < 0 && ret != -ENOIOCTLCMD)
 			goto error;
+
+		if (video->shares_source)
+			break;
 	}
 
 	return 0;
@@ -325,6 +328,9 @@ static void video_stop_streaming(struct vb2_queue *q)
 			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
 			return;
 		}
+
+		if (video->shares_source)
+			break;
 	}
 
 	video_device_pipeline_stop(vdev);

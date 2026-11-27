@@ -43,31 +43,53 @@ static int vfe_disable_output(struct vfe_line *line)
 	unsigned long flags;
 	unsigned long time;
 	unsigned int i;
+	bool frames = true;
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 
-	output->gen1.wait_sof = 1;
+	/*
+	 * A PIX_VIEW output only sees frame boundaries while the PIX line
+	 * runs the CAMIF; without it there is nothing to wait for.
+	 */
+	if (line->id == VFE_LINE_PIX_VIEW &&
+	    vfe->line[VFE_LINE_PIX].output.state == VFE_OUTPUT_OFF)
+		frames = false;
+
+	output->gen1.wait_sof = frames;
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
-	time = wait_for_completion_timeout(&output->sof, msecs_to_jiffies(VFE_NEXT_SOF_MS));
-	if (!time)
-		dev_err(vfe->camss->dev, "VFE sof timeout\n");
+	if (frames) {
+		time = wait_for_completion_timeout(&output->sof,
+						   msecs_to_jiffies(VFE_NEXT_SOF_MS));
+		if (!time)
+			dev_err(vfe->camss->dev, "VFE sof timeout\n");
+	}
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 	for (i = 0; i < output->wm_num; i++)
 		vfe->ops_gen1->wm_enable(vfe, output->wm_idx[i], 0);
 
 	ops->reg_update(vfe, line->id);
-	output->wait_reg_update = 1;
+	output->wait_reg_update = frames;
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
-	time = wait_for_completion_timeout(&output->reg_update, msecs_to_jiffies(VFE_NEXT_SOF_MS));
-	if (!time)
-		dev_err(vfe->camss->dev, "VFE reg update timeout\n");
+	if (frames) {
+		time = wait_for_completion_timeout(&output->reg_update,
+						   msecs_to_jiffies(VFE_NEXT_SOF_MS));
+		if (!time)
+			dev_err(vfe->camss->dev, "VFE reg update timeout\n");
+	}
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 
-	if (line->id != VFE_LINE_PIX) {
+	if (line->id == VFE_LINE_PIX_VIEW) {
+		for (i = 0; i < output->wm_num; i++) {
+			vfe->ops_gen1->wm_line_based(vfe, output->wm_idx[i], NULL, i, 0);
+			vfe->ops_gen1->set_cgc_override(vfe, output->wm_idx[i], 0);
+		}
+		vfe->ops_gen1->set_pix_view_cfg(vfe, line, 0);
+		spin_unlock_irqrestore(&vfe->output_lock, flags);
+	} else if (line->id != VFE_LINE_PIX) {
 		vfe->ops_gen1->wm_frame_based(vfe, output->wm_idx[0], 0);
 		vfe->ops_gen1->bus_disconnect_wm_from_rdi(vfe, output->wm_idx[0], line->id);
 		vfe->ops_gen1->enable_irq_wm_line(vfe, output->wm_idx[0], line->id, 0);
@@ -207,6 +229,9 @@ static int vfe_enable_output(struct vfe_line *line)
 	if (!ub_size)
 		return -EINVAL;
 
+	if (line->id == VFE_LINE_PIX_VIEW && !vfe->ops_gen1->set_pix_view_cfg)
+		return -EINVAL;
+
 	if (vfe_output_alloc_scratch(vfe, output,
 				     &line->video_out.active_fmt.fmt.pix_mp))
 		return -ENOMEM;
@@ -268,7 +293,7 @@ static int vfe_enable_output(struct vfe_line *line)
 
 	vfe_output_init_addrs(vfe, output, 0, line);
 
-	if (line->id != VFE_LINE_PIX) {
+	if (!vfe_line_is_pix(line->id)) {
 		vfe->ops_gen1->set_cgc_override(vfe, output->wm_idx[0], 1);
 		vfe->ops_gen1->enable_irq_wm_line(vfe, output->wm_idx[0], line->id, 1);
 		vfe->ops_gen1->bus_connect_wm_to_rdi(vfe, output->wm_idx[0], line->id);
@@ -291,6 +316,15 @@ static int vfe_enable_output(struct vfe_line *line)
 			vfe->ops_gen1->wm_enable(vfe, output->wm_idx[i], 1);
 			vfe->ops_gen1->bus_reload_wm(vfe, output->wm_idx[i]);
 		}
+	}
+
+	if (line->id == VFE_LINE_PIX_VIEW) {
+		/*
+		 * Latches with the PIX reg update below: at the next frame
+		 * boundary if the PIX line is running, or with the PIX start.
+		 */
+		vfe->ops_gen1->set_pix_view_cfg(vfe, line, 1);
+	} else if (line->id == VFE_LINE_PIX) {
 		vfe->ops_gen1->enable_irq_pix_line(vfe, 0, line->id, 1);
 		vfe->ops_gen1->set_module_cfg(vfe, 1);
 		vfe->ops_gen1->set_camif_cfg(vfe, line);

@@ -314,7 +314,7 @@ static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 {
 	struct vfe_device *vfe = to_vfe(line);
 
-	if (vfe->camss->res->version == CAMSS_8x94 && line->id == VFE_LINE_PIX) {
+	if (vfe->camss->res->version == CAMSS_8x94 && vfe_line_is_pix(line->id)) {
 		switch (sink_code) {
 		case MEDIA_BUS_FMT_SBGGR10_1X10:
 		case MEDIA_BUS_FMT_SGBRG10_1X10:
@@ -904,10 +904,14 @@ error:
  */
 void vfe_isr_comp_done(struct vfe_device *vfe, u8 comp)
 {
+	enum vfe_line_id id = VFE_LINE_PIX;
 	unsigned int i;
 
+	if (comp == VFE_PIX_VIEW_COMP && vfe->res->line_num > VFE_LINE_PIX_VIEW)
+		id = VFE_LINE_PIX_VIEW;
+
 	for (i = 0; i < ARRAY_SIZE(vfe->wm_output_map); i++)
-		if (vfe->wm_output_map[i] == VFE_LINE_PIX) {
+		if (vfe->wm_output_map[i] == id) {
 			vfe->isr_ops.wm_done(vfe, i);
 			break;
 		}
@@ -1029,7 +1033,7 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 				u32 tmp;
 				u8 bpp;
 
-				if (j == VFE_LINE_PIX) {
+				if (vfe_line_is_pix(j)) {
 					tmp = pixel_clock[j];
 				} else {
 					struct vfe_line *l = &vfe->line[j];
@@ -1110,7 +1114,7 @@ static int vfe_check_clock_rates(struct vfe_device *vfe)
 				u32 tmp;
 				u8 bpp;
 
-				if (j == VFE_LINE_PIX) {
+				if (vfe_line_is_pix(j)) {
 					tmp = pixel_clock[j];
 				} else {
 					struct vfe_line *l = &vfe->line[j];
@@ -1292,6 +1296,33 @@ static int vfe_set_power(struct v4l2_subdev *sd, int on)
 }
 
 /*
+ * vfe_pix_view_input_ok - Check the PIX_VIEW line can share the PIX input
+ * @vfe: VFE device
+ * @line: line about to stream
+ *
+ * PIX_VIEW has no CAMIF of its own: it scales what the PIX line takes in, so
+ * whichever of the two starts while the other one is configured to run must
+ * see the same sink format. PIX_VIEW always needs a PIX format to match.
+ */
+static bool vfe_pix_view_input_ok(struct vfe_device *vfe, struct vfe_line *line)
+{
+	const struct v4l2_mbus_framefmt *pix, *view;
+
+	if (vfe->res->line_num <= VFE_LINE_PIX_VIEW || !vfe_line_is_pix(line->id))
+		return true;
+
+	if (line->id == VFE_LINE_PIX &&
+	    vfe->line[VFE_LINE_PIX_VIEW].output.state == VFE_OUTPUT_OFF)
+		return true;
+
+	pix = &vfe->line[VFE_LINE_PIX].fmt[MSM_VFE_PAD_SINK];
+	view = &vfe->line[VFE_LINE_PIX_VIEW].fmt[MSM_VFE_PAD_SINK];
+
+	return pix->code == view->code && pix->width == view->width &&
+	       pix->height == view->height;
+}
+
+/*
  * vfe_set_stream - Enable/disable streaming on VFE module
  * @sd: VFE V4L2 subdevice
  * @enable: Requested streaming state
@@ -1307,6 +1338,12 @@ static int vfe_set_stream(struct v4l2_subdev *sd, int enable)
 	int ret;
 
 	if (enable) {
+		if (!vfe_pix_view_input_ok(vfe, line)) {
+			dev_err(vfe->camss->dev,
+				"PIX and PIX_VIEW sink formats differ\n");
+			return -EPIPE;
+		}
+
 		line->output.state = VFE_OUTPUT_RESERVED;
 		ret = vfe->res->hw_ops->vfe_enable(line);
 		if (ret < 0)
@@ -1428,7 +1465,7 @@ static void vfe_try_format(struct vfe_line *line,
 
 		fmt->code = vfe_src_pad_code(line, fmt->code, 0, code);
 
-		if (line->id == VFE_LINE_PIX) {
+		if (vfe_line_is_pix(line->id)) {
 			struct v4l2_rect *rect;
 
 			rect = __vfe_get_crop(line, sd_state, which);
@@ -1659,7 +1696,7 @@ static int vfe_set_format(struct v4l2_subdev *sd,
 		vfe_try_format(line, sd_state, MSM_VFE_PAD_SRC, format,
 			       fmt->which);
 
-		if (line->id != VFE_LINE_PIX)
+		if (!vfe_line_is_pix(line->id))
 			return 0;
 
 		/* Reset sink pad compose selection */
@@ -1693,7 +1730,7 @@ static int vfe_get_selection(struct v4l2_subdev *sd,
 	struct v4l2_rect *rect;
 	int ret;
 
-	if (line->id != VFE_LINE_PIX)
+	if (!vfe_line_is_pix(line->id))
 		return -EINVAL;
 
 	if (sel->pad == MSM_VFE_PAD_SINK)
@@ -1762,7 +1799,7 @@ static int vfe_set_selection(struct v4l2_subdev *sd,
 	struct v4l2_rect *rect;
 	int ret;
 
-	if (line->id != VFE_LINE_PIX)
+	if (!vfe_line_is_pix(line->id))
 		return -EINVAL;
 
 	if (sel->target == V4L2_SEL_TGT_COMPOSE &&
@@ -1978,7 +2015,7 @@ int msm_vfe_subdev_init(struct camss *camss, struct vfe_device *vfe,
 		init_completion(&l->output.sof);
 		init_completion(&l->output.reg_update);
 
-		if (i == VFE_LINE_PIX) {
+		if (vfe_line_is_pix(i)) {
 			l->nformats = res->vfe.formats_pix->nformats;
 			l->formats = res->vfe.formats_pix->formats;
 		} else {
@@ -2151,6 +2188,9 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 		if (i == VFE_LINE_PIX && vfe->res->is_lite == false)
 			snprintf(sd->name, ARRAY_SIZE(sd->name), "%s%d_%s",
 				 MSM_VFE_NAME, vfe->id, "pix");
+		else if (i == VFE_LINE_PIX_VIEW)
+			snprintf(sd->name, ARRAY_SIZE(sd->name), "%s%d_%s",
+				 MSM_VFE_NAME, vfe->id, "pix_view");
 		else
 			snprintf(sd->name, ARRAY_SIZE(sd->name), "%s%d_%s%d",
 				 MSM_VFE_NAME, vfe->id, "rdi", i);
@@ -2182,9 +2222,11 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 		}
 
 		video_out->ops = &vfe->video_ops;
-		if (i == VFE_LINE_PIX) {
+		if (vfe_line_is_pix(i)) {
 			video_out->bpl_alignment = vfe_bpl_align_pix(vfe);
 			video_out->line_based = 1;
+			/* PIX_VIEW rides on the input the PIX node streams */
+			video_out->shares_source = i == VFE_LINE_PIX_VIEW;
 		} else {
 			video_out->bpl_alignment = vfe_bpl_align_rdi(vfe);
 			video_out->line_based = 0;

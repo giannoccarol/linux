@@ -1257,6 +1257,7 @@ static enum ispif_intf ispif_get_intf(enum vfe_line_id line_id)
 	case (VFE_LINE_RDI2):
 		return RDI2;
 	case (VFE_LINE_PIX):
+	case (VFE_LINE_PIX_VIEW):
 		return PIX0;
 	default:
 		return RDI0;
@@ -1299,6 +1300,30 @@ static void ispif_get_vfe_line_id(struct media_entity *entity,
 }
 
 /*
+ * ispif_link_shares_pix - Check a second source link may join an enabled one
+ * @linked: VFE line entity the source pad already feeds
+ * @entity: VFE line entity of the new link
+ *
+ * The PIX and PIX_VIEW lines of one VFE are two outputs of the same PIX
+ * interface, so one ISPIF line feeds both.
+ */
+static bool ispif_link_shares_pix(struct media_entity *linked,
+				  struct media_entity *entity)
+{
+	enum vfe_line_id a, b;
+	u8 vfe_a, vfe_b;
+
+	ispif_get_vfe_id(linked, &vfe_a);
+	ispif_get_vfe_id(entity, &vfe_b);
+	ispif_get_vfe_line_id(linked, &a);
+	ispif_get_vfe_line_id(entity, &b);
+
+	return vfe_a == vfe_b &&
+	       ((a == VFE_LINE_PIX && b == VFE_LINE_PIX_VIEW) ||
+		(a == VFE_LINE_PIX_VIEW && b == VFE_LINE_PIX));
+}
+
+/*
  * ispif_link_setup - Setup ISPIF connections
  * @entity: Pointer to media entity structure
  * @local: Pointer to local pad
@@ -1312,7 +1337,11 @@ static int ispif_link_setup(struct media_entity *entity,
 			    const struct media_pad *remote, u32 flags)
 {
 	if (flags & MEDIA_LNK_FL_ENABLED) {
-		if (media_pad_remote_pad_first(local))
+		struct media_pad *linked = media_pad_remote_pad_first(local);
+
+		if (linked && (local->flags & MEDIA_PAD_FL_SINK ||
+			       !ispif_link_shares_pix(linked->entity,
+						      remote->entity)))
 			return -EBUSY;
 
 		if (local->flags & MEDIA_PAD_FL_SINK) {

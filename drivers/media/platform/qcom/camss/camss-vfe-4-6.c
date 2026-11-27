@@ -43,6 +43,8 @@
 #define VFE_0_MODULE_ZOOM_EN		0x04c
 #define VFE_0_MODULE_ZOOM_EN_SCALE_ENC		BIT(1)
 #define VFE_0_MODULE_ZOOM_EN_CROP_ENC		BIT(2)
+#define VFE_0_MODULE_ZOOM_EN_SCALE_VIEW		BIT(4)
+#define VFE_0_MODULE_ZOOM_EN_CROP_VIEW		BIT(5)
 #define VFE_0_MODULE_ZOOM_EN_REALIGN_BUF	BIT(9)
 
 #define VFE_0_CORE_CFG			0x050
@@ -77,7 +79,7 @@
 #define VFE_0_IRQ_MASK_0_CAMIF_EOF			BIT(1)
 #define VFE_0_IRQ_MASK_0_RDIn_REG_UPDATE(n)		BIT((n) + 5)
 #define VFE_0_IRQ_MASK_0_line_n_REG_UPDATE(n)		\
-	((n) == VFE_LINE_PIX ? BIT(4) : VFE_0_IRQ_MASK_0_RDIn_REG_UPDATE(n))
+	(vfe_line_is_pix(n) ? BIT(4) : VFE_0_IRQ_MASK_0_RDIn_REG_UPDATE(n))
 #define VFE_0_IRQ_MASK_0_IMAGE_MASTER_n_PING_PONG(n)	BIT((n) + 8)
 #define VFE_0_IRQ_MASK_0_IMAGE_COMPOSITE_DONE_n(n)	BIT((n) + 25)
 #define VFE_0_IRQ_MASK_0_RESET_ACK			BIT(31)
@@ -95,7 +97,7 @@
 #define VFE_0_IRQ_STATUS_0_CAMIF_SOF			BIT(0)
 #define VFE_0_IRQ_STATUS_0_RDIn_REG_UPDATE(n)		BIT((n) + 5)
 #define VFE_0_IRQ_STATUS_0_line_n_REG_UPDATE(n)		\
-	((n) == VFE_LINE_PIX ? BIT(4) : VFE_0_IRQ_STATUS_0_RDIn_REG_UPDATE(n))
+	(vfe_line_is_pix(n) ? BIT(4) : VFE_0_IRQ_STATUS_0_RDIn_REG_UPDATE(n))
 #define VFE_0_IRQ_STATUS_0_IMAGE_MASTER_n_PING_PONG(n)	BIT((n) + 8)
 #define VFE_0_IRQ_STATUS_0_IMAGE_COMPOSITE_DONE_n(n)	BIT((n) + 25)
 #define VFE_0_IRQ_STATUS_0_RESET_ACK			BIT(31)
@@ -113,6 +115,7 @@
 #define VFE_0_BUS_CFG			0x084
 
 #define VFE_0_BUS_XBAR_CFG_x(x)		(0x90 + 0x4 * ((x) / 2))
+#define VFE_0_BUS_XBAR_CFG_x_M_VIEW_STREAM_EN			BIT(0)
 #define VFE_0_BUS_XBAR_CFG_x_M_PAIR_STREAM_EN			BIT(2)
 #define VFE_0_BUS_XBAR_CFG_x_M_REALIGN_BUF_EN			BIT(3)
 #define VFE_0_BUS_XBAR_CFG_x_M_PAIR_STREAM_SWAP_INTRA		(0x1 << 4)
@@ -207,7 +210,7 @@
 #define VFE_0_REG_UPDATE		0x3d8
 #define VFE_0_REG_UPDATE_RDIn(n)		BIT(1 + (n))
 #define VFE_0_REG_UPDATE_line_n(n)		\
-			((n) == VFE_LINE_PIX ? 1 : VFE_0_REG_UPDATE_RDIn(n))
+			(vfe_line_is_pix(n) ? 1 : VFE_0_REG_UPDATE_RDIn(n))
 
 #define VFE_0_DEMUX_CFG				0x48c
 #define VFE_0_DEMUX_CFG_PERIOD			0x3
@@ -261,6 +264,13 @@
 #define VFE_0_CLAMP_ENC_MIN_CFG_CH1		(0x0 << 8)
 #define VFE_0_CLAMP_ENC_MIN_CFG_CH2		(0x0 << 16)
 
+/*
+ * The encoder (ENC, the PIX line), viewfinder and video output paths have
+ * the same colour transform, scaler, crop and clamp layout, 0x90 apart.
+ * The PIX_VIEW line drives the viewfinder path.
+ */
+#define VFE_0_PATH_VIEW_OFFSET			0x90
+
 #define VFE_0_REALIGN_BUF_CFG			0xaac
 #define VFE_0_REALIGN_BUF_CFG_CB_ODD_PIXEL     BIT(2)
 #define VFE_0_REALIGN_BUF_CFG_CR_ODD_PIXEL     BIT(3)
@@ -270,21 +280,33 @@
 #define CAMIF_TIMEOUT_SLEEP_US 1000
 #define CAMIF_TIMEOUT_ALL_US 1000000
 
-#define MSM_VFE_VFE0_UB_SIZE 2047
-/* The statistics engines take 9 x 16 words at the top of the UB */
+/* Unified buffer words; the statistics engines take 9 x 16 at the top */
+#define MSM_VFE_VFE0_UB_WORDS 2048
+#define MSM_VFE_VFE1_UB_WORDS 1536
 #define MSM_VFE_UB_SIZE_STATS 144
-#define MSM_VFE_VFE0_UB_SIZE_RDI ((MSM_VFE_VFE0_UB_SIZE - MSM_VFE_UB_SIZE_STATS) / 3)
-#define MSM_VFE_VFE1_UB_SIZE 1535
-#define MSM_VFE_VFE1_UB_SIZE_RDI ((MSM_VFE_VFE1_UB_SIZE - MSM_VFE_UB_SIZE_STATS) / 3)
+
+/*
+ * Image write masters get equal fixed slices of the rest (stock's equal
+ * slicing policy): lines start and stop independently, the PIX_VIEW line
+ * while PIX streams, so a slice must not depend on what else is running.
+ */
+static u16 vfe_ub_slice(u8 vfe_id)
+{
+	u16 words;
+
+	if (vfe_id == 0)
+		words = MSM_VFE_VFE0_UB_WORDS;
+	else if (vfe_id == 1)
+		words = MSM_VFE_VFE1_UB_WORDS;
+	else
+		return 0;
+
+	return (words - MSM_VFE_UB_SIZE_STATS) / MSM_VFE_IMAGE_MASTERS_NUM;
+}
 
 static u16 vfe_get_ub_size(u8 vfe_id)
 {
-	if (vfe_id == 0)
-		return MSM_VFE_VFE0_UB_SIZE_RDI;
-	else if (vfe_id == 1)
-		return MSM_VFE_VFE1_UB_SIZE_RDI;
-
-	return 0;
+	return vfe_ub_slice(vfe_id);
 }
 
 static inline void vfe_reg_clr(struct vfe_device *vfe, u32 reg, u32 clr_bits)
@@ -464,13 +486,18 @@ static void vfe_wm_set_framedrop_pattern(struct vfe_device *vfe, u8 wm,
 	       vfe->base + VFE_0_BUS_IMAGE_MASTER_n_WR_FRAMEDROP_PATTERN(wm));
 }
 
+/*
+ * The per-line split proposed by the caller is ignored: each write master
+ * owns slice wm of the image part of the UB (see vfe_ub_slice()).
+ */
 static void vfe_wm_set_ub_cfg(struct vfe_device *vfe, u8 wm,
 			      u16 offset, u16 depth)
 {
+	u16 slice = vfe_ub_slice(vfe->id);
 	u32 reg;
 
-	reg = (offset << VFE_0_BUS_IMAGE_MASTER_n_WR_UB_CFG_OFFSET_SHIFT) |
-		depth;
+	reg = (slice * wm << VFE_0_BUS_IMAGE_MASTER_n_WR_UB_CFG_OFFSET_SHIFT) |
+		(slice - 1);
 	writel_relaxed(reg, vfe->base + VFE_0_BUS_IMAGE_MASTER_n_WR_UB_CFG(wm));
 }
 
@@ -591,6 +618,9 @@ static void vfe_set_xbar_cfg(struct vfe_device *vfe, struct vfe_output *output,
 {
 	struct vfe_line *line = container_of(output, struct vfe_line, output);
 	u32 p = line->video_out.active_fmt.fmt.pix_mp.pixelformat;
+	/* Both planes of a viewfinder output take the viewfinder stream */
+	u32 view = line->id == VFE_LINE_PIX_VIEW ?
+		   VFE_0_BUS_XBAR_CFG_x_M_VIEW_STREAM_EN : 0;
 	u32 reg;
 
 	switch (p) {
@@ -600,6 +630,7 @@ static void vfe_set_xbar_cfg(struct vfe_device *vfe, struct vfe_output *output,
 	case V4L2_PIX_FMT_NV61:
 		reg = VFE_0_BUS_XBAR_CFG_x_M_SINGLE_STREAM_SEL_LUMA <<
 			VFE_0_BUS_XBAR_CFG_x_M_SINGLE_STREAM_SEL_SHIFT;
+		reg |= view;
 
 		if (output->wm_idx[0] % 2 == 1)
 			reg <<= 16;
@@ -613,7 +644,7 @@ static void vfe_set_xbar_cfg(struct vfe_device *vfe, struct vfe_output *output,
 				    VFE_0_BUS_XBAR_CFG_x(output->wm_idx[0]),
 				    reg);
 
-		reg = VFE_0_BUS_XBAR_CFG_x_M_PAIR_STREAM_EN;
+		reg = VFE_0_BUS_XBAR_CFG_x_M_PAIR_STREAM_EN | view;
 		if (p == V4L2_PIX_FMT_NV12 || p == V4L2_PIX_FMT_NV16)
 			reg |= VFE_0_BUS_XBAR_CFG_x_M_PAIR_STREAM_SWAP_INTER_INTRA;
 
@@ -840,8 +871,14 @@ static void vfe_set_scale_dir(struct vfe_device *vfe, u32 size_reg,
 	writel_relaxed(input, vfe->base + size_reg + VFE_0_SCALE_PAD);
 }
 
+static u32 vfe_path_offset(struct vfe_line *line)
+{
+	return line->id == VFE_LINE_PIX_VIEW ? VFE_0_PATH_VIEW_OFFSET : 0;
+}
+
 static void vfe_set_scale_cfg(struct vfe_device *vfe, struct vfe_line *line)
 {
+	u32 off = vfe_path_offset(line);
 	u32 p = line->video_out.active_fmt.fmt.pix_mp.pixelformat;
 	u16 in_w = line->fmt[MSM_VFE_PAD_SINK].width;
 	u16 in_h = line->fmt[MSM_VFE_PAD_SINK].height;
@@ -854,18 +891,19 @@ static void vfe_set_scale_cfg(struct vfe_device *vfe, struct vfe_line *line)
 
 	/* Luma: the scaler only runs in the directions that resize */
 	writel_relaxed((in_w != out_w) | (in_h != out_h) << 1,
-		       vfe->base + VFE_0_SCALE_ENC_Y_CFG);
-	vfe_set_scale_dir(vfe, VFE_0_SCALE_ENC_Y_H_IMAGE_SIZE, in_w, out_w);
-	vfe_set_scale_dir(vfe, VFE_0_SCALE_ENC_Y_V_IMAGE_SIZE, in_h, out_h);
+		       vfe->base + VFE_0_SCALE_ENC_Y_CFG + off);
+	vfe_set_scale_dir(vfe, VFE_0_SCALE_ENC_Y_H_IMAGE_SIZE + off, in_w, out_w);
+	vfe_set_scale_dir(vfe, VFE_0_SCALE_ENC_Y_V_IMAGE_SIZE + off, in_h, out_h);
 
 	/* Chroma is always subsampled from 4:4:4 */
-	writel_relaxed(0x3, vfe->base + VFE_0_SCALE_ENC_CBCR_CFG);
-	vfe_set_scale_dir(vfe, VFE_0_SCALE_ENC_CBCR_H_IMAGE_SIZE, in_w, out_w / 2);
-	vfe_set_scale_dir(vfe, VFE_0_SCALE_ENC_CBCR_V_IMAGE_SIZE, in_h, c_h);
+	writel_relaxed(0x3, vfe->base + VFE_0_SCALE_ENC_CBCR_CFG + off);
+	vfe_set_scale_dir(vfe, VFE_0_SCALE_ENC_CBCR_H_IMAGE_SIZE + off, in_w, out_w / 2);
+	vfe_set_scale_dir(vfe, VFE_0_SCALE_ENC_CBCR_V_IMAGE_SIZE + off, in_h, c_h);
 }
 
 static void vfe_set_crop_cfg(struct vfe_device *vfe, struct vfe_line *line)
 {
+	u32 off = vfe_path_offset(line);
 	u32 p = line->video_out.active_fmt.fmt.pix_mp.pixelformat;
 	u32 reg;
 	u16 first, last;
@@ -873,17 +911,17 @@ static void vfe_set_crop_cfg(struct vfe_device *vfe, struct vfe_line *line)
 	first = line->crop.left;
 	last = line->crop.left + line->crop.width - 1;
 	reg = (first << 16) | last;
-	writel_relaxed(reg, vfe->base + VFE_0_CROP_ENC_Y_WIDTH);
+	writel_relaxed(reg, vfe->base + VFE_0_CROP_ENC_Y_WIDTH + off);
 
 	first = line->crop.top;
 	last = line->crop.top + line->crop.height - 1;
 	reg = (first << 16) | last;
-	writel_relaxed(reg, vfe->base + VFE_0_CROP_ENC_Y_HEIGHT);
+	writel_relaxed(reg, vfe->base + VFE_0_CROP_ENC_Y_HEIGHT + off);
 
 	first = line->crop.left / 2;
 	last = line->crop.left / 2 + line->crop.width / 2 - 1;
 	reg = (first << 16) | last;
-	writel_relaxed(reg, vfe->base + VFE_0_CROP_ENC_CBCR_WIDTH);
+	writel_relaxed(reg, vfe->base + VFE_0_CROP_ENC_CBCR_WIDTH + off);
 
 	first = line->crop.top;
 	last = line->crop.top + line->crop.height - 1;
@@ -892,10 +930,10 @@ static void vfe_set_crop_cfg(struct vfe_device *vfe, struct vfe_line *line)
 		last = line->crop.top / 2 + line->crop.height / 2 - 1;
 	}
 	reg = (first << 16) | last;
-	writel_relaxed(reg, vfe->base + VFE_0_CROP_ENC_CBCR_HEIGHT);
+	writel_relaxed(reg, vfe->base + VFE_0_CROP_ENC_CBCR_HEIGHT + off);
 }
 
-static void vfe_set_clamp_cfg(struct vfe_device *vfe)
+static void vfe_set_path_clamp(struct vfe_device *vfe, u32 off)
 {
 	u32 val;
 
@@ -903,13 +941,66 @@ static void vfe_set_clamp_cfg(struct vfe_device *vfe)
 		VFE_0_CLAMP_ENC_MAX_CFG_CH1 |
 		VFE_0_CLAMP_ENC_MAX_CFG_CH2;
 
-	writel_relaxed(val, vfe->base + VFE_0_CLAMP_ENC_MAX_CFG);
+	writel_relaxed(val, vfe->base + VFE_0_CLAMP_ENC_MAX_CFG + off);
 
 	val = VFE_0_CLAMP_ENC_MIN_CFG_CH0 |
 		VFE_0_CLAMP_ENC_MIN_CFG_CH1 |
 		VFE_0_CLAMP_ENC_MIN_CFG_CH2;
 
-	writel_relaxed(val, vfe->base + VFE_0_CLAMP_ENC_MIN_CFG);
+	writel_relaxed(val, vfe->base + VFE_0_CLAMP_ENC_MIN_CFG + off);
+}
+
+static void vfe_set_clamp_cfg(struct vfe_device *vfe)
+{
+	vfe_set_path_clamp(vfe, 0);
+}
+
+/*
+ * The viewfinder output of the PIX pipeline: its scaler, crop and clamp, its
+ * write masters on the viewfinder stream and their composite IRQ. The CAMIF,
+ * the processing blocks and the reg update belong to the PIX line, and so do
+ * the CAMIF SOF and reg update IRQs, which are only armed here when PIX is
+ * not doing so.
+ */
+static void vfe_set_pix_view_cfg(struct vfe_device *vfe, struct vfe_line *line,
+				 u8 enable)
+{
+	struct vfe_output *output = &line->output;
+	u32 zoom = VFE_0_MODULE_ZOOM_EN_SCALE_VIEW |
+		   VFE_0_MODULE_ZOOM_EN_CROP_VIEW;
+	u32 pix_irq0 = VFE_0_IRQ_MASK_0_CAMIF_SOF |
+		       VFE_0_IRQ_MASK_0_line_n_REG_UPDATE(VFE_LINE_PIX);
+	u32 irq0 = VFE_0_IRQ_MASK_0_IMAGE_COMPOSITE_DONE_n(VFE_PIX_VIEW_COMP);
+	u32 irq1 = 0;
+	u32 comp_mask = 0;
+	unsigned int i;
+
+	for (i = 0; i < output->wm_num; i++) {
+		irq1 |= VFE_0_IRQ_MASK_1_IMAGE_MASTER_n_BUS_OVERFLOW(output->wm_idx[i]);
+		comp_mask |= BIT(output->wm_idx[i]) << (VFE_PIX_VIEW_COMP * 8);
+	}
+
+	if (enable) {
+		vfe_set_scale_cfg(vfe, line);
+		vfe_set_crop_cfg(vfe, line);
+		vfe_set_path_clamp(vfe, VFE_0_PATH_VIEW_OFFSET);
+		vfe_reg_set(vfe, VFE_0_MODULE_ZOOM_EN, zoom);
+		vfe_set_xbar_cfg(vfe, output, 1);
+
+		vfe_reg_set(vfe, VFE_0_IRQ_COMPOSITE_MASK_0, comp_mask);
+		vfe_reg_set(vfe, VFE_0_IRQ_MASK_0, irq0 | pix_irq0);
+		vfe_reg_set(vfe, VFE_0_IRQ_MASK_1, irq1);
+	} else {
+		if (vfe->line[VFE_LINE_PIX].output.state == VFE_OUTPUT_OFF)
+			irq0 |= pix_irq0;
+
+		vfe_reg_clr(vfe, VFE_0_IRQ_MASK_0, irq0);
+		vfe_reg_clr(vfe, VFE_0_IRQ_MASK_1, irq1);
+		vfe_reg_clr(vfe, VFE_0_IRQ_COMPOSITE_MASK_0, comp_mask);
+
+		vfe_set_xbar_cfg(vfe, output, 0);
+		vfe_reg_clr(vfe, VFE_0_MODULE_ZOOM_EN, zoom);
+	}
 }
 
 static void vfe_set_qos(struct vfe_device *vfe)
@@ -1081,7 +1172,10 @@ static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
 			writel_relaxed(0, vfe->base + VFE_0_MODULE_LENS_EN);
 			writel_relaxed(0, vfe->base + VFE_0_MODULE_STATS_EN);
 			writel_relaxed(0, vfe->base + VFE_0_MODULE_COLOR_EN);
-			writel_relaxed(0, vfe->base + VFE_0_MODULE_ZOOM_EN);
+			/* The viewfinder scaler and crop go with PIX_VIEW */
+			vfe_reg_clr(vfe, VFE_0_MODULE_ZOOM_EN,
+				    ~(u32)(VFE_0_MODULE_ZOOM_EN_SCALE_VIEW |
+					   VFE_0_MODULE_ZOOM_EN_CROP_VIEW));
 		}
 		return;
 	}
@@ -1152,8 +1246,11 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 		if (value0 & VFE_0_IRQ_STATUS_0_line_n_REG_UPDATE(i))
 			vfe->isr_ops.reg_update(vfe, i);
 
-	if (value0 & VFE_0_IRQ_STATUS_0_CAMIF_SOF)
+	if (value0 & VFE_0_IRQ_STATUS_0_CAMIF_SOF) {
 		vfe->isr_ops.sof(vfe, VFE_LINE_PIX);
+		if (vfe->res->line_num > VFE_LINE_PIX_VIEW)
+			vfe->isr_ops.sof(vfe, VFE_LINE_PIX_VIEW);
+	}
 
 	for (i = VFE_LINE_RDI0; i <= VFE_LINE_RDI2; i++)
 		if (value1 & VFE_0_IRQ_STATUS_1_RDIn_SOF(i))
@@ -1163,7 +1260,7 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 		if (value0 & VFE_0_IRQ_STATUS_0_IMAGE_COMPOSITE_DONE_n(i)) {
 			vfe->isr_ops.comp_done(vfe, i);
 			for (j = 0; j < ARRAY_SIZE(vfe->wm_output_map); j++)
-				if (vfe->wm_output_map[j] == VFE_LINE_PIX)
+				if (vfe_line_is_pix(vfe->wm_output_map[j]))
 					value0 &= ~VFE_0_IRQ_MASK_0_IMAGE_MASTER_n_PING_PONG(j);
 		}
 
@@ -1218,6 +1315,7 @@ static const struct vfe_hw_ops_gen1 vfe_ops_gen1_4_6 = {
 	.set_demux_cfg = vfe_set_demux_cfg,
 	.set_ds = vfe_set_ds,
 	.set_module_cfg = vfe_set_module_cfg,
+	.set_pix_view_cfg = vfe_set_pix_view_cfg,
 	.set_qos = vfe_set_qos,
 	.set_rdi_cid = vfe_set_rdi_cid,
 	.set_realign_cfg = vfe_set_realign_cfg,

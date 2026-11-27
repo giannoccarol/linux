@@ -78,6 +78,9 @@
 
 #define CCI_I2C_REPORT_IRQ_EN	BIT(8)
 
+#define CCI_SEQ_PAYLOAD		11
+#define CCI_SEQ_MAX_WRITE	128
+
 enum {
 	I2C_MODE_STANDARD,
 	I2C_MODE_FAST,
@@ -125,6 +128,8 @@ struct cci {
 	void __iomem *base;
 	unsigned int irq;
 	const struct cci_data *data;
+	struct i2c_adapter_quirks quirks;
+	bool seq_write;
 	struct clk_bulk_data *clocks;
 	int nclocks;
 	struct cci_master master[NUM_MASTERS];
@@ -384,8 +389,9 @@ static int cci_i2c_write(struct cci *cci, u16 master,
 			 u16 addr, u8 *buf, u16 len)
 {
 	u8 queue = QUEUE_0;
-	u8 load[12] = { 0 };
-	int i = 0, j, ret;
+	u8 load[12];
+	unsigned int pos = 0, n;
+	int i, j, ret;
 	u32 val;
 
 	/*
@@ -399,18 +405,25 @@ static int cci_i2c_write(struct cci *cci, u16 master,
 	val = CCI_I2C_SET_PARAM | (addr & 0x7f) << 4;
 	writel(val, cci->base + CCI_I2C_Mm_Qn_LOAD_DATA(master, queue));
 
-	load[i++] = CCI_I2C_WRITE | len << 4;
+	do {
+		bool more = cci->seq_write && len - pos > CCI_SEQ_PAYLOAD;
 
-	for (j = 0; j < len; j++)
-		load[i++] = buf[j];
+		n = more ? CCI_SEQ_PAYLOAD : len - pos;
+		memset(load, 0, sizeof(load));
+		i = 0;
+		load[i++] = CCI_I2C_WRITE | (more ? 0xf : n) << 4;
+		for (j = 0; j < n; j++)
+			load[i++] = buf[pos + j];
+		pos += n;
 
-	for (j = 0; j < i; j += 4) {
-		val = load[j];
-		val |= load[j + 1] << 8;
-		val |= load[j + 2] << 16;
-		val |= load[j + 3] << 24;
-		writel(val, cci->base + CCI_I2C_Mm_Qn_LOAD_DATA(master, queue));
-	}
+		for (j = 0; j < i; j += 4) {
+			val = load[j];
+			val |= load[j + 1] << 8;
+			val |= load[j + 2] << 16;
+			val |= load[j + 3] << 24;
+			writel(val, cci->base + CCI_I2C_Mm_Qn_LOAD_DATA(master, queue));
+		}
+	} while (pos < len);
 
 	val = CCI_I2C_REPORT | CCI_I2C_REPORT_IRQ_EN;
 	writel(val, cci->base + CCI_I2C_Mm_Qn_LOAD_DATA(master, queue));
@@ -515,6 +528,7 @@ static int cci_probe(struct platform_device *pdev)
 	cci->data = device_get_match_data(dev);
 	if (!cci->data)
 		return -ENOENT;
+	cci->quirks = cci->data->quirks;
 
 	for_each_available_child_of_node(dev->of_node, child) {
 		struct cci_master *master;
@@ -533,7 +547,7 @@ static int cci_probe(struct platform_device *pdev)
 		}
 
 		master = &cci->master[idx];
-		master->adap.quirks = &cci->data->quirks;
+		master->adap.quirks = &cci->quirks;
 		master->adap.algo = &cci_algo;
 		master->adap.dev.parent = dev;
 		master->adap.dev.of_node = of_node_get(child);
@@ -589,6 +603,16 @@ static int cci_probe(struct platform_device *pdev)
 
 	val = readl(cci->base + CCI_HW_VERSION);
 	dev_dbg(dev, "CCI HW version = 0x%08x", val);
+
+	/*
+	 * From version 1.2 on, a write command with the length field set to
+	 * 0xf carries 11 bytes and continues into the next write command
+	 * without a STOP, so longer writes go out as one I2C transaction.
+	 */
+	if (val >= 0x10020000 && cci->quirks.max_write_len < CCI_SEQ_MAX_WRITE) {
+		cci->seq_write = true;
+		cci->quirks.max_write_len = CCI_SEQ_MAX_WRITE;
+	}
 
 	ret = cci_reset(cci);
 	if (ret < 0)
@@ -708,6 +732,43 @@ static const struct cci_data cci_v1_5_data = {
 	},
 };
 
+/*
+ * As v1.5, with SCL clock stretching on like the vendor configuration: slaves
+ * such as the ROHM BU63165 lens DSP hold SCL while busy.
+ */
+static const struct cci_data cci_msm8994_data = {
+	.num_masters = 2,
+	.queue_size = { 64, 16 },
+	.quirks = {
+		.max_write_len = 10,
+		.max_read_len = 12,
+	},
+	.params[I2C_MODE_STANDARD] = {
+		.thigh = 78,
+		.tlow = 114,
+		.tsu_sto = 28,
+		.tsu_sta = 28,
+		.thd_dat = 10,
+		.thd_sta = 77,
+		.tbuf = 118,
+		.scl_stretch_en = 1,
+		.trdhld = 6,
+		.tsp = 1
+	},
+	.params[I2C_MODE_FAST] = {
+		.thigh = 20,
+		.tlow = 28,
+		.tsu_sto = 21,
+		.tsu_sta = 21,
+		.thd_dat = 13,
+		.thd_sta = 18,
+		.tbuf = 32,
+		.scl_stretch_en = 1,
+		.trdhld = 6,
+		.tsp = 3
+	},
+};
+
 static const struct cci_data cci_v2_data = {
 	.num_masters = 2,
 	.queue_size = { 64, 16 },
@@ -802,6 +863,7 @@ static const struct of_device_id cci_dt_match[] = {
 	{ .compatible = "qcom,msm8226-cci", .data = &cci_v1_data},
 	{ .compatible = "qcom,msm8953-cci", .data = &cci_msm8953_data},
 	{ .compatible = "qcom,msm8974-cci", .data = &cci_v1_5_data},
+	{ .compatible = "qcom,msm8994-cci", .data = &cci_msm8994_data},
 	{ .compatible = "qcom,msm8996-cci", .data = &cci_v2_data},
 
 

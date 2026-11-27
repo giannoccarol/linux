@@ -15,7 +15,10 @@
  * TODO: irq, threshold events, continuous mode, hardware buffer
  */
 
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/regulator/consumer.h>
 #include <linux/i2c.h>
 #include <linux/mutex.h>
 #include <linux/err.h>
@@ -42,6 +45,11 @@
 #define VL6180_HOLD 0x017
 #define VL6180_RANGE_START 0x018
 #define VL6180_RANGE_INTER_MEAS_TIME 0x01b
+#define VL6180_RANGE_MAX_CONV_TIME 0x01c
+#define VL6180_RANGE_XTALK_RATE 0x01e
+#define VL6180_RANGE_PART_TO_PART_OFFSET 0x024
+#define VL6180_RANGE_CHECK_ENABLES 0x02d
+#define VL6180_RANGE_SCALER 0x096
 #define VL6180_ALS_START 0x038
 #define VL6180_ALS_INTER_MEAS_TIME 0x03e
 #define VL6180_ALS_GAIN 0x03f
@@ -95,6 +103,7 @@ struct vl6180_data {
 	unsigned int als_it_ms;
 	unsigned int als_meas_rate;
 	unsigned int range_meas_rate;
+	unsigned int range_scale;
 };
 
 enum { VL6180_ALS, VL6180_RANGE, VL6180_PROX };
@@ -260,6 +269,19 @@ static int vl6180_measure(struct vl6180_data *data, int addr)
 		goto fail;
 	value = ret;
 
+	if (addr == VL6180_RANGE) {
+		/* Error code in bits 7:4: no target, overflow, ... */
+		ret = vl6180_read_byte(client, VL6180_RANGE_STATUS);
+		if (ret < 0)
+			goto fail;
+		if (ret >> 4) {
+			vl6180_write_byte(client, VL6180_INTR_CLEAR,
+					  VL6180_CLEAR_ERROR | VL6180_CLEAR_RANGE);
+			ret = -ENODATA;
+			goto fail;
+		}
+	}
+
 	/* Clear the interrupt flag after data read */
 	ret = vl6180_write_byte(client, VL6180_INTR_CLEAR,
 		VL6180_CLEAR_ERROR | VL6180_CLEAR_ALS | VL6180_CLEAR_RANGE);
@@ -360,8 +382,9 @@ static int vl6180_read_raw(struct iio_dev *indio_dev,
 			return IIO_VAL_FRACTIONAL;
 
 		case IIO_DISTANCE:
-			*val = 0; /* sensor reports mm, scale to meter */
-			*val2 = 1000;
+			/* sensor reports mm (x range_scale), scale to meter */
+			*val = 0;
+			*val2 = 1000 * data->range_scale;
 			break;
 		default:
 			return -EINVAL;
@@ -616,6 +639,91 @@ static const struct iio_trigger_ops vl6180_trigger_ops = {
 	.validate_device = iio_trigger_validate_own_device,
 };
 
+/*
+ * ST's extended range ("upscale") setup: the sensor's private tuning plus a
+ * 3x range scaler, which takes the range from about 200 mm to 600 mm at
+ * 3 mm steps. Values from ST's VL6180x API (ER02_100614).
+ */
+static const struct {
+	u16 reg;
+	u8 val;
+} vl6180_upscale_regs[] = {
+	{ 0x0207, 0x01 }, { 0x0208, 0x01 }, { 0x0096, 0x00 }, { 0x0097, 0x54 },
+	{ 0x00e3, 0x00 }, { 0x00e4, 0x04 }, { 0x00e5, 0x02 }, { 0x00e6, 0x01 },
+	{ 0x00e7, 0x03 }, { 0x00f5, 0x02 }, { 0x00d9, 0x05 },
+	/* NVM calibration word copied to 0xda goes here */
+	{ 0x009f, 0x00 }, { 0x00a3, 0x28 }, { 0x00b7, 0x00 }, { 0x00bb, 0x28 },
+	{ 0x00b2, 0x09 }, { 0x00ca, 0x09 }, { 0x0198, 0x01 }, { 0x01b0, 0x17 },
+	{ 0x01ad, 0x00 }, { 0x00ff, 0x05 }, { 0x0100, 0x05 }, { 0x0199, 0x05 },
+	{ 0x01a6, 0x1b }, { 0x01ac, 0x3e }, { 0x01a7, 0x1f }, { 0x0030, 0x00 },
+	{ 0x0011, 0x10 }, { 0x010a, 0x30 }, { 0x003f, 0x46 }, { 0x0031, 0xff },
+	{ 0x0040, 0x63 }, { 0x002e, 0x01 }, { 0x002c, 0xff }, { 0x001b, 0x09 },
+	{ 0x003e, 0x31 }, { 0x0014, 0x24 },
+};
+
+static int vl6180_extended_range_init(struct vl6180_data *data)
+{
+	struct i2c_client *client = data->client;
+	__be32 cal;
+	s8 offset;
+	u8 buf[6];
+	unsigned int i;
+	int ret;
+
+	ret = vl6180_read_byte(client, VL6180_RANGE_PART_TO_PART_OFFSET);
+	if (ret < 0)
+		return ret;
+	offset = ret;
+
+	ret = vl6180_read(client, 0x0026, &cal, sizeof(cal));
+	if (ret < 0)
+		return ret;
+	if (!cal)
+		cal = cpu_to_be32(0x00ce03f8);
+
+	for (i = 0; i < ARRAY_SIZE(vl6180_upscale_regs); i++) {
+		ret = vl6180_write_byte(client, vl6180_upscale_regs[i].reg,
+					vl6180_upscale_regs[i].val);
+		if (ret < 0)
+			return ret;
+		if (vl6180_upscale_regs[i].reg == 0x00d9) {
+			struct i2c_msg msg = {
+				.addr = client->addr, .len = sizeof(buf), .buf = buf,
+			};
+
+			buf[0] = 0x00;
+			buf[1] = 0xda;
+			memcpy(buf + 2, &cal, sizeof(cal));
+			ret = i2c_transfer(client->adapter, &msg, 1);
+			if (ret < 0)
+				return ret;
+		}
+	}
+
+	ret = vl6180_write_byte(client, VL6180_RANGE_MAX_CONV_TIME, 63);
+	if (ret < 0)
+		return ret;
+
+	/* Early convergence estimate off: it cuts long-range measurements short */
+	ret = vl6180_read_byte(client, VL6180_RANGE_CHECK_ENABLES);
+	if (ret < 0)
+		return ret;
+	ret = vl6180_write_byte(client, VL6180_RANGE_CHECK_ENABLES, ret & ~BIT(0));
+	if (ret < 0)
+		return ret;
+
+	ret = vl6180_write_word(client, VL6180_RANGE_SCALER, 84);
+	if (ret < 0)
+		return ret;
+	ret = vl6180_write_byte(client, VL6180_RANGE_PART_TO_PART_OFFSET,
+				(u8)(offset / 3));
+	if (ret < 0)
+		return ret;
+
+	data->range_scale = 3;
+	return 0;
+}
+
 static int vl6180_init(struct vl6180_data *data, struct iio_dev *indio_dev)
 {
 	struct i2c_client *client = data->client;
@@ -644,6 +752,13 @@ static int vl6180_init(struct vl6180_data *data, struct iio_dev *indio_dev)
 	 */
 	if (ret != 0x01)
 		dev_info(&client->dev, "device is not fresh out of reset\n");
+
+	data->range_scale = 1;
+	if (device_property_read_bool(&client->dev, "st,extended-range")) {
+		ret = vl6180_extended_range_init(data);
+		if (ret < 0)
+			return ret;
+	}
 
 	/* Enable ALS and Range ready interrupts */
 	ret = vl6180_write_byte(client, VL6180_INTR_CONFIG,
@@ -694,6 +809,7 @@ static int vl6180_probe(struct i2c_client *client)
 {
 	struct vl6180_data *data;
 	struct iio_dev *indio_dev;
+	struct gpio_desc *enable;
 	int ret;
 
 	indio_dev = devm_iio_device_alloc(&client->dev, sizeof(*data));
@@ -704,6 +820,18 @@ static int vl6180_probe(struct i2c_client *client)
 	i2c_set_clientdata(client, indio_dev);
 	data->client = client;
 	mutex_init(&data->lock);
+
+	ret = devm_regulator_get_enable_optional(&client->dev, "vdd");
+	if (ret < 0 && ret != -ENODEV)
+		return dev_err_probe(&client->dev, ret, "vdd supply\n");
+	ret = devm_regulator_get_enable_optional(&client->dev, "vio");
+	if (ret < 0 && ret != -ENODEV)
+		return dev_err_probe(&client->dev, ret, "vio supply\n");
+	enable = devm_gpiod_get_optional(&client->dev, "enable", GPIOD_OUT_HIGH);
+	if (IS_ERR(enable))
+		return dev_err_probe(&client->dev, PTR_ERR(enable), "enable gpio\n");
+	/* Boot time after GPIO0 goes high or power-up: 400 us max */
+	usleep_range(1000, 1500);
 
 	indio_dev->info = &vl6180_info;
 	indio_dev->channels = vl6180_channels;

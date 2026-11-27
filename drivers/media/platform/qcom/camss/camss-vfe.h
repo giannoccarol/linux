@@ -64,6 +64,11 @@ struct vfe_output {
 	struct camss_buffer *last_buffer;
 	struct list_head pending_bufs;
 
+	/* Written instead of a buffer when userspace has none queued */
+	void *scratch;
+	dma_addr_t scratch_addr;
+	size_t scratch_size;
+
 	unsigned int drop_update_idx;
 
 	union {

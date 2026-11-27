@@ -165,6 +165,31 @@ static void vfe_output_frame_drop(struct vfe_device *vfe,
 	vfe->res->hw_ops->reg_update(vfe, container_of(output, struct vfe_line, output)->id);
 }
 
+/* Make sure the output has a scratch buffer as large as a frame */
+static int vfe_output_alloc_scratch(struct vfe_device *vfe, struct vfe_output *output,
+				   const struct v4l2_pix_format_mplane *pix)
+{
+	struct device *dev = vfe->camss->dev;
+	size_t size = 0;
+	unsigned int i;
+
+	for (i = 0; i < pix->num_planes; i++)
+		size += pix->plane_fmt[i].sizeimage;
+	size = PAGE_ALIGN(size);
+
+	if (output->scratch && output->scratch_size >= size)
+		return 0;
+
+	if (output->scratch)
+		dmam_free_coherent(dev, output->scratch_size, output->scratch,
+				   output->scratch_addr);
+	output->scratch = dmam_alloc_coherent(dev, size, &output->scratch_addr,
+					      GFP_KERNEL);
+	output->scratch_size = output->scratch ? size : 0;
+
+	return output->scratch ? 0 : -ENOMEM;
+}
+
 static int vfe_enable_output(struct vfe_line *line)
 {
 	struct vfe_device *vfe = to_vfe(line);
@@ -179,6 +204,10 @@ static int vfe_enable_output(struct vfe_line *line)
 	ub_size = vfe->ops_gen1->get_ub_size(vfe->id);
 	if (!ub_size)
 		return -EINVAL;
+
+	if (vfe_output_alloc_scratch(vfe, output,
+				     &line->video_out.active_fmt.fmt.pix_mp))
+		return -ENOMEM;
 
 	sensor_pad = camss_find_sensor_pad(&line->subdev.entity);
 	if (sensor_pad) {
@@ -611,6 +640,7 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 	struct camss_buffer *ready_buf;
 	struct vfe_output *output;
 	dma_addr_t *new_addr;
+	dma_addr_t scratch[3];
 	unsigned long flags;
 	u32 active_index;
 	u64 ts = ktime_get_ns();
@@ -648,8 +678,20 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 	/* Get next buffer */
 	output->buf[!active_index] = vfe_buf_get_pending(output);
 	if (!output->buf[!active_index]) {
-		/* No next buffer - set same address */
-		new_addr = ready_buf->addr;
+		/*
+		 * No next buffer: the slot must not keep the address of the
+		 * buffer handed back, a frame that already started may still
+		 * be written into it. Use the scratch buffer, the planes at
+		 * the same offsets.
+		 */
+		for (i = 0; i < output->wm_num; i++) {
+			dma_addr_t off = ready_buf->addr[i] - ready_buf->addr[0];
+
+			if (off >= output->scratch_size)
+				off = 0;
+			scratch[i] = output->scratch_addr + off;
+		}
+		new_addr = scratch;
 		vfe_buf_update_wm_on_last(vfe, output);
 	} else {
 		new_addr = output->buf[!active_index]->addr;

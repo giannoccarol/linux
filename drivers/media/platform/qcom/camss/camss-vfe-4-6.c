@@ -238,6 +238,14 @@
 #define VFE_0_SCALE_ENC_CBCR_H_PHASE		0x858
 #define VFE_0_SCALE_ENC_CBCR_V_IMAGE_SIZE	0x868
 #define VFE_0_SCALE_ENC_CBCR_V_PHASE		0x86c
+/*
+ * Beside the image size and phase words, each 4.6 scaler direction has two
+ * stripe words (initial M/N and phase, zero without striping) and a pad
+ * word holding the scaler input size, at these offsets from its image size.
+ */
+#define VFE_0_SCALE_STRIPE0			0x8
+#define VFE_0_SCALE_STRIPE1			0xc
+#define VFE_0_SCALE_PAD				0x10
 
 #define VFE_0_CROP_ENC_Y_WIDTH			0x87c
 #define VFE_0_CROP_ENC_Y_HEIGHT			0x880
@@ -818,59 +826,42 @@ static void vfe_set_demux_cfg(struct vfe_device *vfe, struct vfe_line *line)
 	writel_relaxed(odd_cfg, vfe->base + VFE_0_DEMUX_ODD_CFG);
 }
 
+/* One scaler direction: image size, phase, stripe and pad words */
+static void vfe_set_scale_dir(struct vfe_device *vfe, u32 size_reg,
+			      u16 input, u16 output)
+{
+	u8 interp_reso = vfe_calc_interp_reso(input, output);
+	u32 phase_mult = ((u32)input << (14 + interp_reso)) / output;
+
+	writel_relaxed((output - 1) << 16 | (input - 1), vfe->base + size_reg);
+	writel_relaxed(interp_reso << 28 | phase_mult, vfe->base + size_reg + 4);
+	writel_relaxed(0, vfe->base + size_reg + VFE_0_SCALE_STRIPE0);
+	writel_relaxed(0, vfe->base + size_reg + VFE_0_SCALE_STRIPE1);
+	writel_relaxed(input, vfe->base + size_reg + VFE_0_SCALE_PAD);
+}
+
 static void vfe_set_scale_cfg(struct vfe_device *vfe, struct vfe_line *line)
 {
 	u32 p = line->video_out.active_fmt.fmt.pix_mp.pixelformat;
-	u32 reg;
-	u16 input, output;
-	u8 interp_reso;
-	u32 phase_mult;
+	u16 in_w = line->fmt[MSM_VFE_PAD_SINK].width;
+	u16 in_h = line->fmt[MSM_VFE_PAD_SINK].height;
+	u16 out_w = line->compose.width;
+	u16 out_h = line->compose.height;
+	u16 c_h = out_h;
 
-	writel_relaxed(0x3, vfe->base + VFE_0_SCALE_ENC_Y_CFG);
-
-	input = line->fmt[MSM_VFE_PAD_SINK].width - 1;
-	output = line->compose.width - 1;
-	reg = (output << 16) | input;
-	writel_relaxed(reg, vfe->base + VFE_0_SCALE_ENC_Y_H_IMAGE_SIZE);
-
-	interp_reso = vfe_calc_interp_reso(input, output);
-	phase_mult = input * (1 << (14 + interp_reso)) / output;
-	reg = (interp_reso << 28) | phase_mult;
-	writel_relaxed(reg, vfe->base + VFE_0_SCALE_ENC_Y_H_PHASE);
-
-	input = line->fmt[MSM_VFE_PAD_SINK].height - 1;
-	output = line->compose.height - 1;
-	reg = (output << 16) | input;
-	writel_relaxed(reg, vfe->base + VFE_0_SCALE_ENC_Y_V_IMAGE_SIZE);
-
-	interp_reso = vfe_calc_interp_reso(input, output);
-	phase_mult = input * (1 << (14 + interp_reso)) / output;
-	reg = (interp_reso << 28) | phase_mult;
-	writel_relaxed(reg, vfe->base + VFE_0_SCALE_ENC_Y_V_PHASE);
-
-	writel_relaxed(0x3, vfe->base + VFE_0_SCALE_ENC_CBCR_CFG);
-
-	input = line->fmt[MSM_VFE_PAD_SINK].width - 1;
-	output = line->compose.width / 2 - 1;
-	reg = (output << 16) | input;
-	writel_relaxed(reg, vfe->base + VFE_0_SCALE_ENC_CBCR_H_IMAGE_SIZE);
-
-	interp_reso = vfe_calc_interp_reso(input, output);
-	phase_mult = input * (1 << (14 + interp_reso)) / output;
-	reg = (interp_reso << 28) | phase_mult;
-	writel_relaxed(reg, vfe->base + VFE_0_SCALE_ENC_CBCR_H_PHASE);
-
-	input = line->fmt[MSM_VFE_PAD_SINK].height - 1;
-	output = line->compose.height - 1;
 	if (p == V4L2_PIX_FMT_NV12 || p == V4L2_PIX_FMT_NV21)
-		output = line->compose.height / 2 - 1;
-	reg = (output << 16) | input;
-	writel_relaxed(reg, vfe->base + VFE_0_SCALE_ENC_CBCR_V_IMAGE_SIZE);
+		c_h = out_h / 2;
 
-	interp_reso = vfe_calc_interp_reso(input, output);
-	phase_mult = input * (1 << (14 + interp_reso)) / output;
-	reg = (interp_reso << 28) | phase_mult;
-	writel_relaxed(reg, vfe->base + VFE_0_SCALE_ENC_CBCR_V_PHASE);
+	/* Luma: the scaler only runs in the directions that resize */
+	writel_relaxed((in_w != out_w) | (in_h != out_h) << 1,
+		       vfe->base + VFE_0_SCALE_ENC_Y_CFG);
+	vfe_set_scale_dir(vfe, VFE_0_SCALE_ENC_Y_H_IMAGE_SIZE, in_w, out_w);
+	vfe_set_scale_dir(vfe, VFE_0_SCALE_ENC_Y_V_IMAGE_SIZE, in_h, out_h);
+
+	/* Chroma is always subsampled from 4:4:4 */
+	writel_relaxed(0x3, vfe->base + VFE_0_SCALE_ENC_CBCR_CFG);
+	vfe_set_scale_dir(vfe, VFE_0_SCALE_ENC_CBCR_H_IMAGE_SIZE, in_w, out_w / 2);
+	vfe_set_scale_dir(vfe, VFE_0_SCALE_ENC_CBCR_V_IMAGE_SIZE, in_h, c_h);
 }
 
 static void vfe_set_crop_cfg(struct vfe_device *vfe, struct vfe_line *line)
@@ -1078,6 +1069,12 @@ static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
 
 	if (vfe_pix_is_bayer(vfe)) {
 		if (enable) {
+			/*
+			 * The output scaler and crop are the driver's, the
+			 * processing blocks (and the colour transform enable
+			 * in the same register) come with the ISP parameters.
+			 */
+			vfe_reg_set(vfe, VFE_0_MODULE_ZOOM_EN, val_zoom);
 			vfe46_isp_start(vfe);
 		} else {
 			vfe46_isp_stop(vfe);

@@ -23,6 +23,39 @@
 
 #define OV5648_XVCLK_RATE			24000000
 
+/*
+ * Pixel array: 2624x1956 photo array, of which the 2592x1944 centre is the
+ * active area (the full-resolution mode reads exactly that window).
+ */
+
+#define OV5648_NATIVE_WIDTH			2624
+#define OV5648_NATIVE_HEIGHT			1956
+#define OV5648_ACTIVE_LEFT			16
+#define OV5648_ACTIVE_TOP			6
+#define OV5648_ACTIVE_WIDTH			2592
+#define OV5648_ACTIVE_HEIGHT			1944
+
+/* Timings, in lines of the current mode */
+
+#define OV5648_VTS_MAX				0xffff
+#define OV5648_VBLANK_MIN			40
+#define OV5648_EXPOSURE_MARGIN			4
+#define OV5648_EXPOSURE_MIN			1
+#define OV5648_EXPOSURE_DEFAULT			1000
+
+/*
+ * Real gain register 0x350a/0x350b in 1/16 steps: gain = code / 16. The
+ * analogue range ends at 0xf8 (15.5x).
+ */
+
+#define OV5648_ANALOGUE_GAIN_MIN		0x10
+#define OV5648_ANALOGUE_GAIN_MAX		0xf8
+#define OV5648_ANALOGUE_GAIN_DEFAULT		0x10
+
+/* Black level target at 10 bits (BLC target register) */
+
+#define OV5648_BLACK_LEVEL			0x10
+
 /* Register definitions */
 
 /* System */
@@ -583,9 +616,16 @@ struct ov5648_pll2_config {
  * - photo_array_height = 1956
  * - crop_start_y = (photo_array_height - output_size_y) / 2
  * - crop_end_y = crop_start_y + offset_y + output_size_y - 1
+ *
+ * The offsets count output (subsampled) pixels, so the analogue crop of a
+ * subsampled mode is crop_start + offset * factor, output_size * factor wide
+ * (factor 2 for the 1280 modes, 4 for 640x480).
  */
 
 struct ov5648_mode {
+	/* Analogue crop in pixel array coordinates (before binning) */
+	struct v4l2_rect crop;
+
 	unsigned int crop_start_x;
 	unsigned int offset_x;
 	unsigned int output_size_x;
@@ -637,6 +677,9 @@ struct ov5648_ctrls {
 
 	struct v4l2_ctrl *link_freq;
 	struct v4l2_ctrl *pixel_rate;
+
+	struct v4l2_ctrl *vblank;
+	struct v4l2_ctrl *hblank;
 
 	struct v4l2_ctrl_handler handler;
 };
@@ -706,6 +749,8 @@ static const struct ov5648_pll2_config ov5648_pll2_config_native = {
 static const struct ov5648_mode ov5648_modes[] = {
 	/* 2592x1944 */
 	{
+		.crop		= { 16, 6, 2592, 1944 },
+
 		/* Horizontal */
 		.crop_start_x	= 16,
 		.offset_x	= 0,
@@ -741,6 +786,8 @@ static const struct ov5648_mode ov5648_modes[] = {
 	},
 	/* 1600x1200 (UXGA) */
 	{
+		.crop		= { 512, 378, 1600, 1200 },
+
 		/* Horizontal */
 		.crop_start_x	= 512,
 		.offset_x	= 0,
@@ -776,6 +823,8 @@ static const struct ov5648_mode ov5648_modes[] = {
 	},
 	/* 1920x1080 (Full HD) */
 	{
+		.crop		= { 352, 438, 1920, 1080 },
+
 		/* Horizontal */
 		.crop_start_x	= 352,
 		.offset_x	= 0,
@@ -811,6 +860,8 @@ static const struct ov5648_mode ov5648_modes[] = {
 	},
 	/* 1280x960 */
 	{
+		.crop		= { 32, 18, 2560, 1920 },
+
 		/* Horizontal */
 		.crop_start_x	= 16,
 		.offset_x	= 8,
@@ -849,6 +900,8 @@ static const struct ov5648_mode ov5648_modes[] = {
 	},
 	/* 1280x720 (HD) */
 	{
+		.crop		= { 32, 258, 2560, 1440 },
+
 		/* Horizontal */
 		.crop_start_x	= 16,
 		.offset_x	= 8,
@@ -887,6 +940,8 @@ static const struct ov5648_mode ov5648_modes[] = {
 	},
 	/* 640x480 (VGA) */
 	{
+		.crop		= { 32, 8, 2560, 1920 },
+
 		/* Horizontal */
 		.crop_start_x	= 0,
 		.offset_x	= 8,
@@ -1152,6 +1207,11 @@ static int ov5648_black_level_configure(struct ov5648_sensor *sensor)
 	if (ret)
 		return ret;
 
+	/* The black level userspace subtracts from the raw data. */
+	ret = ov5648_write(sensor, OV5648_BLC_LEVEL_REG, OV5648_BLACK_LEVEL);
+	if (ret)
+		return ret;
+
 	return ov5648_update_bits(sensor, OV5648_BLC_CTRL5_REG,
 				  OV5648_BLC_CTRL5_UPDATE_EN,
 				  OV5648_BLC_CTRL5_UPDATE_EN);
@@ -1170,13 +1230,12 @@ static int ov5648_isp_configure(struct ov5648_sensor *sensor)
 	if (ret)
 		return ret;
 
-	/* Enable AWB. */
-	ret = ov5648_write(sensor, OV5648_ISP_CTRL1_REG,
-			   OV5648_ISP_CTRL1_AWB_EN);
+	/* AWB calculation is enabled by the auto white balance control. */
+	ret = ov5648_write(sensor, OV5648_ISP_CTRL1_REG, 0);
 	if (ret)
 		return ret;
 
-	/* Enable AWB gain and windowing. */
+	/* Enable AWB gain (unity unless AWB runs) and windowing. */
 	ret = ov5648_write(sensor, OV5648_ISP_CTRL2_REG,
 			   OV5648_ISP_CTRL2_WIN_EN |
 			   OV5648_ISP_CTRL2_AWB_GAIN_EN);
@@ -1532,6 +1591,9 @@ static int ov5648_exposure_configure(struct ov5648_sensor *sensor, u32 exposure)
 	if (ctrls->exposure_auto->val != V4L2_EXPOSURE_MANUAL)
 		return -EINVAL;
 
+	/* The register counts 1/16 lines. */
+	exposure <<= 4;
+
 	ret = ov5648_write(sensor, OV5648_EXPOSURE_CTRL_HH_REG,
 			   OV5648_EXPOSURE_CTRL_HH(exposure));
 	if (ret)
@@ -1564,9 +1626,9 @@ static int ov5648_exposure_value(struct ov5648_sensor *sensor,
 	if (ret)
 		return ret;
 
-	*exposure = OV5648_EXPOSURE_CTRL_HH_VALUE((u32)exposure_hh) |
-		    OV5648_EXPOSURE_CTRL_H_VALUE((u32)exposure_h) |
-		    OV5648_EXPOSURE_CTRL_L_VALUE((u32)exposure_l);
+	*exposure = (OV5648_EXPOSURE_CTRL_HH_VALUE((u32)exposure_hh) |
+		     OV5648_EXPOSURE_CTRL_H_VALUE((u32)exposure_h) |
+		     OV5648_EXPOSURE_CTRL_L_VALUE((u32)exposure_l)) >> 4;
 
 	return 0;
 }
@@ -1621,8 +1683,38 @@ static int ov5648_gain_value(struct ov5648_sensor *sensor, u32 *gain)
 static int ov5648_white_balance_auto_configure(struct ov5648_sensor *sensor,
 					       bool enable)
 {
+	int ret;
+
+	ret = ov5648_update_bits(sensor, OV5648_ISP_CTRL1_REG,
+				 OV5648_ISP_CTRL1_AWB_EN,
+				 enable ? OV5648_ISP_CTRL1_AWB_EN : 0);
+	if (ret)
+		return ret;
+
 	return ov5648_write(sensor, OV5648_AWB_CTRL_REG,
 			    enable ? 0 : OV5648_AWB_CTRL_GAIN_MANUAL_EN);
+}
+
+/* Frame Timings */
+
+static int ov5648_vts_configure(struct ov5648_sensor *sensor, u32 vts)
+{
+	int ret;
+
+	ret = ov5648_write(sensor, OV5648_VTS_H_REG, OV5648_VTS_H(vts));
+	if (ret)
+		return ret;
+
+	return ov5648_write(sensor, OV5648_VTS_L_REG, OV5648_VTS_L(vts));
+}
+
+static int ov5648_exposure_range_update(struct ov5648_sensor *sensor, u32 vts)
+{
+	struct v4l2_ctrl *exposure = sensor->ctrls.exposure;
+	s64 max = vts - OV5648_EXPOSURE_MARGIN;
+
+	return __v4l2_ctrl_modify_range(exposure, OV5648_EXPOSURE_MIN, max, 1,
+					min_t(s64, OV5648_EXPOSURE_DEFAULT, max));
 }
 
 static int ov5648_white_balance_configure(struct ov5648_sensor *sensor,
@@ -1686,6 +1778,17 @@ static int ov5648_test_pattern_configure(struct ov5648_sensor *sensor,
 }
 
 /* State */
+
+/*
+ * Registers are accessible: runtime PM is enabled (it is not yet during
+ * probe) and the device is not suspended (it is resuming in the resume
+ * callback, which restores the controls).
+ */
+static bool ov5648_powered(struct ov5648_sensor *sensor)
+{
+	return pm_runtime_enabled(sensor->dev) &&
+	       !pm_runtime_suspended(sensor->dev);
+}
 
 static int ov5648_state_mipi_configure(struct ov5648_sensor *sensor,
 				       const struct ov5648_mode *mode,
@@ -1759,8 +1862,7 @@ static int ov5648_state_configure(struct ov5648_sensor *sensor,
 		return -EBUSY;
 
 	/* State will be configured at first power on otherwise. */
-	if (pm_runtime_enabled(sensor->dev) &&
-	    !pm_runtime_suspended(sensor->dev)) {
+	if (ov5648_powered(sensor)) {
 		ret = ov5648_mode_configure(sensor, mode, mbus_code);
 		if (ret)
 			return ret;
@@ -1776,6 +1878,38 @@ static int ov5648_state_configure(struct ov5648_sensor *sensor,
 	return 0;
 }
 
+/*
+ * Blanking and exposure limits of a newly selected mode, VBLANK back to the
+ * mode's own frame length. Only on mode changes: a resume keeps the values.
+ */
+static int ov5648_state_ctrls_update(struct ov5648_sensor *sensor)
+{
+	const struct ov5648_mode *mode = sensor->state.mode;
+	struct ov5648_ctrls *ctrls = &sensor->ctrls;
+	u32 height = mode->output_size_y;
+	u32 hblank = mode->hts - mode->output_size_x;
+	u32 vblank = mode->vts - height;
+	int ret;
+
+	ret = __v4l2_ctrl_modify_range(ctrls->hblank, hblank, hblank, 1,
+				       hblank);
+	if (ret)
+		return ret;
+
+	ret = __v4l2_ctrl_modify_range(ctrls->vblank, OV5648_VBLANK_MIN,
+				       OV5648_VTS_MAX - height, 1, vblank);
+	if (ret)
+		return ret;
+
+	ret = __v4l2_ctrl_s_ctrl(ctrls->vblank, vblank);
+	if (ret)
+		return ret;
+
+	/* The VBLANK value may be unchanged while the height changed. */
+	return ov5648_exposure_range_update(sensor,
+					    height + ctrls->vblank->val);
+}
+
 static int ov5648_state_init(struct ov5648_sensor *sensor)
 {
 	int ret;
@@ -1783,6 +1917,8 @@ static int ov5648_state_init(struct ov5648_sensor *sensor)
 	mutex_lock(&sensor->mutex);
 	ret = ov5648_state_configure(sensor, &ov5648_modes[0],
 				     ov5648_mbus_codes[0]);
+	if (!ret)
+		ret = ov5648_state_ctrls_update(sensor);
 	mutex_unlock(&sensor->mutex);
 
 	return ret;
@@ -1941,6 +2077,10 @@ static int ov5648_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 	struct ov5648_ctrls *ctrls = &sensor->ctrls;
 	int ret;
 
+	/* Values are only read back while the sensor's own loops run. */
+	if (!ov5648_powered(sensor))
+		return 0;
+
 	switch (ctrl->id) {
 	case V4L2_CID_EXPOSURE_AUTO:
 		ret = ov5648_exposure_value(sensor, &ctrls->exposure->val);
@@ -1968,8 +2108,17 @@ static int ov5648_s_ctrl(struct v4l2_ctrl *ctrl)
 	bool enable;
 	int ret;
 
+	/* The exposure limit follows the frame length, powered or not. */
+	if (ctrl->id == V4L2_CID_VBLANK) {
+		ret = ov5648_exposure_range_update(sensor,
+						   sensor->state.mode->output_size_y +
+						   ctrl->val);
+		if (ret)
+			return ret;
+	}
+
 	/* Wait for the sensor to be on before setting controls. */
-	if (pm_runtime_suspended(sensor->dev))
+	if (!ov5648_powered(sensor))
 		return 0;
 
 	switch (ctrl->id) {
@@ -2015,6 +2164,10 @@ static int ov5648_s_ctrl(struct v4l2_ctrl *ctrl)
 				return ret;
 		}
 		break;
+	case V4L2_CID_VBLANK:
+		return ov5648_vts_configure(sensor,
+					    sensor->state.mode->output_size_y +
+					    ctrl->val);
 	case V4L2_CID_HFLIP:
 		enable = !!ctrl->val;
 		return ov5648_flip_horz_configure(sensor, enable);
@@ -2041,6 +2194,7 @@ static int ov5648_ctrls_init(struct ov5648_sensor *sensor)
 	struct ov5648_ctrls *ctrls = &sensor->ctrls;
 	struct v4l2_ctrl_handler *handler = &ctrls->handler;
 	const struct v4l2_ctrl_ops *ops = &ov5648_ctrl_ops;
+	struct v4l2_fwnode_device_properties props;
 	int ret;
 
 	v4l2_ctrl_handler_init(handler, 32);
@@ -2050,31 +2204,42 @@ static int ov5648_ctrls_init(struct ov5648_sensor *sensor)
 
 	/* Exposure */
 
+	/*
+	 * The sensor's own AEC, AGC and AWB are available but off by default:
+	 * the raw data goes to an external ISP that runs these loops.
+	 */
+
+	/* Exposure, in lines (the range follows the frame length) */
+
 	ctrls->exposure_auto = v4l2_ctrl_new_std_menu(handler, ops,
 						      V4L2_CID_EXPOSURE_AUTO,
 						      V4L2_EXPOSURE_MANUAL, 0,
-						      V4L2_EXPOSURE_AUTO);
+						      V4L2_EXPOSURE_MANUAL);
 
 	ctrls->exposure = v4l2_ctrl_new_std(handler, ops, V4L2_CID_EXPOSURE,
-					    16, 1048575, 16, 512);
+					    OV5648_EXPOSURE_MIN,
+					    OV5648_VTS_MAX - OV5648_EXPOSURE_MARGIN,
+					    1, OV5648_EXPOSURE_DEFAULT);
 
 	v4l2_ctrl_auto_cluster(2, &ctrls->exposure_auto, 1, true);
 
-	/* Gain */
+	/* Analogue gain */
 
 	ctrls->gain_auto =
-		v4l2_ctrl_new_std(handler, ops, V4L2_CID_AUTOGAIN, 0, 1, 1, 1);
+		v4l2_ctrl_new_std(handler, ops, V4L2_CID_AUTOGAIN, 0, 1, 1, 0);
 
-	ctrls->gain = v4l2_ctrl_new_std(handler, ops, V4L2_CID_GAIN, 16, 1023,
-					16, 16);
+	ctrls->gain = v4l2_ctrl_new_std(handler, ops, V4L2_CID_ANALOGUE_GAIN,
+					OV5648_ANALOGUE_GAIN_MIN,
+					OV5648_ANALOGUE_GAIN_MAX, 1,
+					OV5648_ANALOGUE_GAIN_DEFAULT);
 
 	v4l2_ctrl_auto_cluster(2, &ctrls->gain_auto, 0, true);
 
-	/* White Balance */
+	/* White Balance (unity manual gains) */
 
 	ctrls->white_balance_auto =
 		v4l2_ctrl_new_std(handler, ops, V4L2_CID_AUTO_WHITE_BALANCE, 0,
-				  1, 1, 1);
+				  1, 1, 0);
 
 	ctrls->red_balance = v4l2_ctrl_new_std(handler, ops,
 					       V4L2_CID_RED_BALANCE, 0, 4095,
@@ -2108,16 +2273,32 @@ static int ov5648_ctrls_init(struct ov5648_sensor *sensor)
 		v4l2_ctrl_new_std(handler, NULL, V4L2_CID_PIXEL_RATE, 1,
 				  INT_MAX, 1, 1);
 
+	/* Blanking (the ranges are per mode, set with the mode) */
+
+	ctrls->vblank = v4l2_ctrl_new_std(handler, ops, V4L2_CID_VBLANK,
+					  OV5648_VBLANK_MIN,
+					  OV5648_VTS_MAX - OV5648_ACTIVE_HEIGHT,
+					  1, OV5648_VBLANK_MIN);
+
+	ctrls->hblank = v4l2_ctrl_new_std(handler, NULL, V4L2_CID_HBLANK,
+					  0, 0, 1, 0);
+
+	/* Orientation and rotation from the firmware */
+
+	ret = v4l2_fwnode_device_parse(sensor->dev, &props);
+	if (ret)
+		goto error_ctrls;
+
+	v4l2_ctrl_new_fwnode_properties(handler, ops, &props);
+
 	if (handler->error) {
 		ret = handler->error;
 		goto error_ctrls;
 	}
 
-	ctrls->exposure->flags |= V4L2_CTRL_FLAG_VOLATILE;
-	ctrls->gain->flags |= V4L2_CTRL_FLAG_VOLATILE;
-
 	ctrls->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 	ctrls->pixel_rate->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	ctrls->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
 	sensor->subdev.ctrl_handler = handler;
 
@@ -2259,8 +2440,13 @@ static int ov5648_set_fmt(struct v4l2_subdev *subdev,
 		*v4l2_subdev_state_get_format(sd_state, format->pad) =
 			*mbus_format;
 	else if (sensor->state.mode != mode ||
-		 sensor->state.mbus_code != mbus_code)
+		 sensor->state.mbus_code != mbus_code) {
+		bool mode_changed = sensor->state.mode != mode;
+
 		ret = ov5648_state_configure(sensor, mode, mbus_code);
+		if (!ret && mode_changed)
+			ret = ov5648_state_ctrls_update(sensor);
+	}
 
 complete:
 	mutex_unlock(&sensor->mutex);
@@ -2365,10 +2551,61 @@ static int ov5648_enum_frame_interval(struct v4l2_subdev *subdev,
 	return 0;
 }
 
+static int ov5648_get_selection(struct v4l2_subdev *subdev,
+				struct v4l2_subdev_state *sd_state,
+				struct v4l2_subdev_selection *selection)
+{
+	struct ov5648_sensor *sensor = ov5648_subdev_sensor(subdev);
+	const struct v4l2_mbus_framefmt *mbus_format;
+	const struct ov5648_mode *mode;
+
+	if (selection->pad != 0)
+		return -EINVAL;
+
+	switch (selection->target) {
+	case V4L2_SEL_TGT_CROP:
+		mutex_lock(&sensor->mutex);
+
+		if (selection->which == V4L2_SUBDEV_FORMAT_TRY) {
+			mbus_format = v4l2_subdev_state_get_format(sd_state,
+								   selection->pad);
+			mode = v4l2_find_nearest_size(ov5648_modes,
+						      ARRAY_SIZE(ov5648_modes),
+						      output_size_x,
+						      output_size_y,
+						      mbus_format->width,
+						      mbus_format->height);
+		} else {
+			mode = sensor->state.mode;
+		}
+
+		selection->r = mode->crop;
+
+		mutex_unlock(&sensor->mutex);
+		return 0;
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+		selection->r.left = 0;
+		selection->r.top = 0;
+		selection->r.width = OV5648_NATIVE_WIDTH;
+		selection->r.height = OV5648_NATIVE_HEIGHT;
+		return 0;
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+		selection->r.left = OV5648_ACTIVE_LEFT;
+		selection->r.top = OV5648_ACTIVE_TOP;
+		selection->r.width = OV5648_ACTIVE_WIDTH;
+		selection->r.height = OV5648_ACTIVE_HEIGHT;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 static const struct v4l2_subdev_pad_ops ov5648_subdev_pad_ops = {
 	.enum_mbus_code		= ov5648_enum_mbus_code,
 	.get_fmt		= ov5648_get_fmt,
 	.set_fmt		= ov5648_set_fmt,
+	.get_selection		= ov5648_get_selection,
 	.get_frame_interval	= ov5648_get_frame_interval,
 	.set_frame_interval	= ov5648_get_frame_interval,
 	.enum_frame_size	= ov5648_enum_frame_size,

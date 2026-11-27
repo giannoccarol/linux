@@ -1131,6 +1131,14 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 
 	vfe->res->hw_ops->isr_read(vfe, &value0, &value1);
 
+	/*
+	 * The status registers also latch events that are masked off, such as
+	 * the ping-pong toggles of write masters reporting through a composite
+	 * IRQ; act only on the enabled ones.
+	 */
+	value0 &= readl_relaxed(vfe->base + VFE_0_IRQ_MASK_0);
+	value1 &= readl_relaxed(vfe->base + VFE_0_IRQ_MASK_1);
+
 	dev_dbg(vfe->camss->dev, "VFE: status0 = 0x%08x, status1 = 0x%08x\n",
 		value0, value1);
 

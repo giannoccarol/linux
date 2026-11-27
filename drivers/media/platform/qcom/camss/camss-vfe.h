@@ -99,6 +99,8 @@ struct vfe_line {
 	struct vfe_output output;
 	const struct camss_format_info *formats;
 	unsigned int nformats;
+	/* Frames started since the output was enabled (frame sync events) */
+	u32 frame_sequence;
 };
 
 struct vfe_device;

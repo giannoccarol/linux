@@ -420,7 +420,7 @@ void vfe46_isp_stats_irq(struct vfe_device *vfe, u32 status0)
 	struct vfe46_isp *isp = vfe->isp;
 	struct vfe46_stats *st;
 	unsigned long types = (status0 >> 15) & VFE46_STATS_ENABLED;
-	u32 pp;
+	u32 pp, frame;
 	unsigned int t;
 
 	if (!isp || !types)
@@ -430,6 +430,15 @@ void vfe46_isp_stats_irq(struct vfe_device *vfe, u32 status0)
 	spin_lock(&st->lock);
 	if (!st->hw_on)
 		goto out;
+
+	/*
+	 * The engines finish a frame before the next one starts, but when
+	 * the IRQ is late that next start (SOF) is handled first, in the
+	 * same interrupt: the frame is then the one before the last started.
+	 */
+	frame = vfe->line[VFE_LINE_PIX].frame_sequence - 1;
+	if ((status0 & BIT(0)) && frame)
+		frame--;
 
 	pp = readl_relaxed(vfe->base + VFE_0_BUS_PING_PONG_STATUS);
 	for_each_set_bit(t, &types, CAMSS_VFE46_STATS_NUM) {
@@ -446,7 +455,7 @@ void vfe46_isp_stats_irq(struct vfe_device *vfe, u32 status0)
 			unsigned int i;
 
 			hdr->version = CAMSS_VFE46_STATS_VERSION;
-			hdr->frame_sequence = st->sequence;
+			hdr->frame_sequence = frame;
 			hdr->valid = VFE46_STATS_ENABLED;
 			for (i = 0; i < CAMSS_VFE46_STATS_NUM; i++) {
 				hdr->offset[i] = vfe46_stats_hw[i].offset;

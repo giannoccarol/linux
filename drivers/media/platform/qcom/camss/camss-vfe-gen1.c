@@ -7,6 +7,8 @@
  * Copyright (C) 2020 Linaro Ltd.
  */
 
+#include <media/v4l2-event.h>
+
 #include "camss.h"
 #include "camss-vfe.h"
 #include "camss-vfe-gen1.h"
@@ -258,6 +260,7 @@ static int vfe_enable_output(struct vfe_line *line)
 	}
 
 	output->sequence = 0;
+	line->frame_sequence = 0;
 	output->gen1.wait_sof = 0;
 	output->wait_reg_update = 0;
 	reinit_completion(&output->sof);
@@ -551,11 +554,19 @@ static void vfe_isr_halt_ack(struct vfe_device *vfe)
  */
 static void vfe_isr_sof(struct vfe_device *vfe, enum vfe_line_id line_id)
 {
+	struct vfe_line *line = &vfe->line[line_id];
+	struct v4l2_event event = {
+		.type = V4L2_EVENT_FRAME_SYNC,
+	};
 	struct vfe_output *output;
 	unsigned long flags;
 
+	/* Lets userspace clock per frame sensor controls */
+	event.u.frame_sync.frame_sequence = line->frame_sequence++;
+	v4l2_event_queue(line->subdev.devnode, &event);
+
 	spin_lock_irqsave(&vfe->output_lock, flags);
-	output = &vfe->line[line_id].output;
+	output = &line->output;
 	if (output->gen1.wait_sof) {
 		output->gen1.wait_sof = 0;
 		complete(&output->sof);

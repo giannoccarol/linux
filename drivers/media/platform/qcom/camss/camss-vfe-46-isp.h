@@ -10,9 +10,12 @@
 struct v4l2_device;
 struct vfe_device;
 
+#include <linux/types.h>
+
 int vfe46_isp_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev);
 void vfe46_isp_unregister(struct vfe_device *vfe);
 void vfe46_isp_start(struct vfe_device *vfe);
 void vfe46_isp_stop(struct vfe_device *vfe);
+void vfe46_isp_stats_irq(struct vfe_device *vfe, u32 status0);
 
 #endif /* QC_MSM_CAMSS_VFE_46_ISP_H */

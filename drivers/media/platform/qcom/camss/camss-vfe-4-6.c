@@ -263,9 +263,11 @@
 #define CAMIF_TIMEOUT_ALL_US 1000000
 
 #define MSM_VFE_VFE0_UB_SIZE 2047
-#define MSM_VFE_VFE0_UB_SIZE_RDI (MSM_VFE_VFE0_UB_SIZE / 3)
+/* The statistics engines take 9 x 16 words at the top of the UB */
+#define MSM_VFE_UB_SIZE_STATS 144
+#define MSM_VFE_VFE0_UB_SIZE_RDI ((MSM_VFE_VFE0_UB_SIZE - MSM_VFE_UB_SIZE_STATS) / 3)
 #define MSM_VFE_VFE1_UB_SIZE 1535
-#define MSM_VFE_VFE1_UB_SIZE_RDI (MSM_VFE_VFE1_UB_SIZE / 3)
+#define MSM_VFE_VFE1_UB_SIZE_RDI ((MSM_VFE_VFE1_UB_SIZE - MSM_VFE_UB_SIZE_STATS) / 3)
 
 static u16 vfe_get_ub_size(u8 vfe_id)
 {
@@ -1163,6 +1165,10 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 	for (i = 0; i < MSM_VFE_IMAGE_MASTERS_NUM; i++)
 		if (value0 & VFE_0_IRQ_STATUS_0_IMAGE_MASTER_n_PING_PONG(i))
 			vfe->isr_ops.wm_done(vfe, i);
+
+	/* Statistics write masters (bits 15..23) */
+	if (value0 & GENMASK(23, 15))
+		vfe46_isp_stats_irq(vfe, value0);
 
 	return IRQ_HANDLED;
 }

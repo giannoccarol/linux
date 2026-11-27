@@ -75,7 +75,8 @@ enum camss_vfe46_stats_type {
  *	the buffer
  * @size: maximum bytes the hardware may write for each type
  *
- * The hardware output of each statistics type follows at @offset.
+ * The hardware output of each statistics type follows at @offset. The
+ * header takes the first page; types not in @valid hold stale data.
  */
 struct camss_vfe46_stats {
 	__u32 version;

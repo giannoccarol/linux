@@ -23,6 +23,7 @@
 #include <media/v4l2-ioctl.h>
 #include <media/videobuf2-dma-sg.h>
 #include <media/videobuf2-vmalloc.h>
+#include <linux/delay.h>
 #include <linux/dma-mapping.h>
 
 #include "camss.h"
@@ -277,12 +278,21 @@ static void vfe46_isp_consume(struct vfe46_isp *isp, struct vfe46_isp_buffer *bu
 	vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 }
 
+/* Latch the programmed state at the next frame boundary */
+static void vfe46_isp_latch(struct vfe_device *vfe)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&vfe->output_lock, flags);
+	vfe->res->hw_ops->reg_update(vfe, VFE_LINE_PIX);
+	spin_unlock_irqrestore(&vfe->output_lock, flags);
+}
+
 static void vfe46_isp_work(struct work_struct *work)
 {
 	struct vfe46_isp *isp = container_of(work, struct vfe46_isp, work);
 	struct vfe_device *vfe = isp->vfe;
 	struct vfe46_isp_buffer *buf;
-	unsigned long flags;
 	bool applied = false;
 
 	mutex_lock(&isp->hw_lock);
@@ -290,12 +300,8 @@ static void vfe46_isp_work(struct work_struct *work)
 		vfe46_isp_consume(isp, buf);
 		applied = true;
 	}
-	if (applied && isp->active) {
-		/* Latch the new state at the next frame boundary */
-		spin_lock_irqsave(&vfe->output_lock, flags);
-		vfe->res->hw_ops->reg_update(vfe, VFE_LINE_PIX);
-		spin_unlock_irqrestore(&vfe->output_lock, flags);
-	}
+	if (applied && isp->active)
+		vfe46_isp_latch(vfe);
 	mutex_unlock(&isp->hw_lock);
 }
 
@@ -402,6 +408,9 @@ static void vfe46_stats_hw_stop(struct vfe46_isp *isp)
 			list_add(&st->slot[i]->list, &st->pending);
 		st->slot[i] = NULL;
 	}
+	/* Anything still in flight lands in the scratch buffer */
+	vfe46_stats_program_slot(isp, 0);
+	vfe46_stats_program_slot(isp, 1);
 	st->hw_on = false;
 	spin_unlock_irqrestore(&st->lock, flags);
 }
@@ -668,6 +677,7 @@ static int vfe46_stats_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (active) {
 		mutex_lock(&isp->hw_lock);
 		vfe46_stats_hw_start(isp);
+		vfe46_isp_latch(isp->vfe);
 		mutex_unlock(&isp->hw_lock);
 	}
 	return 0;
@@ -676,11 +686,28 @@ static int vfe46_stats_start_streaming(struct vb2_queue *q, unsigned int count)
 static void vfe46_stats_stop_streaming(struct vb2_queue *q)
 {
 	struct vfe46_isp *isp = vb2_get_drv_priv(q);
+	struct vfe_output *output = &isp->vfe->line[VFE_LINE_PIX].output;
 	struct vfe46_isp_buffer *buf;
 	unsigned long flags;
+	unsigned int seq, i;
+	bool active;
 
 	mutex_lock(&isp->hw_lock);
+	spin_lock_irqsave(&isp->qlock, flags);
+	active = isp->active;
+	spin_unlock_irqrestore(&isp->qlock, flags);
 	vfe46_stats_hw_stop(isp);
+	if (active) {
+		/*
+		 * The engines finish the frame they are writing into the
+		 * buffers just taken back: wait for the stop to latch and that
+		 * frame to end before handing them to userspace.
+		 */
+		vfe46_isp_latch(isp->vfe);
+		seq = READ_ONCE(output->sequence);
+		for (i = 0; i < 200 && READ_ONCE(output->sequence) - seq < 2; i++)
+			usleep_range(2000, 3000);
+	}
 	mutex_unlock(&isp->hw_lock);
 
 	spin_lock_irqsave(&isp->stats.lock, flags);

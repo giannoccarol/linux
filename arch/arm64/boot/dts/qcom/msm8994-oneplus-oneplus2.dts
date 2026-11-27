@@ -213,6 +213,24 @@
 	};
 };
 
+/* VL6180 laser ranging sensor next to the rear camera */
+&blsp1_i2c6 {
+	status = "okay";
+
+	proximity@29 {
+		compatible = "st,vl6180";
+		reg = <0x29>;
+
+		vdd-supply = <&vreg_l18a_2p85>;
+		vio-supply = <&vreg_lvs1a_1p8>;
+		enable-gpios = <&tlmm 62 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&laser_default>;
+
+		st,extended-range;
+	};
+};
+
 &pmi8994_haptics {
 	status = "okay";
 };
@@ -2029,11 +2047,53 @@
 		 */
 		rotation = <270>;
 
+		lens-focus = <&rear_lens>;
+
 		port {
 			ov13860_ep: endpoint {
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <600000000 300000000>;
 				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+
+	/* ROHM BU63165GWL OIS/AF controller of the rear module */
+	rear_lens: lens@e {
+		compatible = "rohm,bu63165";
+		reg = <0x0e>;
+
+		vdd-supply = <&vreg_l29a_2p8>;
+		vio-supply = <&vreg_lvs1a_1p8>;
+		enable-gpios = <&tlmm 93 GPIO_ACTIVE_HIGH>;
+		clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		clock-names = "mclk";
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_vaf_default>;
+
+		firmware-name = "rohm/bu63165-oneplus2.bin";
+		nvmem-cells = <&rear_ois_cal>;
+		nvmem-cell-names = "ois-cal";
+	};
+
+	/* Rear module OTP: AF, white balance, lens shading and OIS calibration */
+	eeprom@50 {
+		compatible = "atmel,24c64";
+		reg = <0x50>;
+		read-only;
+		vcc-supply = <&vreg_lvs1a_1p8>;
+
+		nvmem-layout {
+			compatible = "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			rear_af_cal: af-cal@22 {
+				reg = <0x22 0x6>;
+			};
+
+			rear_ois_cal: ois-cal@102 {
+				reg = <0x102 0x26>;
 			};
 		};
 	};
@@ -2084,6 +2144,31 @@
 };
 
 &tlmm {
+	cam_vaf_default: cam-vaf-default-state {
+		pins = "gpio93";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	laser_default: laser-default-state {
+		standby-pins {
+			pins = "gpio62";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		irq-pins {
+			pins = "gpio61";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
 	cam_rear_default: cam-rear-default-state {
 		mclk-pins {
 			pins = "gpio13";

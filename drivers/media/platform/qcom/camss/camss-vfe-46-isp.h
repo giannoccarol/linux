@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * camss-vfe-46-isp.h
+ *
+ * Qualcomm MSM8994 VFE 4.6 ISP parameters node
+ */
+#ifndef QC_MSM_CAMSS_VFE_46_ISP_H
+#define QC_MSM_CAMSS_VFE_46_ISP_H
+
+struct v4l2_device;
+struct vfe_device;
+
+int vfe46_isp_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev);
+void vfe46_isp_unregister(struct vfe_device *vfe);
+void vfe46_isp_start(struct vfe_device *vfe);
+void vfe46_isp_stop(struct vfe_device *vfe);
+
+#endif /* QC_MSM_CAMSS_VFE_46_ISP_H */

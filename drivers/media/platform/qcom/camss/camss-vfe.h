@@ -143,6 +143,8 @@ struct vfe_subdev_resources {
 	const struct camss_formats *formats_pix;
 };
 
+struct vfe46_isp;
+
 struct vfe_device {
 	struct camss *camss;
 	u8 id;
@@ -170,6 +172,7 @@ struct vfe_device {
 	struct device *genpd;
 	struct device_link *genpd_link;
 	unsigned int genpd_link_users;
+	struct vfe46_isp *isp;
 };
 
 struct camss_subdev_resources;

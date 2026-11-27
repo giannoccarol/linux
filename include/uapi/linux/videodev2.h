@@ -872,6 +872,10 @@ struct v4l2_pix_format {
 #define V4L2_META_FMT_VIVID	  v4l2_fourcc('V', 'I', 'V', 'D') /* Vivid Metadata */
 
 /* Vendor specific - used for RK_ISP1 camera sub-system */
+/* Vendor specific - used for MSM8994 VFE 4.6 ISP */
+#define V4L2_META_FMT_QCOM_VFE46_PARAMS v4l2_fourcc('Q', '4', '6', 'P') /* VFE 4.6 ISP records */
+#define V4L2_META_FMT_QCOM_VFE46_STATS v4l2_fourcc('Q', '4', '6', 'S') /* VFE 4.6 statistics */
+
 #define V4L2_META_FMT_RK_ISP1_PARAMS	v4l2_fourcc('R', 'K', '1', 'P') /* Rockchip ISP1 3A Parameters */
 #define V4L2_META_FMT_RK_ISP1_STAT_3A	v4l2_fourcc('R', 'K', '1', 'S') /* Rockchip ISP1 3A Statistics */
 #define V4L2_META_FMT_RK_ISP1_EXT_PARAMS	v4l2_fourcc('R', 'K', '1', 'E') /* Rockchip ISP1 3a Extensible Parameters */

@@ -14,13 +14,13 @@
  */
 
 #include <linux/device.h>
-#include <linux/firmware.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 
 #include "camss.h"
 #include "camss-vfe.h"
+#include "camss-vfe-46-isp.h"
 #include "camss-vfe-gen1.h"
 
 
@@ -777,126 +777,6 @@ static bool vfe_pix_is_bayer(struct vfe_device *vfe)
 	       vfe_code_is_bayer(vfe->line[VFE_LINE_PIX].fmt[MSM_VFE_PAD_SINK].code);
 }
 
-/*
- * ISP block programming records, little-endian u32 words:
- *   type, offset (or DMI bank), count, data[count]
- * type 0: write count registers starting at offset
- * type 3: count words to a 32-bit DMI bank
- * type 4: count words (lo, hi pairs) to a 64-bit DMI bank
- * Writes are confined to the module enables, the clock gating override and
- * the ISP block window below the DMI interface.
- */
-#define VFE_ISP_REC_WRITE	0
-#define VFE_ISP_REC_DMI32	3
-#define VFE_ISP_REC_DMI64	4
-
-static bool vfe_isp_reg_ok(u32 off, u32 count)
-{
-	u32 end = off + count * 4;
-
-	if (off & 3 || end < off)
-		return false;
-	if (off >= VFE_0_MODULE_LENS_EN && end <= VFE_0_CORE_CFG)
-		return true;
-	return off >= VFE_0_ISP_BLOCKS_START && end <= VFE_0_DMI_CFG;
-}
-
-static int vfe_isp_apply(struct vfe_device *vfe, const u8 *buf, size_t len)
-{
-	u32 cgc[VFE_0_CGC_OVERRIDE_BLOCK_GROUPS];
-	size_t pos = 0;
-	int ret = 0;
-	int g;
-
-	/* Keep the block clocks on while their memories are written */
-	for (g = 0; g < VFE_0_CGC_OVERRIDE_BLOCK_GROUPS; g++) {
-		cgc[g] = readl_relaxed(vfe->base + VFE_0_CGC_OVERRIDE(g));
-		writel_relaxed(0xffffffff, vfe->base + VFE_0_CGC_OVERRIDE(g));
-	}
-	wmb();
-
-	while (pos + 12 <= len) {
-		const __le32 *w = (const __le32 *)(buf + pos);
-		u32 type = le32_to_cpu(w[0]);
-		u32 off = le32_to_cpu(w[1]);
-		u32 count = le32_to_cpu(w[2]);
-		u32 i;
-
-		if (count > (len - pos - 12) / 4) {
-			ret = -EINVAL;
-			break;
-		}
-		w += 3;
-
-		switch (type) {
-		case VFE_ISP_REC_WRITE:
-			if (!vfe_isp_reg_ok(off, count)) {
-				dev_err(vfe->camss->dev, "ISP write 0x%x+%u refused\n",
-					off, count);
-				ret = -EINVAL;
-				goto out;
-			}
-			for (i = 0; i < count; i++)
-				writel_relaxed(le32_to_cpu(w[i]), vfe->base + off + 4 * i);
-			break;
-		case VFE_ISP_REC_DMI32:
-		case VFE_ISP_REC_DMI64:
-			if ((off & ~0xffu) != VFE_0_DMI_CFG_DEFAULT ||
-			    (type == VFE_ISP_REC_DMI64 && count & 1)) {
-				ret = -EINVAL;
-				goto out;
-			}
-			writel_relaxed(off, vfe->base + VFE_0_DMI_CFG);
-			writel_relaxed(0, vfe->base + VFE_0_DMI_ADDR);
-			wmb();
-			for (i = 0; i < count; i++) {
-				if (type == VFE_ISP_REC_DMI64) {
-					writel_relaxed(le32_to_cpu(w[i + 1]),
-						       vfe->base + VFE_0_DMI_DATA_HI);
-					writel_relaxed(le32_to_cpu(w[i]),
-						       vfe->base + VFE_0_DMI_DATA_LO);
-					i++;
-				} else {
-					writel_relaxed(le32_to_cpu(w[i]),
-						       vfe->base + VFE_0_DMI_DATA_LO);
-				}
-			}
-			wmb();
-			writel_relaxed(VFE_0_DMI_CFG_DEFAULT, vfe->base + VFE_0_DMI_CFG);
-			writel_relaxed(0, vfe->base + VFE_0_DMI_ADDR);
-			break;
-		default:
-			ret = -EINVAL;
-			goto out;
-		}
-		pos += 12 + count * 4;
-	}
-
-out:
-	wmb();
-	for (g = 0; g < VFE_0_CGC_OVERRIDE_BLOCK_GROUPS; g++)
-		writel_relaxed(cgc[g], vfe->base + VFE_0_CGC_OVERRIDE(g));
-	return ret;
-}
-
-/* Initial ISP state for a Bayer stream, from the board's firmware file */
-static int vfe_isp_load_defaults(struct vfe_device *vfe)
-{
-	const struct firmware *fw;
-	char name[64];
-	int ret;
-
-	snprintf(name, sizeof(name), "qcom/msm8994/vfe46-isp.bin");
-	ret = request_firmware(&fw, name, vfe->camss->dev);
-	if (ret) {
-		dev_err(vfe->camss->dev, "no ISP defaults (%s): %d\n", name, ret);
-		return ret;
-	}
-	ret = vfe_isp_apply(vfe, fw->data, fw->size);
-	release_firmware(fw);
-	return ret;
-}
-
 static void vfe_set_demux_cfg(struct vfe_device *vfe, struct vfe_line *line)
 {
 	u32 val, even_cfg, odd_cfg;
@@ -1196,8 +1076,9 @@ static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
 
 	if (vfe_pix_is_bayer(vfe)) {
 		if (enable) {
-			vfe_isp_load_defaults(vfe);
+			vfe46_isp_start(vfe);
 		} else {
+			vfe46_isp_stop(vfe);
 			writel_relaxed(0, vfe->base + VFE_0_MODULE_LENS_EN);
 			writel_relaxed(0, vfe->base + VFE_0_MODULE_STATS_EN);
 			writel_relaxed(0, vfe->base + VFE_0_MODULE_COLOR_EN);

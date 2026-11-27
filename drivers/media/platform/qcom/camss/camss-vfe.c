@@ -23,6 +23,7 @@
 #include <media/v4l2-subdev.h>
 
 #include "camss-vfe.h"
+#include "camss-vfe-46-isp.h"
 #include "camss.h"
 
 #define MSM_VFE_NAME "msm_vfe"
@@ -2197,6 +2198,12 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 		}
 	}
 
+
+	if (vfe->res->hw_ops == &vfe_ops_4_6 && vfe->res->line_num > VFE_LINE_PIX) {
+		ret = vfe46_isp_register(vfe, v4l2_dev);
+		if (ret < 0)
+			dev_warn(dev, "VFE%d ISP params node: %d\n", vfe->id, ret);
+	}
 	return 0;
 
 error_link:
@@ -2228,6 +2235,8 @@ error_init:
 void msm_vfe_unregister_entities(struct vfe_device *vfe)
 {
 	int i;
+
+	vfe46_isp_unregister(vfe);
 
 	mutex_destroy(&vfe->power_lock);
 	mutex_destroy(&vfe->stream_lock);

@@ -21,7 +21,7 @@ properties:
       - description: XVCLK Clock
 
   dvdd-supply:
-    description: Digital Domain Power Supply
+    description: Digital Domain Power Supply (internal regulator is used if missing)
 
   avdd-supply:
     description: Analog Domain Power Supply (internal AVDD is used if missing)
@@ -62,7 +62,6 @@ required:
   - compatible
   - reg
   - clocks
-  - dvdd-supply
   - dovdd-supply
   - port
 

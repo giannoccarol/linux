@@ -8,8 +8,10 @@
 
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/gcd.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
@@ -1053,6 +1055,42 @@ static const struct ov13860_reg ov13860_mode_1920x1080_regs[] = {
 	{ 0x5205, 0x80 },
 };
 
+/*
+ * Not in the vendor library: its 1920x1080 table with the 480 MHz pixel
+ * clock of the 1280x720 120 fps table (0x030f = 0x03), which doubles the
+ * frame rate at the same VTS. The link stays at 600 Mbps per lane: a
+ * 1920 pixel line takes 8 us of the 9.5 us line period.
+ */
+static const struct ov13860_reg ov13860_mode_1920x1080_60fps_regs[] = {
+	{ 0x0303, 0x01 },
+	{ 0x030f, 0x03 },
+	{ 0x4837, 0x1a },
+	{ 0x3501, 0x0d },
+	{ 0x3502, 0x90 },
+	{ 0x370a, 0x63 },
+	{ 0x372f, 0x90 },
+	{ 0x3808, 0x07 },
+	{ 0x3809, 0x80 },
+	{ 0x380a, 0x04 },
+	{ 0x380b, 0x38 },
+	{ 0x380e, 0x06 },
+	{ 0x380f, 0xd8 },
+	{ 0x3813, 0x02 },
+	{ 0x3815, 0x31 },
+	{ 0x3820, 0x46 },
+	{ 0x383c, 0x48 },
+	{ 0x3842, 0x40 },
+	{ 0x4008, 0x02 },
+	{ 0x4009, 0x09 },
+	{ 0x4019, 0x0c },
+	{ 0x4051, 0x01 },
+	{ 0x4066, 0x02 },
+	{ 0x5000, 0xd9 },
+	{ 0x5201, 0x71 },
+	{ 0x5204, 0x00 },
+	{ 0x5205, 0x80 },
+};
+
 struct ov13860_mode {
 	u32 width;
 	u32 height;
@@ -1085,7 +1123,9 @@ static const s64 ov13860_link_freqs[] = {
 
 /*
  * Sorted by size, largest first; the vendor's frame rates are 30 fps except
- * 720p (120 fps), 4096x2160 defaults to 24 fps. The pixel clock does not
+ * 720p (120 fps), 4096x2160 defaults to 24 fps and the second 1920x1080
+ * runs at 60 fps. Setting the format picks the first mode of a size, setting
+ * the frame interval may then pick a faster one of the same size. The pixel clock does not
  * follow the link frequency: the vendor 1280x720 mode runs the full-size
  * 480 MHz pixel clock over the 600 Mbps per lane link of the binned modes.
  */
@@ -1106,6 +1146,10 @@ static const struct ov13860_mode ov13860_modes[] = {
 	OV13860_MODE(1920, 1080, 4560, 1752, OV13860_PIXEL_RATE_240MHZ, 1,
 		     OV13860_ACTIVE_LEFT + 192, OV13860_ACTIVE_TOP + 480, 3840, 2160,
 		     ov13860_mode_1920x1080_regs),
+	/* Same size as the one above: chosen through the frame interval */
+	OV13860_MODE(1920, 1080, 4560, 1752, OV13860_PIXEL_RATE_480MHZ, 1,
+		     OV13860_ACTIVE_LEFT + 192, OV13860_ACTIVE_TOP + 480, 3840, 2160,
+		     ov13860_mode_1920x1080_60fps_regs),
 	OV13860_MODE(1280, 720, 4560, 876, OV13860_PIXEL_RATE_480MHZ, 1,
 		     OV13860_ACTIVE_LEFT + 832, OV13860_ACTIVE_TOP + 840, 2560, 1440,
 		     ov13860_mode_1280x720_regs),
@@ -1176,19 +1220,49 @@ ov13860_find_mode(const struct ov13860 *ov, u32 width, u32 height)
 	return best;
 }
 
+/* A usable mode of the same size comes earlier in the table */
+static bool ov13860_size_listed(const struct ov13860 *ov, unsigned int index)
+{
+	const struct ov13860_mode *mode = &ov13860_modes[index];
+	unsigned int i;
+
+	for (i = 0; i < index; i++) {
+		const struct ov13860_mode *m = &ov13860_modes[i];
+
+		if (ov13860_mode_usable(ov, m) && m->width == mode->width &&
+		    m->height == mode->height)
+			return true;
+	}
+
+	return false;
+}
+
+/* The n-th distinct size */
 static const struct ov13860_mode *
 ov13860_nth_mode(const struct ov13860 *ov, unsigned int n)
 {
 	unsigned int i;
 
 	for (i = 0; i < ARRAY_SIZE(ov13860_modes); i++) {
-		if (!ov13860_mode_usable(ov, &ov13860_modes[i]))
+		if (!ov13860_mode_usable(ov, &ov13860_modes[i]) ||
+		    ov13860_size_listed(ov, i))
 			continue;
 		if (!n--)
 			return &ov13860_modes[i];
 	}
 
 	return NULL;
+}
+
+static void ov13860_interval(const struct ov13860_mode *mode, u32 vts,
+			     struct v4l2_fract *interval)
+{
+	u32 num = mode->hts * vts;
+	u32 den = mode->pixel_rate;
+	u32 div = gcd(num, den);
+
+	interval->numerator = num / div;
+	interval->denominator = den / div;
 }
 
 static int ov13860_write_table(struct ov13860 *ov, const struct ov13860_reg *regs,
@@ -1274,6 +1348,8 @@ static int ov13860_set_ctrl(struct v4l2_ctrl *ctrl)
 		__v4l2_ctrl_modify_range(ov->exposure, ov->exposure->minimum,
 					 max, ov->exposure->step,
 					 min(ov->exposure->default_value, max));
+		ov13860_interval(ov->mode, fmt->height + ctrl->val,
+				 v4l2_subdev_state_get_interval(state, 0));
 	}
 
 	if (!pm_runtime_get_if_active(ov->dev))
@@ -1493,10 +1569,105 @@ static int ov13860_set_fmt(struct v4l2_subdev *sd,
 	ov13860_fill_fmt(mode, &fmt->format);
 	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
 	*v4l2_subdev_state_get_crop(state, 0) = mode->crop;
+	ov13860_interval(mode, mode->vts_def,
+			 v4l2_subdev_state_get_interval(state, 0));
 
 	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE) {
 		ov->mode = mode;
 		ov13860_update_mode_ctrls(ov, mode);
+	}
+
+	return 0;
+}
+
+static int ov13860_enum_frame_interval(struct v4l2_subdev *sd,
+				       struct v4l2_subdev_state *state,
+				       struct v4l2_subdev_frame_interval_enum *fie)
+{
+	struct ov13860 *ov = to_ov13860(sd);
+	unsigned int n = fie->index;
+	unsigned int i;
+
+	if (fie->code != MEDIA_BUS_FMT_SBGGR10_1X10)
+		return -EINVAL;
+
+	/* The shortest frame interval of each mode of that size */
+	for (i = 0; i < ARRAY_SIZE(ov13860_modes); i++) {
+		const struct ov13860_mode *m = &ov13860_modes[i];
+
+		if (!ov13860_mode_usable(ov, m) || m->width != fie->width ||
+		    m->height != fie->height)
+			continue;
+		if (!n--) {
+			ov13860_interval(m, m->vts_min, &fie->interval);
+			return 0;
+		}
+	}
+
+	return -EINVAL;
+}
+
+/*
+ * Pick the first mode of the current size that reaches the requested frame
+ * rate, or the fastest one, and set VBLANK for the requested interval.
+ */
+static int ov13860_set_frame_interval(struct v4l2_subdev *sd,
+				      struct v4l2_subdev_state *state,
+				      struct v4l2_subdev_frame_interval *fi)
+{
+	struct ov13860 *ov = to_ov13860(sd);
+	const struct v4l2_mbus_framefmt *fmt;
+	const struct ov13860_mode *mode = NULL;
+	struct v4l2_fract *interval;
+	u64 num = fi->interval.numerator;
+	u64 den = fi->interval.denominator;
+	u32 vts;
+	unsigned int i;
+
+	interval = v4l2_subdev_state_get_interval(state, 0);
+	if (!num || !den) {
+		fi->interval = *interval;
+		return 0;
+	}
+
+	if (fi->which == V4L2_SUBDEV_FORMAT_ACTIVE && v4l2_subdev_is_streaming(sd))
+		return -EBUSY;
+
+	fmt = v4l2_subdev_state_get_format(state, 0);
+
+	for (i = 0; i < ARRAY_SIZE(ov13860_modes); i++) {
+		const struct ov13860_mode *m = &ov13860_modes[i];
+
+		if (!ov13860_mode_usable(ov, m) || m->width != fmt->width ||
+		    m->height != fmt->height)
+			continue;
+
+		/* hts * vts_min / pixel_rate <= num / den */
+		if ((u64)m->hts * m->vts_min * den <= num * m->pixel_rate) {
+			mode = m;
+			break;
+		}
+
+		if (!mode || (u64)m->hts * m->vts_min * mode->pixel_rate <
+			     (u64)mode->hts * mode->vts_min * m->pixel_rate)
+			mode = m;
+	}
+
+	if (!mode)
+		return -EINVAL;
+
+	vts = clamp_t(u64, div64_u64(num * mode->pixel_rate + den * mode->hts / 2,
+				     den * mode->hts),
+		      mode->vts_min, OV13860_VTS_MAX);
+
+	*v4l2_subdev_state_get_crop(state, 0) = mode->crop;
+	ov13860_interval(mode, vts, interval);
+	fi->interval = *interval;
+
+	if (fi->which == V4L2_SUBDEV_FORMAT_ACTIVE) {
+		ov->mode = mode;
+		ov13860_update_mode_ctrls(ov, mode);
+		__v4l2_ctrl_s_ctrl(ov->vblank, vts - mode->height);
 	}
 
 	return 0;
@@ -1552,6 +1723,9 @@ static const struct v4l2_subdev_pad_ops ov13860_pad_ops = {
 	.get_fmt = v4l2_subdev_get_fmt,
 	.set_fmt = ov13860_set_fmt,
 	.get_selection = ov13860_get_selection,
+	.enum_frame_interval = ov13860_enum_frame_interval,
+	.get_frame_interval = v4l2_subdev_get_frame_interval,
+	.set_frame_interval = ov13860_set_frame_interval,
 	.enable_streams = ov13860_enable_streams,
 	.disable_streams = ov13860_disable_streams,
 };

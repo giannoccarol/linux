@@ -1138,8 +1138,15 @@ static int ov5648_chip_id_check(struct ov5648_sensor *sensor)
 	return 0;
 }
 
-static int ov5648_avdd_internal_power(struct ov5648_sensor *sensor, int on)
+/*
+ * The internal regulator makes the 1.5 V core supply. It is bypassed only
+ * when both DVDD and AVDD come from outside: without an external DVDD the
+ * core (and the MIPI transmitter with it) depends on it.
+ */
+static int ov5648_internal_regulator(struct ov5648_sensor *sensor)
 {
+	bool on = !sensor->dvdd || !sensor->avdd;
+
 	return ov5648_write(sensor, OV5648_A_PWC_PK_O0_REG,
 			    on ? 0 : OV5648_A_PWC_PK_O0_BP_REGULATOR_N);
 }
@@ -1948,9 +1955,9 @@ static int ov5648_sensor_init(struct ov5648_sensor *sensor)
 		return ret;
 	}
 
-	ret = ov5648_avdd_internal_power(sensor, !sensor->avdd);
+	ret = ov5648_internal_regulator(sensor);
 	if (ret) {
-		dev_err(sensor->dev, "failed to set internal avdd power\n");
+		dev_err(sensor->dev, "failed to set internal regulator\n");
 		return ret;
 	}
 
@@ -2030,11 +2037,13 @@ static int ov5648_sensor_power(struct ov5648_sensor *sensor, bool on)
 			}
 		}
 
-		ret = regulator_enable(sensor->dvdd);
-		if (ret) {
-			dev_err(sensor->dev,
-				"failed to enable DVDD regulator\n");
-			goto disable;
+		if (sensor->dvdd) {
+			ret = regulator_enable(sensor->dvdd);
+			if (ret) {
+				dev_err(sensor->dev,
+					"failed to enable DVDD regulator\n");
+				goto disable;
+			}
 		}
 
 		/* According to OV5648 power up diagram. */
@@ -2057,7 +2066,8 @@ disable:
 
 		clk_disable_unprepare(sensor->xvclk);
 
-		regulator_disable(sensor->dvdd);
+		if (sensor->dvdd)
+			regulator_disable(sensor->dvdd);
 
 		if (sensor->avdd)
 			regulator_disable(sensor->avdd);
@@ -2734,11 +2744,16 @@ static int ov5648_probe(struct i2c_client *client)
 	/* Regulators */
 
 	/* DVDD: digital core */
-	sensor->dvdd = devm_regulator_get(dev, "dvdd");
+	sensor->dvdd = devm_regulator_get_optional(dev, "dvdd");
 	if (IS_ERR(sensor->dvdd)) {
-		dev_err(dev, "cannot get DVDD (digital core) regulator\n");
 		ret = PTR_ERR(sensor->dvdd);
-		goto error_endpoint;
+		if (ret != -ENODEV) {
+			dev_err_probe(dev, ret,
+				      "cannot get DVDD (digital core) regulator\n");
+			goto error_endpoint;
+		}
+		dev_info(dev, "no DVDD regulator provided, using internal\n");
+		sensor->dvdd = NULL;
 	}
 
 	/* DOVDD: digital I/O */

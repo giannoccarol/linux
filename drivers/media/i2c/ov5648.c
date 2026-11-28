@@ -830,14 +830,14 @@ static const struct ov5648_mode ov5648_modes[] = {
 		.offset_x	= 0,
 		.output_size_x	= 1920,
 		.crop_end_x	= 2271,
-		.hts		= 2816,
+		.hts		= 2500,
 
 		/* Vertical */
 		.crop_start_y	= 438,
 		.offset_y	= 0,
 		.output_size_y	= 1080,
 		.crop_end_y	= 1517,
-		.vts		= 1984,
+		.vts		= 1120,
 
 		/* Subsample increase */
 		.inc_x_odd	= 1,
@@ -847,8 +847,48 @@ static const struct ov5648_mode ov5648_modes[] = {
 
 		/* Frame Interval */
 		.frame_interval	= {
-			{ 1,	15 },
-			{ 1,	15 },
+			{ 1,	30 },
+			{ 1,	30 },
+		},
+
+		/* PLL */
+		.pll1_config	= {
+			&ov5648_pll1_config_native_8_bits,
+			&ov5648_pll1_config_native_10_bits,
+		},
+		.pll2_config	= &ov5648_pll2_config_native,
+	},
+	/* 1296x972: 2x2 binned full field of view, the vendor preview mode */
+	{
+		.crop		= { 16, 8, 2592, 1944 },
+
+		/* Horizontal */
+		.crop_start_x	= 0,
+		.offset_x	= 8,
+		.output_size_x	= 1296,
+		.crop_end_x	= 2623,
+		.hts		= 2768,
+
+		/* Vertical */
+		.crop_start_y	= 0,
+		.offset_y	= 4,
+		.output_size_y	= 972,
+		.crop_end_y	= 1955,
+		.vts		= 1012,
+
+		/* Binning */
+		.binning_x	= true,
+
+		/* Subsample increase */
+		.inc_x_odd	= 3,
+		.inc_x_even	= 1,
+		.inc_y_odd	= 3,
+		.inc_y_even	= 1,
+
+		/* Frame Interval */
+		.frame_interval	= {
+			{ 1,	30 },
+			{ 1,	30 },
 		},
 
 		/* PLL */
@@ -874,7 +914,7 @@ static const struct ov5648_mode ov5648_modes[] = {
 		.offset_y	= 6,
 		.output_size_y	= 960,
 		.crop_end_y	= 1949,
-		.vts		= 1496,
+		.vts		= 1464,
 
 		/* Binning */
 		.binning_x	= true,
@@ -914,7 +954,7 @@ static const struct ov5648_mode ov5648_modes[] = {
 		.offset_y	= 2,
 		.output_size_y	= 720,
 		.crop_end_y	= 1701,
-		.vts		= 1496,
+		.vts		= 1464,
 
 		/* Binning */
 		.binning_x	= true,

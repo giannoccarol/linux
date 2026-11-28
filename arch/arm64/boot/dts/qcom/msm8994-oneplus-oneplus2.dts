@@ -2008,7 +2008,6 @@
 
 		dovdd-supply = <&vreg_lvs1a_1p8>;
 		avdd-supply = <&vreg_l17a_2p7>;
-		dvdd-supply = <&vreg_l3a_1p25>;
 
 		orientation = <0>;	/* front */
 		rotation = <270>;

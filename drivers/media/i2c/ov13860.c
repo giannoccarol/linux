@@ -897,6 +897,42 @@ static const struct ov13860_reg ov13860_mode_4224x3120_regs[] = {
 	{ 0x5205, 0x00 },
 };
 
+/*
+ * Not in the vendor library: its 3840x2160 table with a 4096 pixel wide
+ * output and VTS 4386 (24 fps). A 4096 pixel line takes 8.5 us at
+ * 1.2 Gbps per lane, inside the 9.5 us line, so VBLANK can go down to the
+ * 3840x2160 frame length (30 fps).
+ */
+static const struct ov13860_reg ov13860_mode_4096x2160_regs[] = {
+	{ 0x0303, 0x00 },
+	{ 0x030f, 0x03 },
+	{ 0x4837, 0x0d },
+	{ 0x3501, 0x0d },
+	{ 0x3502, 0x88 },
+	{ 0x370a, 0x23 },
+	{ 0x372f, 0xa0 },
+	{ 0x3808, 0x10 },
+	{ 0x3809, 0x00 },
+	{ 0x380a, 0x08 },
+	{ 0x380b, 0x70 },
+	{ 0x380e, 0x11 },
+	{ 0x380f, 0x22 },
+	{ 0x3813, 0x04 },
+	{ 0x3815, 0x11 },
+	{ 0x3820, 0x44 },
+	{ 0x383c, 0x88 },
+	{ 0x3842, 0x00 },
+	{ 0x4008, 0x00 },
+	{ 0x4009, 0x13 },
+	{ 0x4019, 0x18 },
+	{ 0x4051, 0x03 },
+	{ 0x4066, 0x04 },
+	{ 0x5000, 0x99 },
+	{ 0x5201, 0x80 },
+	{ 0x5204, 0x01 },
+	{ 0x5205, 0x00 },
+};
+
 static const struct ov13860_reg ov13860_mode_3840x2160_regs[] = {
 	{ 0x0303, 0x00 },
 	{ 0x030f, 0x03 },
@@ -1022,6 +1058,7 @@ struct ov13860_mode {
 	u32 height;
 	u32 hts;
 	u32 vts_def;
+	u32 vts_min;
 	u64 pixel_rate;
 	unsigned int link_freq_index;
 	struct v4l2_rect crop;
@@ -1034,24 +1071,32 @@ static const s64 ov13860_link_freqs[] = {
 	OV13860_LINK_FREQ_300MHZ,
 };
 
-#define OV13860_MODE(w, h, hts_, vts_, pclk, lf, cl, ct, cw, ch, r)	\
+#define OV13860_MODE_VTS(w, h, hts_, vts_, vmin, pclk, lf, cl, ct, cw, ch, r) \
 	{								\
 		.width = w, .height = h, .hts = hts_, .vts_def = vts_,	\
-		.pixel_rate = pclk, .link_freq_index = lf,		\
+		.vts_min = vmin, .pixel_rate = pclk, .link_freq_index = lf, \
 		.crop = { .left = cl, .top = ct, .width = cw, .height = ch }, \
 		.regs = r, .num_regs = ARRAY_SIZE(r),			\
 	}
 
+/* The vendor modes: the default frame length is also the shortest */
+#define OV13860_MODE(w, h, hts_, vts_, pclk, lf, cl, ct, cw, ch, r)	\
+	OV13860_MODE_VTS(w, h, hts_, vts_, vts_, pclk, lf, cl, ct, cw, ch, r)
+
 /*
  * Sorted by size, largest first; the vendor's frame rates are 30 fps except
- * 720p (120 fps). The pixel clock does not follow the link frequency: the
- * vendor 1280x720 mode runs the full-size 480 MHz pixel clock over the
- * 600 Mbps per lane link of the binned modes.
+ * 720p (120 fps), 4096x2160 defaults to 24 fps. The pixel clock does not
+ * follow the link frequency: the vendor 1280x720 mode runs the full-size
+ * 480 MHz pixel clock over the 600 Mbps per lane link of the binned modes.
  */
 static const struct ov13860_mode ov13860_modes[] = {
 	OV13860_MODE(4224, 3120, 4560, 3496, OV13860_PIXEL_RATE_480MHZ, 0,
 		     OV13860_ACTIVE_LEFT, OV13860_ACTIVE_TOP, 4224, 3120,
 		     ov13860_mode_4224x3120_regs),
+	OV13860_MODE_VTS(4096, 2160, 4560, 4386, 3496,
+			 OV13860_PIXEL_RATE_480MHZ, 0,
+			 OV13860_ACTIVE_LEFT + 64, OV13860_ACTIVE_TOP + 480, 4096, 2160,
+			 ov13860_mode_4096x2160_regs),
 	OV13860_MODE(3840, 2160, 4560, 3496, OV13860_PIXEL_RATE_480MHZ, 0,
 		     OV13860_ACTIVE_LEFT + 192, OV13860_ACTIVE_TOP + 480, 3840, 2160,
 		     ov13860_mode_3840x2160_regs),
@@ -1269,7 +1314,7 @@ static void ov13860_update_mode_ctrls(struct ov13860 *ov,
 	__v4l2_ctrl_s_ctrl(ov->link_freq, mode->link_freq_index);
 	__v4l2_ctrl_s_ctrl_int64(ov->pixel_rate, mode->pixel_rate);
 	__v4l2_ctrl_modify_range(ov->hblank, hblank, hblank, 1, hblank);
-	__v4l2_ctrl_modify_range(ov->vblank, vblank_def,
+	__v4l2_ctrl_modify_range(ov->vblank, mode->vts_min - mode->height,
 				 OV13860_VTS_MAX - mode->height, 1, vblank_def);
 	__v4l2_ctrl_s_ctrl(ov->vblank, vblank_def);
 	__v4l2_ctrl_modify_range(ov->exposure, OV13860_EXPOSURE_MIN, exp_max,
@@ -1308,7 +1353,8 @@ static int ov13860_init_controls(struct ov13860 *ov)
 		ov->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
 	ov->vblank = v4l2_ctrl_new_std(hdl, &ov13860_ctrl_ops, V4L2_CID_VBLANK,
-				       vblank_def, OV13860_VTS_MAX - mode->height,
+				       mode->vts_min - mode->height,
+				       OV13860_VTS_MAX - mode->height,
 				       1, vblank_def);
 
 	ov->exposure = v4l2_ctrl_new_std(hdl, &ov13860_ctrl_ops,

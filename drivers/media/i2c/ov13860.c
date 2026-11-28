@@ -56,6 +56,10 @@
 #define OV13860_LINK_FREQ_600MHZ	600000000ULL
 #define OV13860_LINK_FREQ_300MHZ	300000000ULL
 
+/* Pixel clocks of the vendor modes, the unit of HTS */
+#define OV13860_PIXEL_RATE_480MHZ	480000000ULL
+#define OV13860_PIXEL_RATE_240MHZ	240000000ULL
+
 #define OV13860_REG_DELAY		0xffff
 
 struct ov13860_reg {
@@ -1018,6 +1022,7 @@ struct ov13860_mode {
 	u32 height;
 	u32 hts;
 	u32 vts_def;
+	u64 pixel_rate;
 	unsigned int link_freq_index;
 	struct v4l2_rect crop;
 	const struct ov13860_reg *regs;
@@ -1029,29 +1034,34 @@ static const s64 ov13860_link_freqs[] = {
 	OV13860_LINK_FREQ_300MHZ,
 };
 
-#define OV13860_MODE(w, h, hts_, vts_, lf, cl, ct, cw, ch, r)		\
+#define OV13860_MODE(w, h, hts_, vts_, pclk, lf, cl, ct, cw, ch, r)	\
 	{								\
 		.width = w, .height = h, .hts = hts_, .vts_def = vts_,	\
-		.link_freq_index = lf,					\
+		.pixel_rate = pclk, .link_freq_index = lf,		\
 		.crop = { .left = cl, .top = ct, .width = cw, .height = ch }, \
 		.regs = r, .num_regs = ARRAY_SIZE(r),			\
 	}
 
-/* Sorted by size, largest first; the vendor's frame rates are 30 fps except 720p (120 fps). */
+/*
+ * Sorted by size, largest first; the vendor's frame rates are 30 fps except
+ * 720p (120 fps). The pixel clock does not follow the link frequency: the
+ * vendor 1280x720 mode runs the full-size 480 MHz pixel clock over the
+ * 600 Mbps per lane link of the binned modes.
+ */
 static const struct ov13860_mode ov13860_modes[] = {
-	OV13860_MODE(4224, 3120, 4560, 3496, 0,
+	OV13860_MODE(4224, 3120, 4560, 3496, OV13860_PIXEL_RATE_480MHZ, 0,
 		     OV13860_ACTIVE_LEFT, OV13860_ACTIVE_TOP, 4224, 3120,
 		     ov13860_mode_4224x3120_regs),
-	OV13860_MODE(3840, 2160, 4560, 3496, 0,
+	OV13860_MODE(3840, 2160, 4560, 3496, OV13860_PIXEL_RATE_480MHZ, 0,
 		     OV13860_ACTIVE_LEFT + 192, OV13860_ACTIVE_TOP + 480, 3840, 2160,
 		     ov13860_mode_3840x2160_regs),
-	OV13860_MODE(2112, 1560, 4560, 1752, 1,
+	OV13860_MODE(2112, 1560, 4560, 1752, OV13860_PIXEL_RATE_240MHZ, 1,
 		     OV13860_ACTIVE_LEFT, OV13860_ACTIVE_TOP, 4224, 3120,
 		     ov13860_mode_2112x1560_regs),
-	OV13860_MODE(1920, 1080, 4560, 1752, 1,
+	OV13860_MODE(1920, 1080, 4560, 1752, OV13860_PIXEL_RATE_240MHZ, 1,
 		     OV13860_ACTIVE_LEFT + 192, OV13860_ACTIVE_TOP + 480, 3840, 2160,
 		     ov13860_mode_1920x1080_regs),
-	OV13860_MODE(1280, 720, 4560, 876, 1,
+	OV13860_MODE(1280, 720, 4560, 876, OV13860_PIXEL_RATE_480MHZ, 1,
 		     OV13860_ACTIVE_LEFT + 832, OV13860_ACTIVE_TOP + 840, 2560, 1440,
 		     ov13860_mode_1280x720_regs),
 };
@@ -1134,13 +1144,6 @@ ov13860_nth_mode(const struct ov13860 *ov, unsigned int n)
 	}
 
 	return NULL;
-}
-
-static u64 ov13860_pixel_rate(const struct ov13860_mode *mode)
-{
-	/* DDR: two bits per lane per link clock */
-	return div_u64(ov13860_link_freqs[mode->link_freq_index] * 2 *
-		       OV13860_LANES, OV13860_BPP);
 }
 
 static int ov13860_write_table(struct ov13860 *ov, const struct ov13860_reg *regs,
@@ -1264,7 +1267,7 @@ static void ov13860_update_mode_ctrls(struct ov13860 *ov,
 	u32 hblank = mode->hts - mode->width;
 
 	__v4l2_ctrl_s_ctrl(ov->link_freq, mode->link_freq_index);
-	__v4l2_ctrl_s_ctrl_int64(ov->pixel_rate, ov13860_pixel_rate(mode));
+	__v4l2_ctrl_s_ctrl_int64(ov->pixel_rate, mode->pixel_rate);
 	__v4l2_ctrl_modify_range(ov->hblank, hblank, hblank, 1, hblank);
 	__v4l2_ctrl_modify_range(ov->vblank, vblank_def,
 				 OV13860_VTS_MAX - mode->height, 1, vblank_def);
@@ -1295,11 +1298,9 @@ static int ov13860_init_controls(struct ov13860 *ov)
 
 	ov->pixel_rate = v4l2_ctrl_new_std(hdl, &ov13860_ctrl_ops,
 					   V4L2_CID_PIXEL_RATE,
-					   div_u64(OV13860_LINK_FREQ_300MHZ * 2 *
-						   OV13860_LANES, OV13860_BPP),
-					   div_u64(OV13860_LINK_FREQ_600MHZ * 2 *
-						   OV13860_LANES, OV13860_BPP),
-					   1, ov13860_pixel_rate(mode));
+					   OV13860_PIXEL_RATE_240MHZ,
+					   OV13860_PIXEL_RATE_480MHZ,
+					   1, mode->pixel_rate);
 
 	ov->hblank = v4l2_ctrl_new_std(hdl, &ov13860_ctrl_ops, V4L2_CID_HBLANK,
 				       hblank, hblank, 1, hblank);

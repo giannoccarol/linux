@@ -67,6 +67,32 @@ static int video_mbus_to_pix_mp(const struct v4l2_mbus_framefmt *mbus,
 	return 0;
 }
 
+/*
+ * video_luma_lines - Lines of the luma plane in a single-plane NV12/NV21 buffer
+ * @format: the active format
+ *
+ * The chroma plane normally follows the image lines. A buffer whose size
+ * covers the luma lines rounded up to 32 and the chroma lines rounded up to
+ * 16 (the layout the Venus video encoder reads, and that its users allocate)
+ * gets the chroma after the padded luma lines instead, so that the camera can
+ * write such buffers directly. Userspace selects it per video node by setting
+ * that sizeimage.
+ */
+static u32 video_luma_lines(const struct v4l2_pix_format_mplane *format)
+{
+	u32 bpl = format->plane_fmt[0].bytesperline;
+	u32 padded = ALIGN(format->height, 32);
+
+	if ((format->pixelformat == V4L2_PIX_FMT_NV12 ||
+	     format->pixelformat == V4L2_PIX_FMT_NV21) &&
+	    padded != format->height &&
+	    format->plane_fmt[0].sizeimage >=
+		    bpl * (padded + ALIGN(DIV_ROUND_UP(format->height, 2), 16)))
+		return padded;
+
+	return format->height;
+}
+
 static struct v4l2_subdev *video_remote_subdev(struct camss_video *video,
 					       u32 *pad)
 {
@@ -171,7 +197,7 @@ static int video_buf_init(struct vb2_buffer *vb)
 			format->pixelformat == V4L2_PIX_FMT_NV61)
 		buffer->addr[1] = buffer->addr[0] +
 				format->plane_fmt[0].bytesperline *
-				format->height;
+				video_luma_lines(format);
 
 	return 0;
 }

@@ -185,13 +185,16 @@ static int pmi8994_flash_torch_on(struct pmi8994_flash *flash, u8 level)
 {
 	int ret;
 
-	if (flash->mode == MODE_FLASH) {
-		ret = pmi8994_flash_off(flash);
-		if (ret)
-			return ret;
-	}
+	/*
+	 * The current sinks take a new level only as they are strobed on:
+	 * writing the current registers of a lit torch changes nothing. Turn
+	 * it off first, also when only the level changes.
+	 */
+	ret = pmi8994_flash_off(flash);
+	if (ret)
+		return ret;
 
-	if (flash->mode == MODE_OFF && flash->torch_supply) {
+	if (flash->torch_supply) {
 		ret = regulator_enable(flash->torch_supply);
 		if (ret)
 			return ret;

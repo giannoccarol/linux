@@ -1060,13 +1060,39 @@
 			power-domains = <&mmcc VENUS_GDSC>,
 					<&mmcc VENUS_CORE0_GDSC>,
 					<&mmcc VENUS_CORE1_GDSC>,
-					<&mmcc VENUS_CORE2_GDSC>;
-			power-domain-names = "venus", "vcodec0", "vcodec1", "vcodec2";
+					<&mmcc VENUS_CORE2_GDSC>,
+					<&rpmpd MSM8994_VDDCX>;
+			power-domain-names = "venus", "vcodec0", "vcodec1", "vcodec2", "cx";
+			operating-points-v2 = <&venus_opp_table>;
 			interconnects = <&mmssnoc MNOC_MAS_VIDEO_P0 &bimc BIMC_SLV_EBI_CH0>;
 			interconnect-names = "video-mem";
 			iommus = <&venus_iommu 0>;
 			sram = <&venus_sram>;
 			status = "disabled";
+
+			venus_opp_table: opp-table {
+				compatible = "operating-points-v2";
+
+				opp-133330000 {
+					opp-hz = /bits/ 64 <133330000>;
+					required-opps = <&rpmpd_opp_svs_soc>;
+				};
+
+				opp-240000000 {
+					opp-hz = /bits/ 64 <240000000>;
+					required-opps = <&rpmpd_opp_nom>;
+				};
+
+				opp-320000000 {
+					opp-hz = /bits/ 64 <320000000>;
+					required-opps = <&rpmpd_opp_nom>;
+				};
+
+				opp-510000000 {
+					opp-hz = /bits/ 64 <510000000>;
+					required-opps = <&rpmpd_opp_turbo>;
+				};
+			};
 		};
 
 		venus_iommu: iommu@fdc84000 {

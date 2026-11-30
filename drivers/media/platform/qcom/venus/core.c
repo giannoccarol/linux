@@ -769,8 +769,8 @@ static const struct venus_resources msm8939_res = {
 };
 
 static const struct freq_tbl msm8994_freq_table[] = {
-	{ 979200, 320000000 },	/* 4k UHD @ 30 + 1080p @ 30 */
-	{ 783360, 320000000 },	/* 4k UHD @ 24 + 1080p @ 30 */
+	{ 979200, 510000000 },	/* 4k UHD @ 30 + 1080p @ 30 */
+	{ 783360, 510000000 },	/* 4k UHD @ 24 + 1080p @ 30 */
 	{ 489600, 240000000 },	/* 1080p @ 60 */
 	{ 244800, 133330000 },	/* 1080p @ 30 */
 };
@@ -784,6 +784,8 @@ static const struct reg_val msm8994_reg_preset[] = {
 
 /* The DDR votes (kBps) of the vendor msm8994 vidc device tree */
 static const struct bw_tbl msm8994_bw_table_enc[] = {
+	{  979200, 2615000, 0, 2615000, 0 },	/* 4k UHD @ 30 */
+	{  783360, 2243700, 0, 2243700, 0 },	/* 4k UHD @ 24 */
 	{  489600, 2108700, 0, 2108700, 0 },	/* 1080p @ 60 */
 	{  244800,  889200, 0,  889200, 0 },	/* 1080p @ 30 */
 	{  108000,  458300, 0,  458300, 0 },	/* 720p @ 30 */
@@ -812,6 +814,9 @@ static const struct venus_resources msm8994_res = {
 	.vcodec_clks_num = 3,
 	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0", "vcodec1", "vcodec2" },
 	.vcodec_pmdomains_num = 4,
+	.opp_pmdomain = (const char *[]) { "cx" },
+	.opp_pmdomain_num = 1,
+	.max_freq_unvoted = 320000000,
 	.max_load = 1281600, /* 4k UHD @ 30 + 1080p @ 30 */
 	.hfi_version = HFI_VERSION_1XX,
 	.vmem_id = VIDC_RESOURCE_OCMEM,

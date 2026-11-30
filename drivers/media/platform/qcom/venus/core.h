@@ -96,6 +96,8 @@ struct venus_resources {
 	enum vpu_version vpu_version;
 	u8 num_vpp_pipes;
 	u32 max_load;
+	/* Highest core rate without the supply corner vote of opp_pmdomain */
+	unsigned long max_freq_unvoted;
 	unsigned int vmem_id;
 	u32 vmem_size;
 	u32 vmem_addr;

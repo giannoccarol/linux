@@ -27,6 +27,7 @@
  */
 #define VFE_FRAME_DROP_CONTINUOUS 0xffffffff
 #define VFE_NEXT_SOF_MS 500
+#define VFE_NEXT_SOF_MAX_MS 5000
 
 int vfe_gen1_halt(struct vfe_device *vfe)
 {
@@ -55,6 +56,7 @@ static int vfe_disable_output(struct vfe_line *line)
 	unsigned long time;
 	unsigned int i;
 	bool frames = true;
+	unsigned long wait_ms;
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 
@@ -67,11 +69,18 @@ static int vfe_disable_output(struct vfe_line *line)
 		frames = false;
 
 	output->gen1.wait_sof = frames;
+
+	/*
+	 * Wait up to three frames for the next frame boundary: a long
+	 * exposure in low light makes frames of more than 500 ms.
+	 */
+	wait_ms = clamp_t(u64, div_u64(3 * line->sof_interval_ns, NSEC_PER_MSEC),
+			  VFE_NEXT_SOF_MS, VFE_NEXT_SOF_MAX_MS);
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
 	if (frames) {
 		time = wait_for_completion_timeout(&output->sof,
-						   msecs_to_jiffies(VFE_NEXT_SOF_MS));
+						   msecs_to_jiffies(wait_ms));
 		if (!time)
 			dev_err(vfe->camss->dev, "VFE sof timeout\n");
 	}
@@ -86,7 +95,7 @@ static int vfe_disable_output(struct vfe_line *line)
 
 	if (frames) {
 		time = wait_for_completion_timeout(&output->reg_update,
-						   msecs_to_jiffies(VFE_NEXT_SOF_MS));
+						   msecs_to_jiffies(wait_ms));
 		if (!time)
 			dev_err(vfe->camss->dev, "VFE reg update timeout\n");
 	}
@@ -297,6 +306,8 @@ static int vfe_enable_output(struct vfe_line *line)
 
 	output->sequence = 0;
 	line->frame_sequence = 0;
+	line->last_sof_ns = 0;
+	line->sof_interval_ns = 0;
 	output->gen1.wait_sof = 0;
 	output->wait_reg_update = 0;
 	reinit_completion(&output->sof);
@@ -605,6 +616,11 @@ static void vfe_isr_sof(struct vfe_device *vfe, enum vfe_line_id line_id)
 	};
 	struct vfe_output *output;
 	unsigned long flags;
+	u64 now = ktime_get_ns();
+
+	if (line->last_sof_ns)
+		line->sof_interval_ns = now - line->last_sof_ns;
+	line->last_sof_ns = now;
 
 	/* Lets userspace clock per frame sensor controls */
 	event.u.frame_sync.frame_sequence = line->frame_sequence++;

@@ -117,6 +117,9 @@ struct vfe_line {
 	unsigned int nformats;
 	/* Frames started since the output was enabled (frame sync events) */
 	u32 frame_sequence;
+	/* Time of the last start of frame, and the interval before it */
+	u64 last_sof_ns;
+	u64 sof_interval_ns;
 };
 
 struct vfe_device;

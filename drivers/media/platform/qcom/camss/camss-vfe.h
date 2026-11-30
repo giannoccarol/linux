@@ -82,6 +82,8 @@ struct vfe_output {
 	void *scratch;
 	dma_addr_t scratch_addr;
 	size_t scratch_size;
+	/* Plane offsets of the last buffer, to place the planes in scratch */
+	dma_addr_t scratch_plane_off[3];
 
 	unsigned int drop_update_idx;
 

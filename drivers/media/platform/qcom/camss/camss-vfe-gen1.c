@@ -15,6 +15,17 @@
 
 /* Max number of frame drop updates per frame */
 #define VFE_FRAME_DROP_UPDATES 2
+
+/*
+ * A continuous output writes every frame. The write masters apply the frame
+ * drop pattern over a period of frames and only restart it when the period
+ * changes, which the driver toggles at every frame; a pattern with only the
+ * first frames of the period set then depends on that toggle reaching the
+ * hardware before every frame, and one late write master done interrupt
+ * leaves the output dropping until the period wraps (31 frames, a second at
+ * 30 fps). With every bit set the phase doesn't matter.
+ */
+#define VFE_FRAME_DROP_CONTINUOUS 0xffffffff
 #define VFE_NEXT_SOF_MS 500
 
 int vfe_gen1_halt(struct vfe_device *vfe)
@@ -277,7 +288,7 @@ static int vfe_enable_output(struct vfe_line *line)
 		vfe_output_frame_drop(vfe, output, 1 << frame_skip);
 		break;
 	case VFE_OUTPUT_CONTINUOUS:
-		vfe_output_frame_drop(vfe, output, 3 << frame_skip);
+		vfe_output_frame_drop(vfe, output, VFE_FRAME_DROP_CONTINUOUS << frame_skip);
 		break;
 	default:
 		vfe_output_frame_drop(vfe, output, 0);
@@ -490,7 +501,7 @@ static void vfe_buf_update_wm_on_next(struct vfe_device *vfe,
 {
 	switch (output->state) {
 	case VFE_OUTPUT_CONTINUOUS:
-		vfe_output_frame_drop(vfe, output, 3);
+		vfe_output_frame_drop(vfe, output, VFE_FRAME_DROP_CONTINUOUS);
 		break;
 	case VFE_OUTPUT_SINGLE:
 	default:
@@ -540,7 +551,7 @@ static void vfe_buf_update_wm_on_new(struct vfe_device *vfe,
 			else
 				vfe_output_update_ping_addr(vfe, output, 0, line);
 
-			vfe_output_frame_drop(vfe, output, 3);
+			vfe_output_frame_drop(vfe, output, VFE_FRAME_DROP_CONTINUOUS);
 			output->state = VFE_OUTPUT_CONTINUOUS;
 		} else {
 			vfe_buf_add_pending(output, new_buf);
@@ -662,7 +673,7 @@ static void vfe_isr_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
 			vfe_output_frame_drop(vfe, output, 2);
 			break;
 		case VFE_OUTPUT_CONTINUOUS:
-			vfe_output_frame_drop(vfe, output, 3);
+			vfe_output_frame_drop(vfe, output, VFE_FRAME_DROP_CONTINUOUS);
 			break;
 		default:
 			vfe_output_frame_drop(vfe, output, 0);
@@ -710,15 +721,21 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 	output->gen1.active_buf = active_index;
 
 	ready_buf = output->buf[!active_index];
-	if (!ready_buf) {
+	if (!ready_buf && output->state != VFE_OUTPUT_CONTINUOUS) {
 		dev_err_ratelimited(vfe->camss->dev,
 				    "Missing ready buf %d %d!\n",
 				    !active_index, output->state);
 		goto out_unlock;
 	}
 
-	ready_buf->vb.vb2_buf.timestamp = ts;
-	ready_buf->vb.sequence = output->sequence++;
+	/* A frame written into scratch is dropped */
+	if (ready_buf) {
+		ready_buf->vb.vb2_buf.timestamp = ts;
+		ready_buf->vb.sequence = output->sequence++;
+
+		for (i = 0; i < output->wm_num; i++)
+			output->scratch_plane_off[i] = ready_buf->addr[i] - ready_buf->addr[0];
+	}
 
 	/* Get next buffer */
 	output->buf[!active_index] = vfe_buf_get_pending(output);
@@ -730,14 +747,25 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 		 * the same offsets.
 		 */
 		for (i = 0; i < output->wm_num; i++) {
-			dma_addr_t off = ready_buf->addr[i] - ready_buf->addr[0];
+			dma_addr_t off = output->scratch_plane_off[i];
 
 			if (off >= output->scratch_size)
 				off = 0;
 			scratch[i] = output->scratch_addr + off;
 		}
 		new_addr = scratch;
-		vfe_buf_update_wm_on_last(vfe, output);
+
+		/*
+		 * A running output keeps writing every frame, the slot into
+		 * scratch until a buffer comes: the write masters only take a
+		 * new frame drop pattern when their drop period wraps, so
+		 * dropping to single shot here stops the output for up to
+		 * a period (31 frames, a second at 30 fps) after buffers are
+		 * back. With both slots on scratch the output just drops
+		 * frames until one comes.
+		 */
+		if (output->state != VFE_OUTPUT_CONTINUOUS)
+			vfe_buf_update_wm_on_last(vfe, output);
 	} else {
 		new_addr = output->buf[!active_index]->addr;
 		vfe_buf_update_wm_on_next(vfe, output);
@@ -751,6 +779,9 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 			vfe->ops_gen1->wm_set_pong_addr(vfe, output->wm_idx[i], new_addr[i]);
 
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+
+	if (!ready_buf)
+		return;
 
 	if (output->state == VFE_OUTPUT_STOPPING)
 		output->last_buffer = ready_buf;

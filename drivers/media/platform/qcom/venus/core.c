@@ -819,6 +819,7 @@ static const struct venus_resources msm8994_res = {
 	.max_freq_unvoted = 320000000,
 	.max_load = 1281600, /* 4k UHD @ 30 + 1080p @ 30 */
 	.hfi_version = HFI_VERSION_1XX,
+	.enc_power_save = true,
 	.vmem_id = VIDC_RESOURCE_OCMEM,
 	.vmem_size = SZ_512K,
 	.vmem_addr = 0,

@@ -681,6 +681,17 @@ static int venc_set_properties(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
+	if (inst->core->res->enc_power_save &&
+	    ctr->bitrate_mode != V4L2_MPEG_VIDEO_BITRATE_MODE_CQ) {
+		u32 perf_mode = HFI_VENC_PERFMODE_POWER_SAVE;
+
+		ret = hfi_session_set_property(inst,
+					       HFI_PROPERTY_CONFIG_VENC_PERF_MODE,
+					       &perf_mode);
+		if (ret)
+			return ret;
+	}
+
 	ptype = HFI_PROPERTY_CONFIG_FRAME_RATE;
 	frate.buffer_type = HFI_BUFFER_OUTPUT;
 	frate.framerate = inst->fps * (1 << 16);

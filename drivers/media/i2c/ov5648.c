@@ -752,10 +752,10 @@ static const struct ov5648_mode ov5648_modes[] = {
 		.crop		= { 16, 6, 2592, 1944 },
 
 		/* Horizontal */
-		.crop_start_x	= 16,
-		.offset_x	= 0,
+		.crop_start_x	= 0,
+		.offset_x	= 16,
 		.output_size_x	= 2592,
-		.crop_end_x	= 2607,
+		.crop_end_x	= 2623,
 		.hts		= 2816,
 
 		/* Vertical */
@@ -789,10 +789,10 @@ static const struct ov5648_mode ov5648_modes[] = {
 		.crop		= { 512, 378, 1600, 1200 },
 
 		/* Horizontal */
-		.crop_start_x	= 512,
-		.offset_x	= 0,
+		.crop_start_x	= 496,
+		.offset_x	= 16,
 		.output_size_x	= 1600,
-		.crop_end_x	= 2111,
+		.crop_end_x	= 2127,
 		.hts		= 2816,
 
 		/* Vertical */
@@ -826,10 +826,10 @@ static const struct ov5648_mode ov5648_modes[] = {
 		.crop		= { 352, 438, 1920, 1080 },
 
 		/* Horizontal */
-		.crop_start_x	= 352,
-		.offset_x	= 0,
+		.crop_start_x	= 336,
+		.offset_x	= 16,
 		.output_size_x	= 1920,
-		.crop_end_x	= 2271,
+		.crop_end_x	= 2287,
 		.hts		= 2500,
 
 		/* Vertical */

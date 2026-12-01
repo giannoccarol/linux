@@ -2010,7 +2010,7 @@
 		avdd-supply = <&vreg_l17a_2p7>;
 
 		orientation = <0>;	/* front */
-		rotation = <270>;
+		rotation = <90>;
 
 		port {
 			ov5648_ep: endpoint {

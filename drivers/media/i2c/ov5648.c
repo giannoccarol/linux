@@ -146,6 +146,10 @@
 #define OV5648_GROUP_LEN2_REG			0x3206
 #define OV5648_GROUP_LEN3_REG			0x3207
 #define OV5648_GROUP_ACCESS_REG			0x3208
+/* Group 0: record, close, then apply at the next frame boundary. */
+#define OV5648_GROUP_ACCESS_START		0x00
+#define OV5648_GROUP_ACCESS_END			0x10
+#define OV5648_GROUP_ACCESS_LAUNCH		0xa0
 
 /* Exposure/gain/banding */
 
@@ -666,9 +670,10 @@ struct ov5648_state {
 
 struct ov5648_ctrls {
 	struct v4l2_ctrl *exposure_auto;
-	struct v4l2_ctrl *exposure;
-
 	struct v4l2_ctrl *gain_auto;
+
+	/* One cluster, written to the sensor together. */
+	struct v4l2_ctrl *exposure;
 	struct v4l2_ctrl *gain;
 
 	struct v4l2_ctrl *white_balance_auto;
@@ -1319,8 +1324,9 @@ static int ov5648_isp_configure(struct ov5648_sensor *sensor)
 	if (ret)
 		return ret;
 
+	/* No extra latch delay, as the vendor driver sets it. */
 	return ov5648_write(sensor, OV5648_MANUAL_CTRL_REG,
-			    OV5648_MANUAL_CTRL_FRAME_DELAY(1));
+			    OV5648_MANUAL_CTRL_FRAME_DELAY(0));
 }
 
 static unsigned long ov5648_mode_pll1_rate(struct ov5648_sensor *sensor,
@@ -1655,31 +1661,6 @@ static int ov5648_exposure_configure(struct ov5648_sensor *sensor, u32 exposure)
 			    OV5648_EXPOSURE_CTRL_L(exposure));
 }
 
-static int ov5648_exposure_value(struct ov5648_sensor *sensor,
-				 u32 *exposure)
-{
-	u8 exposure_hh = 0, exposure_h = 0, exposure_l = 0;
-	int ret;
-
-	ret = ov5648_read(sensor, OV5648_EXPOSURE_CTRL_HH_REG, &exposure_hh);
-	if (ret)
-		return ret;
-
-	ret = ov5648_read(sensor, OV5648_EXPOSURE_CTRL_H_REG, &exposure_h);
-	if (ret)
-		return ret;
-
-	ret = ov5648_read(sensor, OV5648_EXPOSURE_CTRL_L_REG, &exposure_l);
-	if (ret)
-		return ret;
-
-	*exposure = (OV5648_EXPOSURE_CTRL_HH_VALUE((u32)exposure_hh) |
-		     OV5648_EXPOSURE_CTRL_H_VALUE((u32)exposure_h) |
-		     OV5648_EXPOSURE_CTRL_L_VALUE((u32)exposure_l)) >> 4;
-
-	return 0;
-}
-
 /* Gain */
 
 static int ov5648_gain_auto_configure(struct ov5648_sensor *sensor, bool enable)
@@ -1704,25 +1685,6 @@ static int ov5648_gain_configure(struct ov5648_sensor *sensor, u32 gain)
 
 	return ov5648_write(sensor, OV5648_GAIN_CTRL_L_REG,
 			    OV5648_GAIN_CTRL_L(gain));
-}
-
-static int ov5648_gain_value(struct ov5648_sensor *sensor, u32 *gain)
-{
-	u8 gain_h = 0, gain_l = 0;
-	int ret;
-
-	ret = ov5648_read(sensor, OV5648_GAIN_CTRL_H_REG, &gain_h);
-	if (ret)
-		return ret;
-
-	ret = ov5648_read(sensor, OV5648_GAIN_CTRL_L_REG, &gain_l);
-	if (ret)
-		return ret;
-
-	*gain = OV5648_GAIN_CTRL_H_VALUE((u32)gain_h) |
-		OV5648_GAIN_CTRL_L_VALUE((u32)gain_l);
-
-	return 0;
 }
 
 /* White Balance */
@@ -2121,33 +2083,44 @@ disable:
 
 /* Controls */
 
-static int ov5648_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
+/*
+ * Exposure and gain written one by one while streaming can reach different
+ * frames, the gain even the one being read out. Group them, as the vendor
+ * driver does, so both are latched at a frame boundary. In standby there is
+ * no boundary to launch at: write them directly.
+ */
+static int ov5648_exposure_gain_configure(struct ov5648_sensor *sensor)
 {
-	struct v4l2_subdev *subdev = ov5648_ctrl_subdev(ctrl);
-	struct ov5648_sensor *sensor = ov5648_subdev_sensor(subdev);
 	struct ov5648_ctrls *ctrls = &sensor->ctrls;
-	int ret;
+	bool hold = sensor->state.streaming;
+	int ret = 0, err;
 
-	/* Values are only read back while the sensor's own loops run. */
-	if (!ov5648_powered(sensor))
-		return 0;
-
-	switch (ctrl->id) {
-	case V4L2_CID_EXPOSURE_AUTO:
-		ret = ov5648_exposure_value(sensor, &ctrls->exposure->val);
+	if (hold) {
+		ret = ov5648_write(sensor, OV5648_GROUP_ACCESS_REG,
+				   OV5648_GROUP_ACCESS_START);
 		if (ret)
 			return ret;
-		break;
-	case V4L2_CID_AUTOGAIN:
-		ret = ov5648_gain_value(sensor, &ctrls->gain->val);
-		if (ret)
-			return ret;
-		break;
-	default:
-		return -EINVAL;
 	}
 
-	return 0;
+	if (ctrls->exposure->is_new &&
+	    ctrls->exposure_auto->val == V4L2_EXPOSURE_MANUAL)
+		ret = ov5648_exposure_configure(sensor, ctrls->exposure->val);
+
+	if (!ret && ctrls->gain->is_new && !ctrls->gain_auto->val)
+		ret = ov5648_gain_configure(sensor, ctrls->gain->val);
+
+	if (hold) {
+		/* Always close the group, or later writes would join it. */
+		err = ov5648_write(sensor, OV5648_GROUP_ACCESS_REG,
+				   OV5648_GROUP_ACCESS_END);
+		if (!ret)
+			ret = err;
+		if (!ret)
+			ret = ov5648_write(sensor, OV5648_GROUP_ACCESS_REG,
+					   OV5648_GROUP_ACCESS_LAUNCH);
+	}
+
+	return ret;
 }
 
 static int ov5648_s_ctrl(struct v4l2_ctrl *ctrl)
@@ -2179,13 +2152,6 @@ static int ov5648_s_ctrl(struct v4l2_ctrl *ctrl)
 		ret = ov5648_exposure_auto_configure(sensor, enable);
 		if (ret)
 			return ret;
-
-		if (!enable && ctrls->exposure->is_new) {
-			ret = ov5648_exposure_configure(sensor,
-							ctrls->exposure->val);
-			if (ret)
-				return ret;
-		}
 		break;
 	case V4L2_CID_AUTOGAIN:
 		enable = !!ctrl->val;
@@ -2193,13 +2159,9 @@ static int ov5648_s_ctrl(struct v4l2_ctrl *ctrl)
 		ret = ov5648_gain_auto_configure(sensor, enable);
 		if (ret)
 			return ret;
-
-		if (!enable) {
-			ret = ov5648_gain_configure(sensor, ctrls->gain->val);
-			if (ret)
-				return ret;
-		}
 		break;
+	case V4L2_CID_EXPOSURE:
+		return ov5648_exposure_gain_configure(sensor);
 	case V4L2_CID_AUTO_WHITE_BALANCE:
 		enable = !!ctrl->val;
 
@@ -2236,7 +2198,6 @@ static int ov5648_s_ctrl(struct v4l2_ctrl *ctrl)
 }
 
 static const struct v4l2_ctrl_ops ov5648_ctrl_ops = {
-	.g_volatile_ctrl	= ov5648_g_volatile_ctrl,
 	.s_ctrl			= ov5648_s_ctrl,
 };
 
@@ -2272,8 +2233,6 @@ static int ov5648_ctrls_init(struct ov5648_sensor *sensor)
 					    OV5648_VTS_MAX - OV5648_EXPOSURE_MARGIN,
 					    1, OV5648_EXPOSURE_DEFAULT);
 
-	v4l2_ctrl_auto_cluster(2, &ctrls->exposure_auto, 1, true);
-
 	/* Analogue gain */
 
 	ctrls->gain_auto =
@@ -2284,7 +2243,7 @@ static int ov5648_ctrls_init(struct ov5648_sensor *sensor)
 					OV5648_ANALOGUE_GAIN_MAX, 1,
 					OV5648_ANALOGUE_GAIN_DEFAULT);
 
-	v4l2_ctrl_auto_cluster(2, &ctrls->gain_auto, 0, true);
+	v4l2_ctrl_cluster(2, &ctrls->exposure);
 
 	/* White Balance (unity manual gains) */
 

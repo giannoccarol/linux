@@ -1808,8 +1808,9 @@ static int ov5648_flip_horz_configure(struct ov5648_sensor *sensor, bool enable)
 	u8 bits = OV5648_TC21_FLIP_HORZ_ISP_EN |
 		  OV5648_TC21_FLIP_HORZ_SENSOR_EN;
 
+	/* The sensor reads out mirrored with these bits clear. */
 	return ov5648_update_bits(sensor, OV5648_TC21_REG, bits,
-				  enable ? bits : 0);
+				  enable ? 0 : bits);
 }
 
 /* Test Pattern */

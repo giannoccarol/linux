@@ -25,9 +25,8 @@
  *       minimum
  * If the temperature is lower than a trip point,
  *    a. if the trend is THERMAL_TREND_RAISING, do nothing
- *    b. if the trend is THERMAL_TREND_DROPPING, use the minimum applicable
- *       cooling state for this trip point, or if the cooling state already
- *       equals lower limit, deactivate the thermal instance
+ *    b. if the trend is THERMAL_TREND_DROPPING, deactivate the thermal
+ *       instance
  */
 static unsigned long get_target_state(struct thermal_instance *instance,
 				enum thermal_trend trend, bool throttle)
@@ -65,14 +64,13 @@ static unsigned long get_target_state(struct thermal_instance *instance,
 				     min(instance->lower + 1, instance->upper),
 				     instance->upper);
 	} else if (trend == THERMAL_TREND_DROPPING) {
-		if (cur_state <= instance->lower)
-			return THERMAL_NO_TARGET;
-
 		/*
-		 * If 'throttle' is false, no mitigation is necessary, so
-		 * request the lower state for this instance.
+		 * If 'throttle' is false, no mitigation is necessary: drop
+		 * this instance's request.  Asking for its lower state first
+		 * would keep that state for good if the zone is not evaluated
+		 * again, as happens once passive polling stops.
 		 */
-		return instance->lower;
+		return THERMAL_NO_TARGET;
 	}
 
 	return instance->target;

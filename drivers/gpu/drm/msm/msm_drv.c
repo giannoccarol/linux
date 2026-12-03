@@ -199,6 +199,10 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 	if (ret)
 		goto err_put_dev;
 
+	ret = drm_gem_huge_mnt_create(ddev, "within_size");
+	if (ret)
+		drm_warn(ddev, "No transparent huge pages for GEM objects (%d)\n", ret);
+
 	/* Bind all our sub-components: */
 	if (gpu_ops)
 		ret = gpu_ops->bind(dev, dev, NULL);

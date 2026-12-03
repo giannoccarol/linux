@@ -11,6 +11,7 @@
 #include <linux/of_address.h>
 #include <linux/uaccess.h>
 
+#include <drm/drm_managed.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
 #include <drm/drm_ioctl.h>
@@ -103,6 +104,51 @@ static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_op
 	return 0;
 }
 
+static void msm_sync_dev_release(struct device *dev)
+{
+	kfree(dev);
+}
+
+static void msm_sync_dev_put(struct drm_device *ddev, void *data)
+{
+	put_device(data);
+}
+
+/*
+ * Cache maintenance of GEM pages goes through the DMA API.  When the drm
+ * device sits behind an IOMMU that msm drives with its own domain, mapping
+ * through it only fills the unused default domain: use a device without an
+ * IOMMU, so that dma-direct does the maintenance alone.
+ */
+static int msm_sync_dev_init(struct drm_device *ddev)
+{
+	struct msm_drm_private *priv = ddev->dev_private;
+	struct device *d;
+	int ret;
+
+	if (!device_iommu_mapped(ddev->dev))
+		return 0;
+
+	d = kzalloc(sizeof(*d), GFP_KERNEL);
+	if (!d)
+		return -ENOMEM;
+
+	device_initialize(d);
+	d->release = msm_sync_dev_release;
+	d->parent = ddev->dev;
+	d->dma_mask = &d->coherent_dma_mask;
+	ret = dev_set_name(d, "%s-sync", dev_name(ddev->dev));
+	if (!ret)
+		ret = dma_set_mask_and_coherent(d, DMA_BIT_MASK(64));
+	if (ret) {
+		put_device(d);
+		return ret;
+	}
+
+	priv->sync_dev = d;
+	return drmm_add_action_or_reset(ddev, msm_sync_dev_put, d);
+}
+
 static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 			const struct component_ops *gpu_ops)
 {
@@ -148,6 +194,10 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 	}
 
 	dma_set_max_seg_size(dev, UINT_MAX);
+
+	ret = msm_sync_dev_init(ddev);
+	if (ret)
+		goto err_put_dev;
 
 	/* Bind all our sub-components: */
 	if (gpu_ops)

@@ -181,16 +181,23 @@ void msm_gem_vma_put(struct drm_gem_object *obj)
  * Let this be a cautionary tail of abstraction gone wrong.
  */
 
+static struct device *sync_dev(struct msm_gem_object *msm_obj)
+{
+	struct msm_drm_private *priv = msm_obj->base.dev->dev_private;
+
+	return priv->sync_dev ?: msm_obj->base.dev->dev;
+}
+
 static void sync_for_device(struct msm_gem_object *msm_obj)
 {
-	struct device *dev = msm_obj->base.dev->dev;
+	struct device *dev = sync_dev(msm_obj);
 
 	dma_map_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
 }
 
 static void sync_for_cpu(struct msm_gem_object *msm_obj)
 {
-	struct device *dev = msm_obj->base.dev->dev;
+	struct device *dev = sync_dev(msm_obj);
 
 	dma_unmap_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
 }

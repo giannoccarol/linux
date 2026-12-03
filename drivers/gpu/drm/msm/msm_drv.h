@@ -76,6 +76,9 @@ struct msm_drm_private {
 	struct msm_kms *kms;
 	int (*kms_init)(struct drm_device *dev);
 
+	/* Device without an IOMMU, for cache maintenance of GEM pages */
+	struct device *sync_dev;
+
 	/* subordinate devices, if present: */
 	struct platform_device *gpu_pdev;
 

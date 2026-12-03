@@ -29,7 +29,8 @@
  *       instance
  */
 static unsigned long get_target_state(struct thermal_instance *instance,
-				enum thermal_trend trend, bool throttle)
+				enum thermal_trend trend, bool throttle,
+				bool above_trip)
 {
 	struct thermal_cooling_device *cdev = instance->cdev;
 	unsigned long cur_state;
@@ -50,8 +51,25 @@ static unsigned long get_target_state(struct thermal_instance *instance,
 	}
 
 	if (throttle) {
+		/*
+		 * Step from this instance's own request.  The cooling device
+		 * may be shared by many zones: stepping from its state lets
+		 * every rising sample of any of them add a step, which no
+		 * falling one takes back, and noise alone drives it to its
+		 * deepest state.  A newly active instance joins at the state
+		 * the device has.
+		 */
+		unsigned long own = instance->target;
+
+		if (own == THERMAL_NO_TARGET)
+			return clamp(cur_state,
+				     min(instance->lower + 1, instance->upper),
+				     instance->upper);
+
+		/* Within the hysteresis band hold, do not throttle further */
 		if (trend == THERMAL_TREND_RAISING)
-			return clamp(cur_state + 1, instance->lower, instance->upper);
+			return clamp(own + above_trip, instance->lower,
+				     instance->upper);
 
 		/*
 		 * If the zone temperature is falling, the cooling level can
@@ -60,7 +78,7 @@ static unsigned long get_target_state(struct thermal_instance *instance,
 		 * down.
 		 */
 		if (trend == THERMAL_TREND_DROPPING)
-			return clamp(cur_state - 1,
+			return clamp(own - 1,
 				     min(instance->lower + 1, instance->upper),
 				     instance->upper);
 	} else if (trend == THERMAL_TREND_DROPPING) {
@@ -96,7 +114,8 @@ static void thermal_zone_trip_update(struct thermal_zone_device *tz,
 		int old_target;
 
 		old_target = instance->target;
-		instance->target = get_target_state(instance, trend, throttle);
+		instance->target = get_target_state(instance, trend, throttle,
+						    tz->temperature >= trip->temperature);
 
 		dev_dbg(&instance->cdev->device, "old_target=%d, target=%ld\n",
 			old_target, instance->target);

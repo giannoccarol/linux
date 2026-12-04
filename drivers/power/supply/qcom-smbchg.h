@@ -268,6 +268,7 @@ struct smbchg_chip {
 	bool usb_present;
 	bool sdp_icl_from_host;
 	bool sdp_cfg_stale;
+	struct wakeup_source *host_ws;
 	unsigned int typec_icl_ua;
 
 	/* Battery temperature zones: float voltage and charge current */

@@ -831,6 +831,27 @@ static void smbchg_otg_reset_worker(struct work_struct *work)
 			ERR_PTR(ret));
 }
 
+/*
+ * Stay awake while a USB host is attached, as the vendor USB driver
+ * did: system suspend takes the gadget off the bus, and adb and MTP
+ * drop until something else wakes the phone.  A wall charger lets the
+ * system sleep.  The gadget configures long after the SDP float timeout
+ * at boot (adbd starts late), so any SDP holds, not only configured ones.
+ */
+static void smbchg_update_host_hold(struct smbchg_chip *chip, bool usb_present,
+				    enum power_supply_usb_type usb_type)
+{
+	bool host = usb_present &&
+		    (chip->sdp_icl_from_host ||
+		     usb_type == POWER_SUPPLY_USB_TYPE_SDP ||
+		     usb_type == POWER_SUPPLY_USB_TYPE_CDP);
+
+	if (host)
+		__pm_stay_awake(chip->host_ws);
+	else
+		__pm_relax(chip->host_ws);
+}
+
 /**
  * @brief smbchg_extcon_update() - Update extcon properties and sync cables
  *
@@ -842,6 +863,8 @@ static void smbchg_extcon_update(struct smbchg_chip *chip)
 	bool usb_present = smbchg_usb_src_detected(chip);
 	bool otg_present = smbchg_otg_is_present(chip);
 	int otg_vbus_present = smbchg_otg_is_enabled(chip->otg_reg);
+
+	smbchg_update_host_hold(chip, usb_present, usb_type);
 
 	extcon_set_state(chip->edev, EXTCON_USB, usb_present);
 	extcon_set_state(chip->edev, EXTCON_USB_HOST, otg_present);
@@ -1813,6 +1836,7 @@ static int smbchg_set_property(struct power_supply *psy,
 		if (val->intval >= SDP_HOST_ICL_UA) {
 			chip->sdp_icl_from_host = true;
 			cancel_delayed_work(&chip->sdp_float_work);
+			__pm_stay_awake(chip->host_ws);
 		}
 		usb_type = smbchg_usb_get_type(chip);
 		if (usb_type == POWER_SUPPLY_USB_TYPE_DCP ||
@@ -2142,6 +2166,12 @@ static int smbchg_probe(struct platform_device *pdev)
 	if (ret)
 		goto put_batt_info;
 
+	chip->host_ws = wakeup_source_register(chip->dev, "smbchg_usb_host");
+	if (!chip->host_ws) {
+		ret = -ENOMEM;
+		goto put_batt_info;
+	}
+
 	/* Request IRQs */
 	for (i = 0; i < ARRAY_SIZE(smbchg_irqs); ++i) {
 		/* IRQ unused */
@@ -2179,6 +2209,7 @@ static int smbchg_probe(struct platform_device *pdev)
 	return 0;
 
 put_batt_info:
+	wakeup_source_unregister(chip->host_ws);
 	cancel_delayed_work_sync(&chip->temp_work);
 	if (chip->temp_batt)
 		power_supply_put(chip->temp_batt);
@@ -2194,6 +2225,7 @@ static void smbchg_remove(struct platform_device *pdev)
 	cancel_delayed_work_sync(&chip->src_det_work);
 	cancel_delayed_work_sync(&chip->sdp_float_work);
 	cancel_delayed_work_sync(&chip->temp_work);
+	wakeup_source_unregister(chip->host_ws);
 	if (chip->temp_batt)
 		power_supply_put(chip->temp_batt);
 	of_node_put(chip->batt_np);

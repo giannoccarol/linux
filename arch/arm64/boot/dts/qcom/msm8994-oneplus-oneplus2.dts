@@ -268,6 +268,43 @@
 	status = "okay";
 };
 
+/* The stock power levels of the Adreno 430 (qcom,gpu-pwrlevels) */
+&gpu_opp_table {
+	/delete-node/ opp-600000000;
+	/delete-node/ opp-400000000;
+	/delete-node/ opp-300000000;
+	/delete-node/ opp-150000000;
+	/delete-node/ opp-27000000;
+
+	opp-630000000 {
+		opp-hz = /bits/ 64 <630000000>;
+	};
+
+	opp-510000000 {
+		opp-hz = /bits/ 64 <510000000>;
+	};
+
+	opp-450000000 {
+		opp-hz = /bits/ 64 <450000000>;
+	};
+
+	opp-390000000 {
+		opp-hz = /bits/ 64 <390000000>;
+	};
+
+	opp-305000000 {
+		opp-hz = /bits/ 64 <305000000>;
+	};
+
+	opp-180000000 {
+		opp-hz = /bits/ 64 <180000000>;
+	};
+
+	opp-27000000 {
+		opp-hz = /bits/ 64 <27000000>;
+	};
+};
+
 &mdss {
 	status = "okay";
 };

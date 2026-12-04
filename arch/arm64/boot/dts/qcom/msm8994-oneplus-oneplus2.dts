@@ -859,10 +859,9 @@
 };
 
 /*
- * CPU frequency scaling.  Frequencies are the stock v2 tables
- * (qcom,a53/a57-speedbin0-v0); CPR sets the voltage of each step.
- * The top stock steps (Cortex-A57 above 1536 MHz, 1.225 V) are left out:
- * the SoC idles around 60 C and resets itself at 115 C.
+ * CPU frequency scaling.  Frequencies are the stock v2 tables for the
+ * speed bin fused in this device (Cortex-A53 speed bin 0, Cortex-A57 speed
+ * bin 1, which tops out at 1766.4 MHz); CPR sets the voltage of each step.
  */
 / {
 	cpu0_opp_table: opp-table-cluster0 {
@@ -993,6 +992,24 @@
 			opp-hz = /bits/ 64 <1536000000>;
 			opp-peak-kBps = <12440000>;
 			required-opps = <&apc1_cpr_opp10>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1632000000 {
+			opp-hz = /bits/ 64 <1632000000>;
+			opp-peak-kBps = <12440000>;
+			required-opps = <&apc1_cpr_opp11>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1728000000 {
+			opp-hz = /bits/ 64 <1728000000>;
+			opp-peak-kBps = <12440000>;
+			required-opps = <&apc1_cpr_opp12>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1766400000 {
+			opp-hz = /bits/ 64 <1766400000>;
+			opp-peak-kBps = <12440000>;
+			required-opps = <&apc1_cpr_opp13>;
 			clock-latency-ns = <300000>;
 		};
 	};
@@ -1249,10 +1266,10 @@
 
 				map1 {
 					trip = <&cpu4_alert1>;
-					cooling-device = <&cpu4 4 THERMAL_NO_LIMIT>,
-						 <&cpu5 4 THERMAL_NO_LIMIT>,
-						 <&cpu6 4 THERMAL_NO_LIMIT>,
-						 <&cpu7 4 THERMAL_NO_LIMIT>;
+					cooling-device = <&cpu4 7 THERMAL_NO_LIMIT>,
+						 <&cpu5 7 THERMAL_NO_LIMIT>,
+						 <&cpu6 7 THERMAL_NO_LIMIT>,
+						 <&cpu7 7 THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -1293,10 +1310,10 @@
 
 				map1 {
 					trip = <&cpu5_alert1>;
-					cooling-device = <&cpu4 4 THERMAL_NO_LIMIT>,
-						 <&cpu5 4 THERMAL_NO_LIMIT>,
-						 <&cpu6 4 THERMAL_NO_LIMIT>,
-						 <&cpu7 4 THERMAL_NO_LIMIT>;
+					cooling-device = <&cpu4 7 THERMAL_NO_LIMIT>,
+						 <&cpu5 7 THERMAL_NO_LIMIT>,
+						 <&cpu6 7 THERMAL_NO_LIMIT>,
+						 <&cpu7 7 THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -1337,10 +1354,10 @@
 
 				map1 {
 					trip = <&cpu6_alert1>;
-					cooling-device = <&cpu4 4 THERMAL_NO_LIMIT>,
-						 <&cpu5 4 THERMAL_NO_LIMIT>,
-						 <&cpu6 4 THERMAL_NO_LIMIT>,
-						 <&cpu7 4 THERMAL_NO_LIMIT>;
+					cooling-device = <&cpu4 7 THERMAL_NO_LIMIT>,
+						 <&cpu5 7 THERMAL_NO_LIMIT>,
+						 <&cpu6 7 THERMAL_NO_LIMIT>,
+						 <&cpu7 7 THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -1381,10 +1398,10 @@
 
 				map1 {
 					trip = <&cpu7_alert1>;
-					cooling-device = <&cpu4 4 THERMAL_NO_LIMIT>,
-						 <&cpu5 4 THERMAL_NO_LIMIT>,
-						 <&cpu6 4 THERMAL_NO_LIMIT>,
-						 <&cpu7 4 THERMAL_NO_LIMIT>;
+					cooling-device = <&cpu4 7 THERMAL_NO_LIMIT>,
+						 <&cpu5 7 THERMAL_NO_LIMIT>,
+						 <&cpu6 7 THERMAL_NO_LIMIT>,
+						 <&cpu7 7 THERMAL_NO_LIMIT>;
 				};
 			};
 		};

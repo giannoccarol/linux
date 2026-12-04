@@ -499,6 +499,21 @@
 			opp-level = <10>;
 			qcom,opp-fuse-level = <3>;
 		};
+
+		apc1_cpr_opp11: opp11 {
+			opp-level = <11>;
+			qcom,opp-fuse-level = <3>;
+		};
+
+		apc1_cpr_opp12: opp12 {
+			opp-level = <12>;
+			qcom,opp-fuse-level = <3>;
+		};
+
+		apc1_cpr_opp13: opp13 {
+			opp-level = <13>;
+			qcom,opp-fuse-level = <3>;
+		};
 	};
 
 	soc: soc@0 {

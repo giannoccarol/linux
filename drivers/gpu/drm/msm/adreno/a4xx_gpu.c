@@ -616,8 +616,8 @@ static void a4xx_dump(struct msm_gpu *gpu)
 static void a4xx_set_bw(struct msm_gpu *gpu, bool on)
 {
 	struct a4xx_gpu *a4xx_gpu = to_a4xx_gpu(to_adreno_gpu(gpu));
-	/* The fastest GPU clock times the width of the bus, 8 bytes */
-	u32 peak = on ? Bps_to_icc(gpu->fast_rate) * 8 : 0;
+	/* 16 bytes per cycle of the fastest GPU clock */
+	u32 peak = on ? Bps_to_icc(gpu->fast_rate) * 16 : 0;
 
 	icc_set_bw(a4xx_gpu->icc_path, 0, peak);
 }

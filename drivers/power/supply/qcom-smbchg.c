@@ -943,6 +943,10 @@ static irqreturn_t smbchg_handle_batt_temp(int irq, void *data)
 {
 	struct smbchg_chip *chip = data;
 
+	if (chip->nzones) {
+		pm_wakeup_event(chip->dev, 500);
+		mod_delayed_work(system_dfl_wq, &chip->temp_work, 0);
+	}
 	power_supply_changed(chip->usb_psy);
 
 	return IRQ_HANDLED;
@@ -1306,6 +1310,7 @@ static int smbchg_apply_input_policy(struct smbchg_chip *chip)
 		ret = smbchg_usb_enable(chip, true);
 		if (ret)
 			return ret;
+		pm_wakeup_event(chip->dev, SDP_FLOAT_MS + 500);
 		mod_delayed_work(system_dfl_wq, &chip->sdp_float_work,
 				 msecs_to_jiffies(SDP_FLOAT_MS));
 		return 0;
@@ -1426,6 +1431,9 @@ out:
 
 static void smbchg_queue_src_det(struct smbchg_chip *chip)
 {
+	/* Debounce plus up to four APSD settles before the policy is set */
+	pm_wakeup_event(chip->dev, SRC_DET_DEBOUNCE_MS + 4 * APSD_SETTLE_MS +
+				   500);
 	mod_delayed_work(system_dfl_wq, &chip->src_det_work,
 			 msecs_to_jiffies(SRC_DET_DEBOUNCE_MS));
 }
@@ -2130,6 +2138,10 @@ static int smbchg_probe(struct platform_device *pdev)
 	if (ret)
 		goto put_batt_info;
 
+	ret = devm_device_init_wakeup(chip->dev);
+	if (ret)
+		goto put_batt_info;
+
 	/* Request IRQs */
 	for (i = 0; i < ARRAY_SIZE(smbchg_irqs); ++i) {
 		/* IRQ unused */
@@ -2153,6 +2165,7 @@ static int smbchg_probe(struct platform_device *pdev)
 				smbchg_irqs[i].name, ERR_PTR(irq));
 			goto put_batt_info;
 		}
+		enable_irq_wake(irq);
 	}
 
 	platform_set_drvdata(pdev, chip);

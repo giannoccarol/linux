@@ -97,6 +97,14 @@ struct msm_kms_funcs {
 	 */
 	void (*complete_commit)(struct msm_kms *kms, unsigned crtc_mask);
 
+	/**
+	 * Optional.  Return true if the hardware is fully programmed once
+	 * the crtcs are flushed, so that the next commit may be prepared
+	 * before ->wait_flush() returns.  The next commit still runs
+	 * ->wait_flush() before it programs the hardware.
+	 */
+	bool (*hw_done_at_flush)(struct msm_kms *kms, unsigned crtc_mask);
+
 	/*
 	 * Format handling:
 	 */

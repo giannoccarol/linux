@@ -218,6 +218,7 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
 	struct drm_crtc *async_crtc = NULL;
 	unsigned crtc_mask = get_crtc_mask(state);
 	bool async = can_do_async(state, &async_crtc);
+	bool hw_done_early;
 
 	trace_msm_atomic_commit_tail_start(async, crtc_mask);
 
@@ -302,7 +303,13 @@ fallback:
 	 */
 	trace_msm_atomic_flush_commit(crtc_mask);
 	kms->funcs->flush_commit(kms, crtc_mask);
+	hw_done_early = kms->funcs->hw_done_at_flush &&
+			kms->funcs->hw_done_at_flush(kms, crtc_mask);
 	unlock_crtcs(kms, crtc_mask);
+
+	if (hw_done_early)
+		drm_atomic_helper_commit_hw_done(state);
+
 	/*
 	 * Wait for flush to complete:
 	 */
@@ -317,7 +324,8 @@ fallback:
 	unlock_crtcs(kms, crtc_mask);
 	kms->funcs->disable_commit(kms);
 
-	drm_atomic_helper_commit_hw_done(state);
+	if (!hw_done_early)
+		drm_atomic_helper_commit_hw_done(state);
 	drm_atomic_helper_cleanup_planes(dev, state);
 
 	trace_msm_atomic_commit_tail_finish(async, crtc_mask);

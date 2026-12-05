@@ -989,7 +989,23 @@ out:
 
 int rmi_driver_suspend(struct rmi_device *rmi_dev, bool enable_wake)
 {
+	struct rmi_driver_data *data = dev_get_drvdata(&rmi_dev->dev);
+	struct rmi_device_platform_data *pdata = rmi_get_platform_data(rmi_dev);
 	int retval;
+
+	/*
+	 * Wakeup gestures: the controller stays powered and awake; its IRQ
+	 * waits disabled until resume, when the level-low line is handled
+	 */
+	if (enable_wake && data->wake_gesture) {
+		rmi_disable_irq(rmi_dev, false);
+		retval = enable_irq_wake(pdata->irq);
+		if (retval)
+			dev_warn(&rmi_dev->dev, "Failed to enable gesture wake: %d\n",
+				 retval);
+		data->gesture_suspended = true;
+		return 0;
+	}
 
 	retval = rmi_suspend_functions(rmi_dev);
 	if (retval)
@@ -1003,7 +1019,16 @@ EXPORT_SYMBOL_GPL(rmi_driver_suspend);
 
 int rmi_driver_resume(struct rmi_device *rmi_dev, bool clear_wake)
 {
+	struct rmi_driver_data *data = dev_get_drvdata(&rmi_dev->dev);
+	struct rmi_device_platform_data *pdata = rmi_get_platform_data(rmi_dev);
 	int retval;
+
+	if (data->gesture_suspended) {
+		disable_irq_wake(pdata->irq);
+		data->gesture_suspended = false;
+		rmi_enable_irq(rmi_dev, false);
+		return 0;
+	}
 
 	rmi_enable_irq(rmi_dev, clear_wake);
 

@@ -4,6 +4,8 @@
  */
 #include <linux/input.h>
 #include <linux/input/mt.h>
+#include <linux/pm_wakeup.h>
+#include <drm/drm_panel.h>
 #include <linux/rmi.h>
 #include <linux/sizes.h>
 #include <linux/unaligned.h>
@@ -57,6 +59,18 @@ struct f12_data {
 
 	const struct rmi_register_desc_item *data15;
 	u16 data15_offset;
+
+	/* F12 Data4 holds the detected wakeup gesture */
+	const struct rmi_register_desc_item *data4;
+	u16 data4_offset;
+
+	/* Control 20 byte 2 bit 1 makes the controller report gestures only */
+	struct mutex gesture_mutex;
+	bool gesture;		/* gesture mode is on */
+	bool panel_off;		/* the display is powered down */
+	unsigned long gestures;	/* enabled gestures, BIT(id) */
+	u16 f51_data;		/* custom F51 data: swipe direction */
+	struct drm_panel_follower panel_follower;
 
 	unsigned long irq_mask[];
 };
@@ -253,6 +267,113 @@ static void rmi_f12_process_objects(struct f12_data *f12, u8 *data1, u32 size)
 		rmi_2d_sensor_abs_report(sensor, &sensor->objs[i], i);
 }
 
+/*
+ * Wakeup gestures of the S3320 gesture firmware, as the OnePlus driver
+ * decodes them: the type at 0x0007, the V direction in its third byte and
+ * the swipe direction in a custom F51 register. Each is reported with the
+ * stock key code; double tap wakes the device.
+ */
+enum rmi_f12_gesture {
+	F12_GESTURE_DOUBLE_TAP,
+	F12_GESTURE_DRAW_V,		/* V */
+	F12_GESTURE_DRAW_REVERSED_V,	/* ^ */
+	F12_GESTURE_DRAW_RIGHT_V,	/* > */
+	F12_GESTURE_DRAW_LEFT_V,	/* < */
+	F12_GESTURE_DRAW_CIRCLE,
+	F12_GESTURE_DOUBLE_SWIPE,	/* two fingers down */
+	F12_GESTURE_RIGHT_SWIPE,
+	F12_GESTURE_LEFT_SWIPE,
+	F12_GESTURE_DOWN_SWIPE,
+	F12_GESTURE_UP_SWIPE,
+	F12_GESTURE_COUNT,
+};
+
+static const struct {
+	const char *name;
+	unsigned int keycode;
+} rmi_f12_gestures[F12_GESTURE_COUNT] = {
+	[F12_GESTURE_DOUBLE_TAP]	= { "double_tap", KEY_WAKEUP },
+	[F12_GESTURE_DRAW_V]		= { "draw_v", 250 },
+	[F12_GESTURE_DRAW_REVERSED_V]	= { "draw_reversed_v", 251 },
+	[F12_GESTURE_DRAW_RIGHT_V]	= { "draw_right_v", 252 },
+	[F12_GESTURE_DRAW_LEFT_V]	= { "draw_left_v", 253 },
+	[F12_GESTURE_DRAW_CIRCLE]	= { "draw_circle", 254 },
+	[F12_GESTURE_DOUBLE_SWIPE]	= { "double_swipe", 255 },
+	[F12_GESTURE_RIGHT_SWIPE]	= { "right_swipe", 256 },
+	[F12_GESTURE_LEFT_SWIPE]	= { "left_swipe", 257 },
+	[F12_GESTURE_DOWN_SWIPE]	= { "down_swipe", 258 },
+	[F12_GESTURE_UP_SWIPE]		= { "up_swipe", 259 },
+};
+
+#define F12_GESTURE_REG		0x0007
+#define F12_TYPE_DOUBLE_TAP	0x03
+#define F12_TYPE_SWIPE		0x07
+#define F12_TYPE_CIRCLE		0x08
+#define F12_TYPE_VEE		0x0a
+#define F51_SWIPE_OFFSET	0x18
+
+static int rmi_f12_decode_gesture(struct rmi_function *fn, struct f12_data *f12,
+				  const u8 *buf)
+{
+	u8 swipe;
+
+	switch (buf[0]) {
+	case F12_TYPE_DOUBLE_TAP:
+		return F12_GESTURE_DOUBLE_TAP;
+	case F12_TYPE_CIRCLE:
+		return F12_GESTURE_DRAW_CIRCLE;
+	case F12_TYPE_VEE:
+		switch (buf[2]) {
+		case 0x01: return F12_GESTURE_DRAW_REVERSED_V;
+		case 0x02: return F12_GESTURE_DRAW_V;
+		case 0x04: return F12_GESTURE_DRAW_LEFT_V;
+		case 0x08: return F12_GESTURE_DRAW_RIGHT_V;
+		}
+		break;
+	case F12_TYPE_SWIPE:
+		if (!f12->f51_data ||
+		    rmi_read(fn->rmi_dev, f12->f51_data + F51_SWIPE_OFFSET, &swipe))
+			break;
+		switch (swipe) {
+		case 0x41: return F12_GESTURE_RIGHT_SWIPE;
+		case 0x42: return F12_GESTURE_LEFT_SWIPE;
+		case 0x44: return F12_GESTURE_DOWN_SWIPE;
+		case 0x48: return F12_GESTURE_UP_SWIPE;
+		case 0x80: return F12_GESTURE_DOUBLE_SWIPE;
+		}
+		break;
+	}
+
+	return -EINVAL;
+}
+
+static irqreturn_t rmi_f12_gesture_attention(struct rmi_function *fn,
+					     struct f12_data *f12)
+{
+	struct input_dev *input = f12->sensor.input;
+	u8 buf[5];
+	int ret, gesture;
+
+	ret = rmi_read_block(fn->rmi_dev, F12_GESTURE_REG, buf, sizeof(buf));
+	if (ret < 0) {
+		dev_err(&fn->dev, "Failed to read gesture: %d\n", ret);
+		return IRQ_RETVAL(ret);
+	}
+
+	gesture = rmi_f12_decode_gesture(fn, f12, buf);
+	dev_dbg(&fn->dev, "gesture %d: %*ph\n", gesture, (int)sizeof(buf), buf);
+	if (gesture < 0 || !test_bit(gesture, &f12->gestures))
+		return IRQ_HANDLED;
+
+	pm_wakeup_dev_event(&fn->dev, 500, true);
+	input_report_key(input, rmi_f12_gestures[gesture].keycode, 1);
+	input_sync(input);
+	input_report_key(input, rmi_f12_gestures[gesture].keycode, 0);
+	input_sync(input);
+
+	return IRQ_HANDLED;
+}
+
 static irqreturn_t rmi_f12_attention(int irq, void *ctx)
 {
 	struct rmi_function *fn = ctx;
@@ -262,6 +383,9 @@ static irqreturn_t rmi_f12_attention(int irq, void *ctx)
 	struct rmi_2d_sensor *sensor = &f12->sensor;
 	u32 valid_bytes = sensor->pkt_size;
 	int retval;
+
+	if (f12->gesture)
+		return rmi_f12_gesture_attention(fn, f12);
 
 	if (drvdata->attn_data.data) {
 		valid_bytes = min_t(u32, sensor->attn_size, drvdata->attn_data.size);
@@ -339,6 +463,185 @@ static int rmi_f12_update_dribble(struct rmi_function *fn, struct f12_data *f12)
 	return 0;
 }
 
+static int rmi_f12_write_gesture(struct rmi_function *fn, struct f12_data *f12,
+				 bool on)
+{
+	const struct rmi_register_desc_item *item;
+	struct rmi_device *rmi_dev = fn->rmi_dev;
+	u16 addr;
+	u8 buf[3];
+	int error;
+
+	item = rmi_get_register_desc_item(&f12->control_reg_desc, 20);
+	if (!item || item->reg_size < 3)
+		return -ENODEV;
+
+	addr = fn->fd.control_base_addr +
+	       rmi_register_desc_calc_reg_offset(&f12->control_reg_desc, 20);
+
+	error = rmi_read_block(rmi_dev, addr, buf, sizeof(buf));
+	if (error)
+		return error;
+
+	if (on)
+		buf[2] |= BIT(1);
+	else
+		buf[2] &= ~BIT(1);
+
+	return rmi_write_block(rmi_dev, addr, buf, sizeof(buf));
+}
+
+/* Gesture mode while the panel is off and any gesture is enabled */
+static int rmi_f12_update_gesture_mode(struct rmi_function *fn)
+{
+	struct f12_data *f12 = dev_get_drvdata(&fn->dev);
+	struct rmi_driver_data *drvdata = dev_get_drvdata(&fn->rmi_dev->dev);
+	bool on;
+	int error = 0;
+	int i;
+
+	mutex_lock(&f12->gesture_mutex);
+	on = f12->panel_off && f12->gestures;
+	if (f12->gesture != on) {
+		error = rmi_f12_write_gesture(fn, f12, on);
+		if (!error) {
+			f12->gesture = on;
+			drvdata->wake_gesture = on;
+			/* lift any finger that was down when the mode changed */
+			for (i = 0; i < f12->sensor.nbr_fingers; i++) {
+				input_mt_slot(f12->sensor.input, i);
+				input_mt_report_slot_inactive(f12->sensor.input);
+			}
+			input_mt_sync_frame(f12->sensor.input);
+			input_sync(f12->sensor.input);
+		}
+	}
+	mutex_unlock(&f12->gesture_mutex);
+
+	return error;
+}
+
+struct rmi_f12_gesture_attr {
+	struct device_attribute attr;
+	int gesture;
+};
+
+static ssize_t rmi_f12_gesture_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct f12_data *f12 = dev_get_drvdata(dev);
+	int g = container_of(attr, struct rmi_f12_gesture_attr, attr)->gesture;
+
+	return sysfs_emit(buf, "%d\n", test_bit(g, &f12->gestures));
+}
+
+static ssize_t rmi_f12_gesture_store(struct device *dev,
+				     struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	struct rmi_function *fn = to_rmi_function(dev);
+	struct f12_data *f12 = dev_get_drvdata(dev);
+	int g = container_of(attr, struct rmi_f12_gesture_attr, attr)->gesture;
+	bool on;
+	int error;
+
+	error = kstrtobool(buf, &on);
+	if (error)
+		return error;
+
+	assign_bit(g, &f12->gestures, on);
+	error = rmi_f12_update_gesture_mode(fn);
+
+	return error ?: count;
+}
+
+#define F12_GESTURE_ATTR(_id, _name)					\
+	static struct rmi_f12_gesture_attr f12_attr_##_name = {		\
+		.attr = __ATTR(_name, 0644, rmi_f12_gesture_show,	\
+			       rmi_f12_gesture_store),			\
+		.gesture = _id,						\
+	}
+
+F12_GESTURE_ATTR(F12_GESTURE_DOUBLE_TAP, double_tap);
+F12_GESTURE_ATTR(F12_GESTURE_DRAW_V, draw_v);
+F12_GESTURE_ATTR(F12_GESTURE_DRAW_REVERSED_V, draw_reversed_v);
+F12_GESTURE_ATTR(F12_GESTURE_DRAW_RIGHT_V, draw_right_v);
+F12_GESTURE_ATTR(F12_GESTURE_DRAW_LEFT_V, draw_left_v);
+F12_GESTURE_ATTR(F12_GESTURE_DRAW_CIRCLE, draw_circle);
+F12_GESTURE_ATTR(F12_GESTURE_DOUBLE_SWIPE, double_swipe);
+F12_GESTURE_ATTR(F12_GESTURE_RIGHT_SWIPE, right_swipe);
+F12_GESTURE_ATTR(F12_GESTURE_LEFT_SWIPE, left_swipe);
+F12_GESTURE_ATTR(F12_GESTURE_DOWN_SWIPE, down_swipe);
+F12_GESTURE_ATTR(F12_GESTURE_UP_SWIPE, up_swipe);
+
+static struct attribute *rmi_f12_gesture_attrs[] = {
+	&f12_attr_double_tap.attr.attr,
+	&f12_attr_draw_v.attr.attr,
+	&f12_attr_draw_reversed_v.attr.attr,
+	&f12_attr_draw_right_v.attr.attr,
+	&f12_attr_draw_left_v.attr.attr,
+	&f12_attr_draw_circle.attr.attr,
+	&f12_attr_double_swipe.attr.attr,
+	&f12_attr_right_swipe.attr.attr,
+	&f12_attr_left_swipe.attr.attr,
+	&f12_attr_down_swipe.attr.attr,
+	&f12_attr_up_swipe.attr.attr,
+	NULL,
+};
+
+static const struct attribute_group rmi_f12_gesture_group = {
+	.name = "gestures",
+	.attrs = rmi_f12_gesture_attrs,
+};
+
+/* The display drives gesture mode: on while the panel is powered down */
+static int rmi_f12_panel_prepared(struct drm_panel_follower *follower)
+{
+	struct f12_data *f12 = container_of(follower, struct f12_data, panel_follower);
+
+	f12->panel_off = false;
+	return rmi_f12_update_gesture_mode(f12->sensor.fn);
+}
+
+static int rmi_f12_panel_unpreparing(struct drm_panel_follower *follower)
+{
+	struct f12_data *f12 = container_of(follower, struct f12_data, panel_follower);
+
+	f12->panel_off = true;
+	return rmi_f12_update_gesture_mode(f12->sensor.fn);
+}
+
+static const struct drm_panel_follower_funcs rmi_f12_panel_follower_funcs = {
+	.panel_prepared = rmi_f12_panel_prepared,
+	.panel_unpreparing = rmi_f12_panel_unpreparing,
+};
+
+static void rmi_f12_remove_panel_follower(void *data)
+{
+	drm_panel_remove_follower(data);
+}
+
+static void rmi_f12_remove_link(void *data)
+{
+	sysfs_remove_link(&((struct device *)data)->kobj, "rmi4-f12");
+}
+
+/* Custom F51 sits on page 4 of the S3320's register map */
+static void rmi_f12_find_f51(struct rmi_function *fn, struct f12_data *f12)
+{
+	u8 pdt[6];
+	u16 addr;
+
+	for (addr = 0x04e9; addr >= 0x0400 + 6; addr -= 6) {
+		if (rmi_read_block(fn->rmi_dev, addr, pdt, sizeof(pdt)) < 0 || !pdt[5])
+			return;
+		if (pdt[5] == 0x51) {
+			f12->f51_data = 0x0400 | pdt[3];
+			return;
+		}
+	}
+}
+
 static int rmi_f12_write_control_regs(struct rmi_function *fn)
 {
 	struct f12_data *f12 = dev_get_drvdata(&fn->dev);
@@ -373,6 +676,9 @@ static int rmi_f12_config(struct rmi_function *fn)
 	if (ret)
 		dev_warn(&fn->dev,
 			 "Failed to write F12 control registers: %d\n", ret);
+
+	if (f12->gesture && rmi_f12_write_gesture(fn, f12, true))
+		dev_warn(&fn->dev, "Failed to re-arm wakeup gestures\n");
 
 	return 0;
 }
@@ -502,6 +808,11 @@ static int rmi_f12_probe(struct rmi_function *fn)
 			sensor->attn_size += item->reg_size;
 			break;
 
+		case 4:
+			f12->data4 = item;
+			f12->data4_offset = data_offset;
+			break;
+
 		case 5:
 			f12->data5 = item;
 			f12->data5_offset = data_offset;
@@ -550,6 +861,43 @@ static int rmi_f12_probe(struct rmi_function *fn)
 	ret = rmi_2d_sensor_configure_input(fn, sensor);
 	if (ret)
 		return ret;
+
+	mutex_init(&f12->gesture_mutex);
+	if (rmi_get_register_desc_item(&f12->control_reg_desc, 20)) {
+		struct device *xdev = rmi_dev->xport->dev;
+
+		for (i = 0; i < F12_GESTURE_COUNT; i++)
+			input_set_capability(sensor->input, EV_KEY,
+					     rmi_f12_gestures[i].keycode);
+		device_init_wakeup(&fn->dev, true);
+		rmi_f12_find_f51(fn, f12);
+
+		ret = devm_device_add_group(&fn->dev, &rmi_f12_gesture_group);
+		if (ret)
+			return ret;
+
+		/* a stable path for the touch and power HALs */
+		ret = sysfs_create_link(&xdev->kobj, &fn->dev.kobj, "rmi4-f12");
+		if (ret)
+			return ret;
+		ret = devm_add_action_or_reset(&fn->dev, rmi_f12_remove_link, xdev);
+		if (ret)
+			return ret;
+
+		if (drm_is_panel_follower(xdev)) {
+			f12->panel_follower.funcs = &rmi_f12_panel_follower_funcs;
+			ret = drm_panel_add_follower(xdev, &f12->panel_follower);
+			if (ret)
+				return ret;
+			ret = devm_add_action_or_reset(&fn->dev,
+						       rmi_f12_remove_panel_follower,
+						       &f12->panel_follower);
+			if (ret)
+				return ret;
+		}
+		dev_info(&fn->dev, "wakeup gestures, swipes from F51 data %#x\n",
+			 f12->f51_data);
+	}
 
 	return 0;
 }

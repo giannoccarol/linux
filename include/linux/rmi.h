@@ -362,6 +362,10 @@ struct rmi_driver_data {
 	bool enabled;
 	struct mutex enabled_mutex;
 
+	/* a function reports wakeup gestures: stay powered, wake on IRQ */
+	bool wake_gesture;
+	bool gesture_suspended;
+
 	struct rmi4_attn_data attn_data;
 	DECLARE_KFIFO(attn_fifo, struct rmi4_attn_data, 16);
 };

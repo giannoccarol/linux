@@ -12,7 +12,33 @@ struct f1a_data {
 
 	u32 *keymap;
 	unsigned int num_keys;
+
+	/*
+	 * disabled: the keys report nothing (on-screen navigation instead);
+	 * swapped: the first two keys exchange their codes
+	 */
+	bool disabled;
+	bool swapped;
+	unsigned long pressed;
 };
+
+static u32 rmi_f1a_keycode(struct f1a_data *f1a, int key)
+{
+	if (f1a->swapped && f1a->num_keys >= 2 && key < 2)
+		key ^= 1;
+	return f1a->keymap[key];
+}
+
+/* release what is held before the keys change meaning */
+static void rmi_f1a_release_all(struct f1a_data *f1a)
+{
+	int key;
+
+	for (key = 0; key < f1a->num_keys; key++)
+		if (test_and_clear_bit(key, &f1a->pressed))
+			input_report_key(f1a->input, rmi_f1a_keycode(f1a, key), 0);
+	input_sync(f1a->input);
+}
 
 static int rmi_f1a_parse_device_properties(struct rmi_function *fn, struct f1a_data *f1a)
 {
@@ -68,11 +94,85 @@ static irqreturn_t rmi_f1a_attention(int irq, void *ctx)
 		return IRQ_RETVAL(error);
 	}
 
-	for (key = 0; key < f1a->num_keys; key++)
-		input_report_key(f1a->input, f1a->keymap[key],
-				 button_bitmask & BIT(key));
+	for (key = 0; key < f1a->num_keys; key++) {
+		bool down = !f1a->disabled && (button_bitmask & BIT(key));
+
+		if (down == test_bit(key, &f1a->pressed))
+			continue;
+		assign_bit(key, &f1a->pressed, down);
+		input_report_key(f1a->input, rmi_f1a_keycode(f1a, key), down);
+	}
 
 	return IRQ_HANDLED;
+}
+
+static ssize_t rmi_f1a_bool_show(struct device *dev, char *buf, bool val)
+{
+	return sysfs_emit(buf, "%d\n", val);
+}
+
+static ssize_t rmi_f1a_bool_store(struct device *dev, const char *buf,
+				  size_t count, bool *val)
+{
+	struct f1a_data *f1a = dev_get_drvdata(dev);
+	bool on;
+	int error;
+
+	error = kstrtobool(buf, &on);
+	if (error)
+		return error;
+
+	if (*val != on) {
+		rmi_f1a_release_all(f1a);
+		*val = on;
+	}
+
+	return count;
+}
+
+static ssize_t disabled_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	return rmi_f1a_bool_show(dev, buf,
+				 ((struct f1a_data *)dev_get_drvdata(dev))->disabled);
+}
+
+static ssize_t disabled_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	return rmi_f1a_bool_store(dev, buf, count,
+				  &((struct f1a_data *)dev_get_drvdata(dev))->disabled);
+}
+static DEVICE_ATTR_RW(disabled);
+
+static ssize_t swapped_show(struct device *dev, struct device_attribute *attr,
+			    char *buf)
+{
+	return rmi_f1a_bool_show(dev, buf,
+				 ((struct f1a_data *)dev_get_drvdata(dev))->swapped);
+}
+
+static ssize_t swapped_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	return rmi_f1a_bool_store(dev, buf, count,
+				  &((struct f1a_data *)dev_get_drvdata(dev))->swapped);
+}
+static DEVICE_ATTR_RW(swapped);
+
+static struct attribute *rmi_f1a_attrs[] = {
+	&dev_attr_disabled.attr,
+	&dev_attr_swapped.attr,
+	NULL,
+};
+
+static const struct attribute_group rmi_f1a_group = {
+	.attrs = rmi_f1a_attrs,
+};
+
+static void rmi_f1a_remove_link(void *data)
+{
+	sysfs_remove_link(&((struct device *)data)->kobj, "rmi4-f1a");
 }
 
 static int rmi_f1a_config(struct rmi_function *fn)
@@ -128,6 +228,19 @@ static int rmi_f1a_probe(struct rmi_function *fn)
 		return error;
 
 	dev_set_drvdata(&fn->dev, f1a);
+
+	if (f1a->num_keys) {
+		struct device *xdev = rmi_dev->xport->dev;
+
+		error = devm_device_add_group(&fn->dev, &rmi_f1a_group);
+		if (error)
+			return error;
+		/* a stable path for the touch HAL */
+		error = sysfs_create_link(&xdev->kobj, &fn->dev.kobj, "rmi4-f1a");
+		if (error)
+			return error;
+		return devm_add_action_or_reset(&fn->dev, rmi_f1a_remove_link, xdev);
+	}
 
 	return 0;
 }

@@ -198,8 +198,8 @@
 		interrupts-extended = <&tlmm 96 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&tlmm 31 GPIO_ACTIVE_LOW>;
 		vdd-supply = <&vreg_l22a_3p0>;
-		/* its 1.8 V (stock: a switch on GPIO 74 off L14); the panel drops L14 when off */
-		vio-supply = <&vreg_l14a_1p8>;
+		/* its own 1.8 V switch: L14 is the panel vdd, off with the display */
+		vio-supply = <&vreg_ts_1p8>;
 
 		syna,startup-delay-ms = <100>;
 
@@ -1799,6 +1799,17 @@
 		vin-supply = <&vph_pwr>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&wlan_bt_3p3_en_default>;
+	};
+
+	/* touchscreen 1.8 V load switch (vendor: synaptics,1v8-gpio) */
+	vreg_ts_1p8: ts-1p8-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "ts_1p8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 74 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
 	};
 
 	vreg_wlan_en: wlan-en-regulator {

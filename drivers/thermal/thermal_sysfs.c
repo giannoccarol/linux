@@ -546,11 +546,9 @@ cur_state_store(struct device *dev, struct device_attribute *attr,
 
 	guard(cooling_dev)(cdev);
 
-	result = cdev->ops->set_cur_state(cdev, state);
-	if (result)
-		return result;
-
-	thermal_cooling_device_stats_update(cdev, state);
+	/* combined with what the thermal zones request */
+	thermal_cdev_set_user_state(cdev, state);
+	__thermal_cdev_update(cdev);
 
 	return count;
 }

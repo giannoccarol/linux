@@ -1258,6 +1258,7 @@ void thermal_cooling_device_unregister(struct thermal_cooling_device *cdev)
 		return;
 
 	thermal_debug_cdev_remove(cdev);
+	thermal_cdev_clear_user_state(cdev);
 
 	if (thermal_cooling_device_exit(cdev))
 		device_unregister(&cdev->device);

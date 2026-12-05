@@ -16,6 +16,7 @@
 #include <linux/err.h>
 #include <linux/export.h>
 #include <linux/slab.h>
+#include <linux/xarray.h>
 #include <linux/string.h>
 #include <linux/sysfs.h>
 
@@ -163,10 +164,33 @@ static int thermal_cdev_set_cur_state(struct thermal_cooling_device *cdev, int s
 	return 0;
 }
 
+/*
+ * The state userspace asked for through cur_state (a thermal HAL): a floor
+ * the thermal zones' own requests are combined with, so a zone leaving its
+ * trip does not undo it. Kept outside struct thermal_cooling_device.
+ */
+static DEFINE_XARRAY(thermal_user_states);
+
+void thermal_cdev_set_user_state(struct thermal_cooling_device *cdev,
+				 unsigned long state)
+{
+	if (state)
+		xa_store(&thermal_user_states, cdev->id, xa_mk_value(state),
+			 GFP_KERNEL);
+	else
+		xa_erase(&thermal_user_states, cdev->id);
+}
+
+void thermal_cdev_clear_user_state(struct thermal_cooling_device *cdev)
+{
+	xa_erase(&thermal_user_states, cdev->id);
+}
+
 void __thermal_cdev_update(struct thermal_cooling_device *cdev)
 {
 	struct thermal_instance *instance;
-	unsigned long target = 0;
+	void *user = xa_load(&thermal_user_states, cdev->id);
+	unsigned long target = user ? xa_to_value(user) : 0;
 
 	/* Make sure cdev enters the deepest cooling state */
 	list_for_each_entry(instance, &cdev->thermal_instances, cdev_node) {

@@ -78,6 +78,8 @@
 #define BATT_TEMP_CNTRL_OFF		3
 #define BATT_TEMP_CNTRL_MASK		0x17
 #define TEMP_SENSE_ALWAYS_BIT		BIT(1)
+#define TEMP_SENSE_CHARGE_BIT		BIT(2)
+#define FORCE_RBIAS_ON_BIT		BIT(4)
 #define PATCH_NEG_CURRENT_BIT		BIT(3)
 #define BATT_IDED			BIT(3)
 #define FG_PROFILE_LEN			128
@@ -604,7 +606,9 @@ static int fg_apply_board_settings(struct pmi8994_fg *fg)
 	}
 
 	rc = fg_mem_masked_write(fg, EXTERNAL_SENSE_SELECT, BATT_TEMP_CNTRL_OFF,
-				 BATT_TEMP_CNTRL_MASK, TEMP_SENSE_ALWAYS_BIT);
+				 BATT_TEMP_CNTRL_MASK,
+				 FORCE_RBIAS_ON_BIT | TEMP_SENSE_ALWAYS_BIT |
+				 TEMP_SENSE_CHARGE_BIT);
 	if (rc)
 		return rc;
 

@@ -198,8 +198,13 @@
 		interrupts-extended = <&tlmm 96 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&tlmm 31 GPIO_ACTIVE_LOW>;
 		vdd-supply = <&vreg_l22a_3p0>;
+		/* its 1.8 V (stock: a switch on GPIO 74 off L14); the panel drops L14 when off */
+		vio-supply = <&vreg_l14a_1p8>;
 
 		syna,startup-delay-ms = <100>;
+
+		/* wakeup gestures arm while the display is off */
+		panel = <&panel>;
 
 		rmi4-f01@1 {
 			reg = <0x01>;
@@ -216,6 +221,26 @@
 /* VL6180 laser ranging sensor next to the rear camera */
 &blsp1_i2c6 {
 	status = "okay";
+
+	/* Synaptics S1302: the capacitive app switch and back keys */
+	touchkeys@20 {
+		compatible = "syna,rmi4-i2c";
+		reg = <0x20>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		interrupts-extended = <&tlmm 67 IRQ_TYPE_LEVEL_LOW>;
+
+		rmi4-f01@1 {
+			reg = <0x01>;
+			syna,nosleep-mode = <1>;
+		};
+
+		rmi4-f1a@1a {
+			reg = <0x1a>;
+			linux,keycodes = <KEY_BACK KEY_APPSELECT KEY_HOMEPAGE>;
+		};
+	};
 
 	proximity@29 {
 		compatible = "st,vl6180";
@@ -317,7 +342,7 @@
 	vddio-supply = <&vreg_l14a_1p8>;
 	status = "okay";
 
-	panel@0 {
+	panel: panel@0 {
 		compatible = "jdi,jd35695";
 		reg = <0>;
 
@@ -882,6 +907,13 @@
 			  < 550  4080000  600000>;
 	qcom,temp-hysteresis = <20>;
 
+	/*
+	 * Stock thermal mitigation: input current caps the thermal HAL steps
+	 * through as the skin warms (thermal-engine's battery actions)
+	 */
+	qcom,thermal-mitigation = <2000000 1000000 900000 800000>;
+	#cooling-cells = <2>;
+
 	status = "okay";
 };
 
@@ -1149,7 +1181,7 @@
 	thermal-zones {
 		cpu0-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <0>;
+			polling-delay = <250>;
 			thermal-sensors = <&tsens 7>;
 
 			trips {
@@ -1179,7 +1211,7 @@
 
 		cpu1-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <0>;
+			polling-delay = <250>;
 			thermal-sensors = <&tsens 8>;
 
 			trips {
@@ -1209,7 +1241,7 @@
 
 		cpu2-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <0>;
+			polling-delay = <250>;
 			thermal-sensors = <&tsens 9>;
 
 			trips {
@@ -1239,7 +1271,7 @@
 
 		cpu3-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <0>;
+			polling-delay = <250>;
 			thermal-sensors = <&tsens 10>;
 
 			trips {
@@ -1269,7 +1301,7 @@
 
 		cpu4-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <0>;
+			polling-delay = <250>;
 			thermal-sensors = <&tsens 13>;
 
 			trips {
@@ -1313,7 +1345,7 @@
 
 		cpu5-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <0>;
+			polling-delay = <250>;
 			thermal-sensors = <&tsens 14>;
 
 			trips {
@@ -1357,7 +1389,7 @@
 
 		cpu6-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <0>;
+			polling-delay = <250>;
 			thermal-sensors = <&tsens 15>;
 
 			trips {
@@ -1401,7 +1433,7 @@
 
 		cpu7-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <0>;
+			polling-delay = <250>;
 			thermal-sensors = <&tsens 6>;
 
 			trips {
@@ -1445,7 +1477,7 @@
 
 		popmem-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <0>;
+			polling-delay = <250>;
 			thermal-sensors = <&tsens 2>;
 
 			trips {
@@ -1475,7 +1507,7 @@
 
 		gpu-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <0>;
+			polling-delay = <250>;
 			thermal-sensors = <&tsens 12>;
 
 			trips {
@@ -2172,6 +2204,157 @@
 			function = "gpio";
 			drive-strength = <2>;
 			bias-disable;
+		};
+	};
+};
+
+/*
+ * Board thermistors (100k NTC, pulled up to the ADC reference), as the stock
+ * pm8994 VADC channels. quiet_therm sits under the back cover and is the skin
+ * temperature that stock thermal-engine throttled on.
+ */
+&pm8994_vadc {
+	channel@73 {
+		reg = <VADC_LR_MUX4_PU1_AMUX_THM1>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "msm_therm";
+	};
+
+	channel@74 {
+		reg = <VADC_LR_MUX5_PU1_AMUX_THM2>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "emmc_therm";
+	};
+
+	channel@75 {
+		reg = <VADC_LR_MUX6_PU1_AMUX_THM3>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "pa_therm0";
+	};
+
+	channel@77 {
+		reg = <VADC_LR_MUX8_PU1_AMUX_THM4>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "pa_therm1";
+	};
+
+	channel@78 {
+		reg = <VADC_LR_MUX9_PU1_AMUX_THM5>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "quiet_therm";
+	};
+};
+
+/ {
+	msm_therm_sensor: thermal-sensor-msm {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8994_vadc VADC_LR_MUX4_PU1_AMUX_THM1>;
+		io-channel-names = "sensor-channel";
+	};
+
+	emmc_therm_sensor: thermal-sensor-emmc {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8994_vadc VADC_LR_MUX5_PU1_AMUX_THM2>;
+		io-channel-names = "sensor-channel";
+	};
+
+	pa_therm0_sensor: thermal-sensor-pa-0 {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8994_vadc VADC_LR_MUX6_PU1_AMUX_THM3>;
+		io-channel-names = "sensor-channel";
+	};
+
+	pa_therm1_sensor: thermal-sensor-pa-1 {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8994_vadc VADC_LR_MUX8_PU1_AMUX_THM4>;
+		io-channel-names = "sensor-channel";
+	};
+
+	quiet_therm_sensor: thermal-sensor-quiet {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8994_vadc VADC_LR_MUX9_PU1_AMUX_THM5>;
+		io-channel-names = "sensor-channel";
+	};
+
+	thermal-zones {
+		msm-therm {
+			polling-delay-passive = <0>;
+			polling-delay = <1000>;
+			thermal-sensors = <&msm_therm_sensor>;
+
+			trips {
+				msm-therm-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		emmc-therm {
+			polling-delay-passive = <0>;
+			polling-delay = <1000>;
+			thermal-sensors = <&emmc_therm_sensor>;
+
+			trips {
+				emmc-therm-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		pa-therm0 {
+			polling-delay-passive = <0>;
+			polling-delay = <1000>;
+			thermal-sensors = <&pa_therm0_sensor>;
+
+			trips {
+				pa-therm0-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		pa-therm1 {
+			polling-delay-passive = <0>;
+			polling-delay = <1000>;
+			thermal-sensors = <&pa_therm1_sensor>;
+
+			trips {
+				pa-therm1-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		quiet-therm {
+			polling-delay-passive = <0>;
+			polling-delay = <1000>;
+			thermal-sensors = <&quiet_therm_sensor>;
+
+			trips {
+				quiet-therm-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
 		};
 	};
 };

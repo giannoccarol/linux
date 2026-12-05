@@ -9,6 +9,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
 
 #include <video/mipi_display.h>
@@ -23,6 +24,14 @@ struct jd35695 {
 	struct mipi_dsi_device *dsi;
 	struct regulator *vddio;
 	struct gpio_desc *reset_gpio;
+
+	/*
+	 * The touchscreen senses through the panel: for wakeup gestures the
+	 * panel only sleeps (display off, sleep in), out of reset and powered,
+	 * as the stock display driver did with gestures enabled
+	 */
+	bool touch_in_sleep;
+	bool vddio_on;
 };
 
 static inline struct jd35695 *to_jd35695(struct drm_panel *panel)
@@ -98,9 +107,12 @@ static int jd35695_prepare(struct drm_panel *panel)
 	struct jd35695 *ctx = to_jd35695(panel);
 	int ret;
 
-	ret = regulator_enable(ctx->vddio);
-	if (ret)
-		return ret;
+	if (!ctx->vddio_on) {
+		ret = regulator_enable(ctx->vddio);
+		if (ret)
+			return ret;
+		ctx->vddio_on = true;
+	}
 
 	jd35695_reset(ctx);
 
@@ -108,6 +120,7 @@ static int jd35695_prepare(struct drm_panel *panel)
 	if (ret < 0) {
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 		regulator_disable(ctx->vddio);
+		ctx->vddio_on = false;
 		return ret;
 	}
 
@@ -119,8 +132,12 @@ static int jd35695_unprepare(struct drm_panel *panel)
 	struct jd35695 *ctx = to_jd35695(panel);
 
 	jd35695_off(ctx);
+	if (ctx->touch_in_sleep)
+		return 0;
+
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	regulator_disable(ctx->vddio);
+	ctx->vddio_on = false;
 
 	return 0;
 }
@@ -174,6 +191,8 @@ static int jd35695_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "failed to get reset-gpios\n");
+
+	ctx->touch_in_sleep = device_property_read_bool(dev, "jdi,touch-in-sleep");
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);

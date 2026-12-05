@@ -23,6 +23,7 @@
 #include <linux/usb/gadget.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/thermal.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/reboot.h>
@@ -369,8 +370,17 @@ static int smbchg_usb_set_ilim_hc(struct smbchg_chip *chip, int current_ua)
  * @details: Find a suitable current limiting mode and use it to set the
  * current limit.
  */
+static int smbchg_thermal_cap(struct smbchg_chip *chip, int current_ua)
+{
+	if (chip->thermal_level && chip->thermal_level < chip->thermal_levels)
+		return min_t(int, current_ua,
+			     chip->thermal_icl_ua[chip->thermal_level]);
+	return current_ua;
+}
+
 static int smbchg_usb_set_ilim(struct smbchg_chip *chip, int current_ua)
 {
+	current_ua = smbchg_thermal_cap(chip, current_ua);
 	size_t i;
 	int ret;
 
@@ -428,6 +438,7 @@ static int smbchg_usb_aicl_enable(struct smbchg_chip *chip, int ceiling_ua)
 	size_t ilim_index;
 	int ret;
 
+	ceiling_ua = smbchg_thermal_cap(chip, ceiling_ua);
 	if (ceiling_ua < chip->data->ilim_table[0])
 		ceiling_ua = chip->data->ilim_table[0];
 
@@ -483,6 +494,9 @@ static int smbchg_usb_aicl_enable(struct smbchg_chip *chip, int ceiling_ua)
 static int smbchg_charging_enable(struct smbchg_chip *chip, bool enable)
 {
 	int ret;
+
+	if (chip->user_inhibit)
+		enable = false;
 
 	ret = regmap_update_bits(chip->regmap,
 				 chip->base + SMBCHG_BAT_IF_CMD_CHG, CHG_EN_BIT,
@@ -1718,6 +1732,10 @@ static int smbchg_get_status(struct smbchg_chip *chip)
 	if (!smbchg_usb_src_detected(chip))
 		return POWER_SUPPLY_STATUS_DISCHARGING;
 
+	/* charge_behaviour inhibit-charge: powered from USB, battery idle */
+	if (chip->user_inhibit)
+		return POWER_SUPPLY_STATUS_NOT_CHARGING;
+
 	ret = regmap_read(chip->regmap, chip->base + SMBCHG_CHGR_RT_STS,
 			  &value);
 	if (ret) {
@@ -1783,12 +1801,86 @@ static int smbchg_get_property(struct power_supply *psy,
 			return ret;
 		val->intval = ret;
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		val->intval = chip->user_inhibit ?
+			POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE :
+			POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+		break;
 	default:
 		dev_err(chip->dev, "Invalid property: %d\n", psp);
 		return -EINVAL;
 	}
 
 	return 0;
+}
+
+static int smbchg_cdev_get_max_state(struct thermal_cooling_device *cdev,
+				     unsigned long *state)
+{
+	struct smbchg_chip *chip = cdev->devdata;
+
+	*state = chip->thermal_levels - 1;
+	return 0;
+}
+
+static int smbchg_cdev_get_cur_state(struct thermal_cooling_device *cdev,
+				     unsigned long *state)
+{
+	struct smbchg_chip *chip = cdev->devdata;
+
+	*state = chip->thermal_level;
+	return 0;
+}
+
+static int smbchg_cdev_set_cur_state(struct thermal_cooling_device *cdev,
+				     unsigned long state)
+{
+	struct smbchg_chip *chip = cdev->devdata;
+	int ret = 0;
+
+	if (state >= chip->thermal_levels)
+		return -EINVAL;
+
+	mutex_lock(&chip->lock);
+	if (chip->thermal_level != state) {
+		chip->thermal_level = state;
+		dev_dbg(chip->dev, "thermal mitigation level %lu: input %u uA\n",
+			state, chip->thermal_icl_ua[state]);
+		ret = smbchg_apply_input_policy(chip);
+	}
+	mutex_unlock(&chip->lock);
+
+	return ret;
+}
+
+static const struct thermal_cooling_device_ops smbchg_cdev_ops = {
+	.get_max_state = smbchg_cdev_get_max_state,
+	.get_cur_state = smbchg_cdev_get_cur_state,
+	.set_cur_state = smbchg_cdev_set_cur_state,
+};
+
+static int smbchg_thermal_init(struct smbchg_chip *chip)
+{
+	struct device_node *np = chip->dev->of_node;
+	int n = of_property_count_u32_elems(np, "qcom,thermal-mitigation");
+	int ret;
+
+	if (n <= 0)
+		return 0;
+
+	chip->thermal_icl_ua = devm_kcalloc(chip->dev, n, sizeof(u32), GFP_KERNEL);
+	if (!chip->thermal_icl_ua)
+		return -ENOMEM;
+	ret = of_property_read_u32_array(np, "qcom,thermal-mitigation",
+					 chip->thermal_icl_ua, n);
+	if (ret)
+		return ret;
+	chip->thermal_levels = n;
+
+	chip->cdev = devm_thermal_of_cooling_device_register(chip->dev, 0,
+							     "smbchg-usb", chip,
+							     &smbchg_cdev_ops);
+	return PTR_ERR_OR_ZERO(chip->cdev);
 }
 
 static int smbchg_set_property(struct power_supply *psy,
@@ -1813,6 +1905,17 @@ static int smbchg_set_property(struct power_supply *psy,
 			return -EINVAL;
 
 		ret = smbchg_charging_set_ilim(chip, val->intval);
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		if (val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
+		    val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
+			return -EINVAL;
+		mutex_lock(&chip->lock);
+		chip->user_inhibit =
+			val->intval == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+		ret = smbchg_charging_enable(chip, !chip->temp_inhibit);
+		mutex_unlock(&chip->lock);
+		power_supply_changed(chip->usb_psy);
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 		mutex_lock(&chip->lock);
@@ -1865,6 +1968,7 @@ static int smbchg_property_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		return true;
 	default:
 		return false;
@@ -1884,7 +1988,8 @@ static enum power_supply_property smbchg_props[] = {
 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
 	POWER_SUPPLY_PROP_CURRENT_MAX,
 	POWER_SUPPLY_PROP_USB_TYPE,
-	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT
+	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR
 };
 
 static const struct power_supply_desc smbchg_usb_psy_desc = {
@@ -1896,6 +2001,8 @@ static const struct power_supply_desc smbchg_usb_psy_desc = {
 		     BIT(POWER_SUPPLY_USB_TYPE_CDP),
 	.properties = smbchg_props,
 	.num_properties = ARRAY_SIZE(smbchg_props),
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 	.get_property = smbchg_get_property,
 	.set_property = smbchg_set_property,
 	.property_is_writeable = smbchg_property_is_writeable
@@ -2121,6 +2228,10 @@ static int smbchg_probe(struct platform_device *pdev)
 			ERR_PTR(ret));
 		return ret;
 	}
+
+	ret = smbchg_thermal_init(chip);
+	if (ret)
+		return dev_err_probe(chip->dev, ret, "thermal mitigation\n");
 
 	if (chip->batt_info->voltage_max_design_uv == -EINVAL) {
 		dev_err(chip->dev,

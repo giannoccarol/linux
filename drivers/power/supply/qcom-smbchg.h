@@ -280,6 +280,15 @@ struct smbchg_chip {
 	u32 temp_hyst;
 	int temp_zone;
 	bool temp_inhibit;
+
+	/* charge_behaviour inhibit-charge: USB powers the phone, no charging */
+	bool user_inhibit;
+
+	/* stock qcom,thermal-mitigation: input current caps per cooling state */
+	u32 *thermal_icl_ua;
+	unsigned int thermal_levels;
+	unsigned int thermal_level;
+	struct thermal_cooling_device *cdev;
 	struct power_supply *temp_batt;
 	struct device_node *batt_np;
 

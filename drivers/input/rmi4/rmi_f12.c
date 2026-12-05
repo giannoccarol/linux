@@ -6,6 +6,8 @@
 #include <linux/input/mt.h>
 #include <linux/pm_wakeup.h>
 #include <drm/drm_panel.h>
+#include <linux/delay.h>
+#include <linux/workqueue.h>
 #include <linux/rmi.h>
 #include <linux/sizes.h>
 #include <linux/unaligned.h>
@@ -71,6 +73,7 @@ struct f12_data {
 	unsigned long gestures;	/* enabled gestures, BIT(id) */
 	u16 f51_data;		/* custom F51 data: swipe direction */
 	struct drm_panel_follower panel_follower;
+	struct work_struct reset_work;
 
 	unsigned long irq_mask[];
 };
@@ -305,6 +308,8 @@ static const struct {
 	[F12_GESTURE_UP_SWIPE]		= { "up_swipe", 259 },
 };
 
+#define F12_RESET_CMD		0x01	/* F01 command: device reset */
+#define F12_RESET_DELAY_MS	100
 #define F12_GESTURE_REG		0x0007
 #define F12_TYPE_DOUBLE_TAP	0x03
 #define F12_TYPE_SWIPE		0x07
@@ -594,13 +599,58 @@ static const struct attribute_group rmi_f12_gesture_group = {
 	.attrs = rmi_f12_gesture_attrs,
 };
 
+/*
+ * The touchscreen senses through the panel and does not pick the panel's
+ * timing up again reliably once it powers back on: reset it then and
+ * configure it again, as the stock driver did on every unblank.
+ */
+static void rmi_f12_reset_work(struct work_struct *work)
+{
+	struct f12_data *f12 = container_of(work, struct f12_data, reset_work);
+	struct rmi_device *rmi_dev = f12->sensor.fn->rmi_dev;
+	struct rmi_driver_data *drvdata = dev_get_drvdata(&rmi_dev->dev);
+	int error;
+
+	if (!drvdata->f01_container)
+		return;
+
+	error = rmi_write(rmi_dev, drvdata->f01_container->fd.command_base_addr,
+			  F12_RESET_CMD);
+	if (error) {
+		dev_warn(&f12->sensor.fn->dev, "reset after unblank failed: %d\n",
+			 error);
+		return;
+	}
+	msleep(F12_RESET_DELAY_MS);
+
+	error = rmi_dev->driver->reset_handler(rmi_dev);
+	if (error)
+		dev_warn(&f12->sensor.fn->dev, "reconfigure after unblank failed: %d\n",
+			 error);
+}
+
 /* The display drives gesture mode: on while the panel is powered down */
 static int rmi_f12_panel_prepared(struct drm_panel_follower *follower)
 {
 	struct f12_data *f12 = container_of(follower, struct f12_data, panel_follower);
+	bool was_off = f12->panel_off;
+	int error;
 
 	f12->panel_off = false;
-	return rmi_f12_update_gesture_mode(f12->sensor.fn);
+	error = rmi_f12_update_gesture_mode(f12->sensor.fn);
+	/*
+	 * Only after a real power cycle: adding the follower calls this at
+	 * once for a panel that is already on, while the PDT scan still runs.
+	 */
+	if (was_off)
+		schedule_work(&f12->reset_work);
+
+	return error;
+}
+
+static void rmi_f12_cancel_reset(void *data)
+{
+	cancel_work_sync(data);
 }
 
 static int rmi_f12_panel_unpreparing(struct drm_panel_follower *follower)
@@ -885,6 +935,11 @@ static int rmi_f12_probe(struct rmi_function *fn)
 			return ret;
 
 		if (drm_is_panel_follower(xdev)) {
+			INIT_WORK(&f12->reset_work, rmi_f12_reset_work);
+			ret = devm_add_action_or_reset(&fn->dev, rmi_f12_cancel_reset,
+						       &f12->reset_work);
+			if (ret)
+				return ret;
 			f12->panel_follower.funcs = &rmi_f12_panel_follower_funcs;
 			ret = drm_panel_add_follower(xdev, &f12->panel_follower);
 			if (ret)

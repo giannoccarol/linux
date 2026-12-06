@@ -2190,8 +2190,9 @@
 					      "core",
 					      "vsync";
 
-				interconnects = <&mmssnoc MNOC_MAS_MDP_PORT0 &bimc BIMC_SLV_EBI_CH0>;
-				interconnect-names = "mdp0-mem";
+				interconnects = <&mmssnoc MNOC_MAS_MDP_PORT0 &bimc BIMC_SLV_EBI_CH0>,
+						<&mmssnoc MNOC_MAS_MDP_PORT1 &bimc BIMC_SLV_EBI_CH0>;
+				interconnect-names = "mdp0-mem", "mdp1-mem";
 
 				iommus = <&mdp_iommu 0>;
 

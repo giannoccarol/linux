@@ -1675,6 +1675,46 @@ static const struct qcom_iommu_cfg msm8994_vfe_cfg = {
 	.num_sids = ARRAY_SIZE(msm8994_vfe_sids),
 };
 
+static const struct qcom_iommu_bfb_reg msm8994_cpp_bfb[] = {
+	/* qcom,iommu-bfb-regs/-data of the vendor cpp_iommu node, in order */
+	{ 0x000, 0x00000003 },
+	{ 0x04c, 0x000003ff },
+	{ 0x060, 0x00001555 },
+	{ 0x514, 0x00000000 },
+	{ 0x540, 0x00000004 },
+	{ 0x56c, 0x00000010 },
+	{ 0x0ac, 0x00001400 },
+	{ 0x15c, 0x000164b2 },
+	{ 0x20c, 0x00001400 },
+	{ 0x2bc, 0x0001640a },
+	{ 0x314, 0x00000000 },
+	{ 0x394, 0x00000000 },
+	{ 0x414, 0x0000000a },
+	{ 0x494, 0x00000032 },
+	{ 0x008, 0x00000000 },
+	{ 0x00c, 0x00000000 },
+};
+
+/*
+ * The CPP 5.x of MSM8994 has an SMMU of its own (vendor "cpp_0"); like the
+ * VFE one it is left non-secure, with the CPP on stream ID 2.
+ */
+static const struct qcom_iommu_sid msm8994_cpp_sids[] = {
+	{ .cbndx = 0, .sid = 2 },
+};
+
+static const struct qcom_iommu_cfg msm8994_cpp_cfg = {
+	.halt = true,
+	.no_stall = true,
+	.fmt = ARM_V7S,
+	.no_afe = true,
+	.ctx_restore = true,
+	.bfb = msm8994_cpp_bfb,
+	.num_bfb = ARRAY_SIZE(msm8994_cpp_bfb),
+	.sids = msm8994_cpp_sids,
+	.num_sids = ARRAY_SIZE(msm8994_cpp_sids),
+};
+
 static const struct of_device_id qcom_iommu_of_match[] = {
 	{ .compatible = "qcom,msm-iommu-v1" },
 	{ .compatible = "qcom,msm-iommu-v2" },
@@ -1686,6 +1726,7 @@ static const struct of_device_id qcom_iommu_of_match[] = {
 	{ .compatible = "qcom,msm8992-mdp-iommu", .data = &msm8992_mdp_cfg },
 	{ .compatible = "qcom,msm8994-mdp-iommu", .data = &msm8994_mdp_cfg },
 	{ .compatible = "qcom,msm8994-vfe-iommu", .data = &msm8994_vfe_cfg },
+	{ .compatible = "qcom,msm8994-cpp-iommu", .data = &msm8994_cpp_cfg },
 	{ /* sentinel */ }
 };
 

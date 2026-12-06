@@ -72,3 +72,4 @@ obj-y				+= amd-sbi/
 obj-$(CONFIG_MISC_RP1)		+= rp1/
 obj-$(CONFIG_FPC1020_TEE)	+= fpc1020_tee.o
 obj-$(CONFIG_INTEL_SSEI)	+= issei/
+obj-y += ashmem.o

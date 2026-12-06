@@ -457,6 +457,7 @@ static const struct mdp5_cfg_hw msm8x94_config = {
 			 [1] = 1,  [4] = 1,  [7] = 1, [19] = 1,
 			[16] = 5, [17] = 5, [18] = 5, [22] = 5,
 		},
+		.fixed_wm = { 0x40, 0x80, 0xc0 },
 	},
 	.ctl = {
 		.count = 5,

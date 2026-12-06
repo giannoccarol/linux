@@ -26,6 +26,8 @@ struct mdp5_smp {
 	u32 pipe_reqprio_fifo_wm0[SSPP_MAX];
 	u32 pipe_reqprio_fifo_wm1[SSPP_MAX];
 	u32 pipe_reqprio_fifo_wm2[SSPP_MAX];
+
+	u32 fixed_wm[3];
 };
 
 static inline
@@ -98,6 +100,19 @@ static void set_fifo_thresholds(struct mdp5_smp *smp,
 {
 	u32 smp_entries_per_blk = smp->blk_size / (128 / BITS_PER_BYTE);
 	u32 val;
+
+	/*
+	 * The vendor driver keeps the same watermarks on every pipe of
+	 * msm8994; zeroing them on release or deriving them from per-commit
+	 * MMB counts left pipes that stayed on screen at 0 and they starved
+	 * under load (frames shifted sideways on the command-mode panel).
+	 */
+	if (smp->fixed_wm[0]) {
+		smp->pipe_reqprio_fifo_wm0[pipe] = smp->fixed_wm[0];
+		smp->pipe_reqprio_fifo_wm1[pipe] = smp->fixed_wm[1];
+		smp->pipe_reqprio_fifo_wm2[pipe] = smp->fixed_wm[2];
+		return;
+	}
 
 	/* 1/4 of SMP pool that is being fetched */
 	val = (nblks * smp_entries_per_blk) / 4;
@@ -371,6 +386,13 @@ struct mdp5_smp *mdp5_smp_init(struct mdp5_kms *mdp5_kms, const struct mdp5_smp_
 	smp->dev = mdp5_kms->dev;
 	smp->blk_cnt = cfg->mmb_count;
 	smp->blk_size = cfg->mmb_size;
+	memcpy(smp->fixed_wm, cfg->fixed_wm, sizeof(smp->fixed_wm));
+	if (smp->fixed_wm[0]) {
+		enum mdp5_pipe pipe;
+
+		for (pipe = 0; pipe < SSPP_MAX; pipe++)
+			set_fifo_thresholds(smp, pipe, 0);
+	}
 
 	global_state = mdp5_get_existing_global_state(mdp5_kms);
 	state = &global_state->smp;

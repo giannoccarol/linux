@@ -62,6 +62,7 @@ struct mdp5_smp_block {
 	uint32_t clients[MAX_CLIENTS];	/* SMP port allocation /pipe */
 	mdp5_smp_state_t reserved_state;/* SMP MMBs statically allocated */
 	uint8_t reserved[MAX_CLIENTS];	/* # of MMBs allocated per client */
+	uint32_t fixed_wm[3];		/* REQPRIO FIFO watermarks of every pipe (0: from its MMBs) */
 };
 
 struct mdp5_mdp_block {

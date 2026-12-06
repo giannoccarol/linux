@@ -2045,6 +2045,10 @@
 	};
 };
 
+&cpp {
+	status = "okay";
+};
+
 &camss {
 	vdda-supply = <&vreg_l2a_1p25>;
 	status = "okay";

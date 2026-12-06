@@ -1154,6 +1154,52 @@
 		};
 
 
+		cpp_iommu: iommu@fda84000 {
+			compatible = "qcom,msm8994-cpp-iommu";
+			reg = <0xfda84000 0x8000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			#iommu-cells = <1>;
+			ranges = <0 0xfda8c000 0x1000>;
+
+			clocks = <&mmcc CAMSS_VFE_CPP_AHB_CLK>,
+				 <&mmcc CAMSS_VFE_CPP_AXI_CLK>,
+				 <&mmcc CAMSS_AHB_CLK>,
+				 <&mmcc CAMSS_TOP_AHB_CLK>;
+			clock-names = "iface", "bus", "alt_iface", "alt_bus";
+			power-domains = <&mmcc CPP_GDSC>;
+
+			/* cpp_0 */
+			iommu-ctx@0 {
+				compatible = "qcom,msm-iommu-v1-ns";
+				reg = <0x0 0x1000>;
+				interrupts = <GIC_SPI 266 IRQ_TYPE_LEVEL_HIGH>;
+			};
+		};
+
+		cpp: cpp@fda04000 {
+			compatible = "qcom,msm8994-cpp";
+			reg = <0xfda04000 0x100>,
+			      <0xfda80000 0x200>,
+			      <0xfda18000 0x10>;
+			reg-names = "cpp", "vbif", "hw";
+			interrupts = <GIC_SPI 49 IRQ_TYPE_EDGE_RISING>;
+			clocks = <&mmcc CAMSS_TOP_AHB_CLK>,
+				 <&mmcc CAMSS_AHB_CLK>,
+				 <&mmcc CAMSS_MICRO_AHB_CLK>,
+				 <&mmcc CAMSS_VFE_CPP_AHB_CLK>,
+				 <&mmcc CAMSS_VFE_CPP_AXI_CLK>,
+				 <&mmcc CAMSS_VFE_CPP_CLK>;
+			clock-names = "top_ahb", "ahb", "micro_ahb",
+				      "cpp_ahb", "cpp_axi", "core";
+			resets = <&mmcc CAMSS_MICRO_BCR>;
+			power-domains = <&mmcc CPP_GDSC>;
+			iommus = <&cpp_iommu 0>;
+			interconnects = <&mmssnoc MNOC_MAS_CPP &bimc BIMC_SLV_EBI_CH0>;
+			firmware-name = "qcom/msm8994/cpp_firmware_v1_8_0.fw";
+			status = "disabled";
+		};
+
 		vfe_iommu: iommu@fda44000 {
 			compatible = "qcom,msm8994-vfe-iommu";
 			reg = <0xfda44000 0x8000>;

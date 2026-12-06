@@ -1192,6 +1192,9 @@
 				 <&mmcc CAMSS_VFE_CPP_CLK>;
 			clock-names = "top_ahb", "ahb", "micro_ahb",
 				      "cpp_ahb", "cpp_axi", "core";
+			/* the core branch does not pass a rate on to its source */
+			assigned-clocks = <&mmcc CPP_CLK_SRC>;
+			assigned-clock-rates = <480000000>;
 			resets = <&mmcc CAMSS_MICRO_BCR>;
 			power-domains = <&mmcc CPP_GDSC>;
 			iommus = <&cpp_iommu 0>;

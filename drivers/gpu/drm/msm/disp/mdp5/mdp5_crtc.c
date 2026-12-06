@@ -8,6 +8,7 @@
 #include <linux/sort.h>
 
 #include <drm/drm_atomic.h>
+#include <drm/drm_atomic_helper.h>
 #include <drm/drm_blend.h>
 #include <drm/drm_mode.h>
 #include <drm/drm_crtc.h>
@@ -50,6 +51,10 @@ struct mdp5_crtc {
 	struct mdp_irq pp_done;
 
 	struct completion pp_completion;
+
+	/* a stalled command-mode transfer: take the display down and back up */
+	struct work_struct recover_work;
+	unsigned long last_recover;
 
 	bool lm_cursor_enabled;
 
@@ -1227,9 +1232,59 @@ static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 
 	ret = wait_for_completion_timeout(&mdp5_crtc->pp_completion,
 						msecs_to_jiffies(50));
-	if (ret == 0)
+	if (ret == 0) {
 		dev_warn_ratelimited(dev->dev, "pp done time out, lm=%d\n",
 				     mdp5_cstate->pipeline.mixer->lm);
+
+		/*
+		 * The next commit kicks off as soon as this returns: a kickoff
+		 * while this transfer is still running corrupts the frame
+		 * position in the panel for good. So wait for it to end; only
+		 * one that never does needs the reset.
+		 */
+		ret = wait_for_completion_timeout(&mdp5_crtc->pp_completion,
+						  msecs_to_jiffies(500));
+		if (ret) {
+			dev_warn_ratelimited(dev->dev, "pp done %u ms late\n",
+					     jiffies_to_msecs(msecs_to_jiffies(500) - ret));
+			return;
+		}
+
+		if (time_after(jiffies, mdp5_crtc->last_recover + 5 * HZ)) {
+			mdp5_crtc->last_recover = jiffies;
+			schedule_work(&mdp5_crtc->recover_work);
+		}
+	}
+}
+
+static void mdp5_crtc_recover_worker(struct work_struct *work)
+{
+	struct mdp5_crtc *mdp5_crtc = container_of(work, struct mdp5_crtc,
+						   recover_work);
+	struct drm_device *dev = mdp5_crtc->base.dev;
+	struct drm_atomic_commit *state;
+	int ret;
+
+	dev_warn(dev->dev, "%s: transfer stalled, resetting the display\n",
+		 mdp5_crtc->base.name);
+
+	state = drm_atomic_helper_suspend(dev);
+	if (IS_ERR(state)) {
+		dev_err(dev->dev, "display reset: suspend failed: %ld\n",
+			PTR_ERR(state));
+		return;
+	}
+
+	ret = drm_atomic_helper_resume(dev, state);
+	if (ret)
+		dev_err(dev->dev, "display reset: resume failed: %d\n", ret);
+}
+
+static void mdp5_crtc_recover_cleanup(struct drm_device *dev, void *ptr)
+{
+	struct mdp5_crtc *mdp5_crtc = ptr;
+
+	cancel_work_sync(&mdp5_crtc->recover_work);
 }
 
 static void mdp5_crtc_wait_for_flush_done(struct drm_crtc *crtc)
@@ -1347,6 +1402,8 @@ struct drm_crtc *mdp5_crtc_init(struct drm_device *dev,
 	init_completion(&mdp5_crtc->pp_completion);
 	/* nothing has been kicked off yet */
 	complete_all(&mdp5_crtc->pp_completion);
+	INIT_WORK(&mdp5_crtc->recover_work, mdp5_crtc_recover_worker);
+	mdp5_crtc->last_recover = jiffies - 5 * HZ;
 
 	mdp5_crtc->vblank.irq = mdp5_crtc_vblank_irq;
 	mdp5_crtc->err.irq = mdp5_crtc_err_irq;
@@ -1357,6 +1414,10 @@ struct drm_crtc *mdp5_crtc_init(struct drm_device *dev,
 	drm_flip_work_init(&mdp5_crtc->unref_cursor_work,
 			"unref cursor", unref_cursor_worker);
 	ret = drmm_add_action_or_reset(dev, mdp5_crtc_flip_cleanup, mdp5_crtc);
+	if (ret)
+		return ERR_PTR(ret);
+
+	ret = drmm_add_action_or_reset(dev, mdp5_crtc_recover_cleanup, mdp5_crtc);
 	if (ret)
 		return ERR_PTR(ret);
 

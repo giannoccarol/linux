@@ -153,6 +153,16 @@ void drm_panel_prepare(struct drm_panel *panel)
 
 	mutex_lock(&panel->follower_lock);
 
+	list_for_each_entry(follower, &panel->followers, list) {
+		if (!follower->funcs->panel_preparing)
+			continue;
+
+		ret = follower->funcs->panel_preparing(follower);
+		if (ret < 0)
+			dev_info(panel->dev, "%ps failed: %d\n",
+				 follower->funcs->panel_preparing, ret);
+	}
+
 	if (panel->funcs && panel->funcs->prepare) {
 		ret = panel->funcs->prepare(panel);
 		if (ret < 0)
@@ -224,6 +234,16 @@ void drm_panel_unprepare(struct drm_panel *panel)
 			goto exit;
 	}
 	panel->prepared = false;
+
+	list_for_each_entry(follower, &panel->followers, list) {
+		if (!follower->funcs->panel_unprepared)
+			continue;
+
+		ret = follower->funcs->panel_unprepared(follower);
+		if (ret < 0)
+			dev_info(panel->dev, "%ps failed: %d\n",
+				 follower->funcs->panel_unprepared, ret);
+	}
 
 exit:
 	mutex_unlock(&panel->follower_lock);
@@ -650,6 +670,10 @@ void drm_panel_remove_follower(struct drm_panel_follower *follower)
 			dev_info(panel->dev, "%ps failed: %d\n",
 				 follower->funcs->panel_unpreparing, ret);
 	}
+	if (follower->wake) {
+		follower->wake = false;
+		panel->wake_followers--;
+	}
 	list_del_init(&follower->list);
 
 	mutex_unlock(&panel->follower_lock);
@@ -658,6 +682,31 @@ void drm_panel_remove_follower(struct drm_panel_follower *follower)
 	drm_panel_put(panel);
 }
 EXPORT_SYMBOL(drm_panel_remove_follower);
+
+void drm_panel_follower_set_wake(struct drm_panel_follower *follower, bool wake)
+{
+	struct drm_panel *panel = follower->panel;
+
+	if (!panel)
+		return;
+
+	mutex_lock(&panel->follower_lock);
+	if (follower->wake != wake) {
+		follower->wake = wake;
+		if (wake)
+			panel->wake_followers++;
+		else
+			panel->wake_followers--;
+	}
+	mutex_unlock(&panel->follower_lock);
+}
+EXPORT_SYMBOL(drm_panel_follower_set_wake);
+
+bool drm_panel_has_wake_followers(struct drm_panel *panel)
+{
+	return panel && READ_ONCE(panel->wake_followers) > 0;
+}
+EXPORT_SYMBOL(drm_panel_has_wake_followers);
 
 static void drm_panel_remove_follower_void(void *follower)
 {

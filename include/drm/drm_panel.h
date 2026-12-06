@@ -148,6 +148,13 @@ struct drm_panel_funcs {
 
 struct drm_panel_follower_funcs {
 	/**
+	 * @panel_preparing:
+	 *
+	 * Called before the panel is powered on.
+	 */
+	int (*panel_preparing)(struct drm_panel_follower *follower);
+
+	/**
 	 * @panel_prepared:
 	 *
 	 * Called after the panel has been powered on.
@@ -160,6 +167,13 @@ struct drm_panel_follower_funcs {
 	 * Called before the panel is powered off.
 	 */
 	int (*panel_unpreparing)(struct drm_panel_follower *follower);
+
+	/**
+	 * @panel_unprepared:
+	 *
+	 * Called after the panel has been powered off.
+	 */
+	int (*panel_unprepared)(struct drm_panel_follower *follower);
 
 	/**
 	 * @panel_enabled:
@@ -197,6 +211,14 @@ struct drm_panel_follower {
 	 * The panel we're dependent on; set by drm_panel_add_follower().
 	 */
 	struct drm_panel *panel;
+
+	/**
+	 * @wake:
+	 *
+	 * True if this follower wants the panel kept awake enough for wakeup
+	 * gestures while off; updated by drm_panel_follower_set_wake().
+	 */
+	bool wake;
 };
 
 /**
@@ -257,6 +279,14 @@ struct drm_panel {
 	 * Lock for followers list.
 	 */
 	struct mutex follower_lock;
+
+	/**
+	 * @wake_followers:
+	 *
+	 * Number of followers with wakeup gestures enabled; protected by
+	 * @follower_lock.
+	 */
+	unsigned int wake_followers;
 
 	/**
 	 * @prepare_prev_first:
@@ -351,6 +381,9 @@ int drm_panel_add_follower(struct device *follower_dev,
 void drm_panel_remove_follower(struct drm_panel_follower *follower);
 int devm_drm_panel_add_follower(struct device *follower_dev,
 				struct drm_panel_follower *follower);
+void drm_panel_follower_set_wake(struct drm_panel_follower *follower,
+				 bool wake);
+bool drm_panel_has_wake_followers(struct drm_panel *panel);
 #else
 static inline bool drm_is_panel_follower(struct device *dev)
 {
@@ -368,6 +401,13 @@ static inline int devm_drm_panel_add_follower(struct device *follower_dev,
 					      struct drm_panel_follower *follower)
 {
 	return -ENODEV;
+}
+
+static inline void drm_panel_follower_set_wake(struct drm_panel_follower *follower,
+					       bool wake) { }
+static inline bool drm_panel_has_wake_followers(struct drm_panel *panel)
+{
+	return false;
 }
 #endif
 

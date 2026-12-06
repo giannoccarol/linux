@@ -1783,8 +1783,6 @@
 		#clock-cells = <0>;
 		clock-frequency = <32768>;
 		clock-output-names = "divclk4";
-		pinctrl-names = "default";
-		pinctrl-0 = <&divclk4_default>;
 	};
 
 	vreg_wlan_bt_3p3: wlan-bt-3p3-regulator {
@@ -1795,7 +1793,12 @@
 		gpio = <&pm8994_gpios 9 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		startup-delay-us = <4000>;
-		regulator-always-on;
+		/*
+		 * Off with WLAN_EN when PCIe power cycles the QCA6174: WLAN_EN
+		 * alone leaves the chip powered through this rail and BT_EN
+		 */
+		off-on-delay-us = <500000>;
+		regulator-boot-on;
 		vin-supply = <&vph_pwr>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&wlan_bt_3p3_en_default>;
@@ -1852,11 +1855,13 @@
 	compatible = "pciclass,0604";
 	reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
 	vpcie3v3-supply = <&vreg_wlan_en>;
+	/* the QCA6174 sleep clock, shared with its Bluetooth side */
+	clocks = <&divclk4>;
 };
 
 &pm8994_gpios {
 	pinctrl-names = "default";
-	pinctrl-0 = <&bt_en_default>;
+	pinctrl-0 = <&bt_en_default>, <&divclk4_default>;
 
 	bt_en_default: bt-en-default-state {
 		pins = "gpio19";
@@ -1871,6 +1876,8 @@
 		pins = "gpio18";
 		function = PMIC_GPIO_FUNC_FUNC2;
 		power-source = <PM8994_GPIO_S4>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+		output-enable;
 		bias-disable;
 	};
 
@@ -1884,6 +1891,17 @@
 };
 
 &tlmm {
+	/*
+	 * QCA6174 bootstrap pin (vendor: wlan-bootstrap-gpio), held high
+	 * before WLAN_EN rises as the vendor driver does.
+	 */
+	wlan-bootstrap-hog {
+		gpio-hog;
+		gpios = <112 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "wlan-bootstrap";
+	};
+
 	wlan_en_default: wlan-en-default-state {
 		pins = "gpio113";
 		function = "gpio";

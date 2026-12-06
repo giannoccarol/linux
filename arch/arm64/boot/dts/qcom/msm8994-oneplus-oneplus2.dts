@@ -2004,6 +2004,8 @@
 		pins = "mpp4";
 		function = "sink";
 		drive-strength = <0>;
+		/* the bootloader leaves it on DTEST1 */
+		qcom,dtest = <0>;
 		output-low;
 	};
 };

@@ -31,6 +31,7 @@ struct jd35695 {
 	 * as the stock display driver did with gestures enabled
 	 */
 	bool touch_in_sleep;
+	bool gesture_sleep;
 	bool vddio_on;
 };
 
@@ -95,9 +96,9 @@ static int jd35695_off(struct jd35695 *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x10);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x00);
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 100);
+	mipi_dsi_msleep(&dsi_ctx, 20);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 100);
+	mipi_dsi_msleep(&dsi_ctx, 120);
 
 	return dsi_ctx.accum_err;
 }
@@ -114,7 +115,18 @@ static int jd35695_prepare(struct drm_panel *panel)
 		ctx->vddio_on = true;
 	}
 
+	/*
+	 * Stock mdss_dsi waits 25 ms before reset and 30 ms after reset when
+	 * waking from in-cell touch gesture mode (12 ms / 0 ms otherwise).
+	 */
+	msleep(ctx->gesture_sleep ? 25 : 12);
+
 	jd35695_reset(ctx);
+
+	if (ctx->gesture_sleep) {
+		msleep(30);
+		ctx->gesture_sleep = false;
+	}
 
 	ret = jd35695_on(ctx);
 	if (ret < 0) {
@@ -130,14 +142,17 @@ static int jd35695_prepare(struct drm_panel *panel)
 static int jd35695_unprepare(struct drm_panel *panel)
 {
 	struct jd35695 *ctx = to_jd35695(panel);
+	bool keep_reset = drm_panel_has_wake_followers(panel) || ctx->touch_in_sleep;
 
 	jd35695_off(ctx);
-	if (ctx->touch_in_sleep)
-		return 0;
 
-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	regulator_disable(ctx->vddio);
-	ctx->vddio_on = false;
+	if (!keep_reset)
+		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	if (ctx->vddio_on) {
+		regulator_disable(ctx->vddio);
+		ctx->vddio_on = false;
+	}
+	ctx->gesture_sleep = keep_reset;
 
 	return 0;
 }

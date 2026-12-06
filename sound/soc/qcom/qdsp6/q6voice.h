@@ -28,6 +28,15 @@ int q6voice_set_rx_vol_step(struct q6voice *v, enum q6voice_path_type path,
 			    unsigned int step);
 int q6voice_get_rx_vol_step(struct q6voice *v);
 
+/* Modem subscription whose voice session the next call attaches to */
+enum q6voice_subscription {
+	Q6VOICE_SUB_PRIMARY = 0,
+	Q6VOICE_SUB_SECONDARY,
+	Q6VOICE_SUB_COUNT
+};
+void q6voice_set_subscription(struct q6voice *v, enum q6voice_subscription sub);
+enum q6voice_subscription q6voice_get_subscription(struct q6voice *v);
+
 int q6voice_get_port(struct q6voice *v, enum q6voice_path_type path,
 		     bool capture);
 void q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,

@@ -162,7 +162,37 @@ static int q6voice_vol_step_put(struct snd_kcontrol *kcontrol,
 	return ret ?: 1;
 }
 
+static const char * const q6voice_sub_texts[] = { "Primary", "Secondary" };
+static SOC_ENUM_SINGLE_EXT_DECL(q6voice_sub_enum, q6voice_sub_texts);
+
+static int q6voice_sub_get(struct snd_kcontrol *kcontrol,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+
+	ucontrol->value.enumerated.item[0] = q6voice_get_subscription(v);
+	return 0;
+}
+
+static int q6voice_sub_put(struct snd_kcontrol *kcontrol,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+	unsigned int sub = ucontrol->value.enumerated.item[0];
+
+	if (sub >= ARRAY_SIZE(q6voice_sub_texts))
+		return -EINVAL;
+	if (sub == q6voice_get_subscription(v))
+		return 0;
+	q6voice_set_subscription(v, sub);
+	return 1;
+}
+
 static const struct snd_kcontrol_new q6voice_controls[] = {
+	SOC_ENUM_EXT("Voice Subscription", q6voice_sub_enum,
+		     q6voice_sub_get, q6voice_sub_put),
 	SND_SOC_BYTES_TLV("Voice Calibration", Q6VOICE_DAI_CAL_MAX,
 			  NULL, q6voice_cal_put),
 	SOC_SINGLE_EXT("Voice Rx Volume Step", SND_SOC_NOPM, 0,

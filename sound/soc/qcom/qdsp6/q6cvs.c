@@ -33,20 +33,17 @@ struct vss_istream_cmd_register_calibration_data_v2_cmd {
  * A passive control session on the modem's voice stream: the modem keeps
  * the stream itself (vocoder, network), the stream calibration comes from us.
  */
-struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path)
+struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path,
+					      const char *name)
 {
 	struct vss_istream_cmd_create_passive_control_session_cmd cmd = {};
 
 	cmd.hdr.pkt_size = sizeof(cmd);
 	cmd.hdr.opcode = VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION;
 
-	switch (path) {
-	case Q6VOICE_PATH_VOICE:
-		strscpy(cmd.name, "default modem voice", sizeof(cmd.name));
-		break;
-	default:
+	if (!name)
 		return ERR_PTR(-EINVAL);
-	}
+	strscpy(cmd.name, name, sizeof(cmd.name));
 
 	return q6voice_session_create(Q6VOICE_SERVICE_CVS, path, &cmd.hdr);
 }

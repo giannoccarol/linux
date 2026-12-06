@@ -92,6 +92,18 @@ struct q6voice {
 	struct q6voice_cal *cal;
 	/* RX volume step, -1 until set */
 	int rx_vol_step;
+	/* subscription of the next call (enum q6voice_subscription) */
+	int sub;
+};
+
+/*
+ * The modem names the voice session of each subscription: the primary one
+ * is "default modem voice", the secondary one is known by its voice system
+ * id, as in the vendor driver.
+ */
+static const char * const q6voice_session_names[Q6VOICE_SUB_COUNT] = {
+	[Q6VOICE_SUB_PRIMARY]	= "default modem voice",
+	[Q6VOICE_SUB_SECONDARY]	= "10DC1000",
 };
 
 #define Q6VOICE_VOL_RAMP_MS	20
@@ -256,7 +268,8 @@ static int q6voice_path_start(struct q6voice_path *p)
 
 	mvm = p->runtime->sessions[Q6VOICE_SERVICE_MVM];
 	if (!mvm) {
-		mvm = q6mvm_session_create(p->type);
+		mvm = q6mvm_session_create(p->type,
+					   q6voice_session_names[READ_ONCE(p->v->sub)]);
 		if (IS_ERR(mvm))
 			return PTR_ERR(mvm);
 		p->runtime->sessions[Q6VOICE_SERVICE_MVM] = mvm;
@@ -270,7 +283,8 @@ static int q6voice_path_start(struct q6voice_path *p)
 
 		/* the modem's stream, for its calibration */
 		if (p->v->cal && !p->runtime->sessions[Q6VOICE_SERVICE_CVS]) {
-			cvs = q6cvs_session_create(p->type);
+			cvs = q6cvs_session_create(p->type,
+						   q6voice_session_names[READ_ONCE(p->v->sub)]);
 			if (IS_ERR(cvs))
 				dev_warn(dev, "no stream session: %ld\n", PTR_ERR(cvs));
 			else
@@ -546,6 +560,27 @@ int q6voice_get_rx_vol_step(struct q6voice *v)
 	return v->rx_vol_step;
 }
 EXPORT_SYMBOL_GPL(q6voice_get_rx_vol_step);
+
+/**
+ * q6voice_set_subscription() - Choose the modem subscription of the next call
+ * @v: q6voice
+ * @sub: subscription
+ *
+ * A call attaches to the voice session of the subscription chosen when it
+ * starts.
+ */
+void q6voice_set_subscription(struct q6voice *v, enum q6voice_subscription sub)
+{
+	if (sub < Q6VOICE_SUB_COUNT)
+		WRITE_ONCE(v->sub, sub);
+}
+EXPORT_SYMBOL_GPL(q6voice_set_subscription);
+
+enum q6voice_subscription q6voice_get_subscription(struct q6voice *v)
+{
+	return READ_ONCE(v->sub);
+}
+EXPORT_SYMBOL_GPL(q6voice_get_subscription);
 
 struct q6voice *q6voice_create(struct device *dev)
 {

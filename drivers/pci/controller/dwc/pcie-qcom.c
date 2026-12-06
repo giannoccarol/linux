@@ -1890,6 +1890,49 @@ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
 	return 0;
 }
 
+/*
+ * The QCA6174 on the OnePlus 2 sometimes does not train after a warm reboot,
+ * and without a link nothing tries again until the next boot.  Power the
+ * device off through its supplies and bring the port up again a few times.
+ */
+static void qcom_pcie_retry_link(struct qcom_pcie *pcie)
+{
+	struct dw_pcie *pci = pcie->pci;
+	struct dw_pcie_rp *pp = &pci->pp;
+	struct device *dev = pci->dev;
+	bool suspended = pci->suspended;
+	int i, ret;
+
+	for (i = 1; i <= 3 && !dw_pcie_link_up(pci); i++) {
+		dev_info(dev, "link down, power cycling the device (try %d)\n", i);
+
+		qcom_pcie_host_deinit(pp);
+		msleep(100);
+
+		/* the pwrctrl devices exist already: only power them on */
+		pci->suspended = true;
+		ret = qcom_pcie_host_init(pp);
+		pci->suspended = suspended;
+		if (ret) {
+			dev_err(dev, "host init failed: %d\n", ret);
+			return;
+		}
+
+		ret = dw_pcie_setup_rc(pp);
+		if (ret)
+			return;
+
+		qcom_pcie_start_link(pci);
+		if (dw_pcie_wait_for_link(pci))
+			continue;
+
+		pci_lock_rescan_remove();
+		pci_rescan_bus(pp->bridge->bus);
+		pci_unlock_rescan_remove();
+		return;
+	}
+}
+
 static int qcom_pcie_link_transition_count(struct seq_file *s, void *data)
 {
 	struct qcom_pcie *pcie = (struct qcom_pcie *)dev_get_drvdata(s->private);
@@ -2349,6 +2392,8 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 		dev_err_probe(dev, ret, "cannot initialize host\n");
 		goto err_phy_exit;
 	}
+
+	qcom_pcie_retry_link(pcie);
 
 	irq = platform_get_irq_byname_optional(pdev, "global");
 	if (irq > 0) {

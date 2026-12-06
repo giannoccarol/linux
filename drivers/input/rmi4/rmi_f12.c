@@ -7,6 +7,7 @@
 #include <linux/pm_wakeup.h>
 #include <drm/drm_panel.h>
 #include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/workqueue.h>
 #include <linux/rmi.h>
 #include <linux/sizes.h>
@@ -70,8 +71,10 @@ struct f12_data {
 	struct mutex gesture_mutex;
 	bool gesture;		/* gesture mode is on */
 	bool panel_off;		/* the display is powered down */
+	bool needs_reconfig;	/* touch was reset on unblank, reconfig after panel_on */
 	unsigned long gestures;	/* enabled gestures, BIT(id) */
 	u16 f51_data;		/* custom F51 data: swipe direction */
+	struct gpio_desc *reset_gpio;
 	struct drm_panel_follower panel_follower;
 	struct work_struct reset_work;
 
@@ -555,6 +558,7 @@ static ssize_t rmi_f12_gesture_store(struct device *dev,
 		return error;
 
 	assign_bit(g, &f12->gestures, on);
+	drm_panel_follower_set_wake(&f12->panel_follower, !!f12->gestures);
 	error = rmi_f12_update_gesture_mode(fn);
 
 	return error ?: count;
@@ -600,28 +604,16 @@ static const struct attribute_group rmi_f12_gesture_group = {
 };
 
 /*
- * The touchscreen senses through the panel and does not pick the panel's
- * timing up again reliably once it powers back on: reset it then and
- * configure it again, as the stock driver did on every unblank.
+ * Reconfigure the controller after the panel finishes powering on. The
+ * hardware reset itself was already issued in panel_preparing() before
+ * the panel turned on (matching stock FB_EARLY_EVENT_BLANK), so resetting
+ * here would disrupt the in-cell display's TE/VSYNC timing.
  */
 static void rmi_f12_reset_work(struct work_struct *work)
 {
 	struct f12_data *f12 = container_of(work, struct f12_data, reset_work);
 	struct rmi_device *rmi_dev = f12->sensor.fn->rmi_dev;
-	struct rmi_driver_data *drvdata = dev_get_drvdata(&rmi_dev->dev);
 	int error;
-
-	if (!drvdata->f01_container)
-		return;
-
-	error = rmi_write(rmi_dev, drvdata->f01_container->fd.command_base_addr,
-			  F12_RESET_CMD);
-	if (error) {
-		dev_warn(&f12->sensor.fn->dev, "reset after unblank failed: %d\n",
-			 error);
-		return;
-	}
-	msleep(F12_RESET_DELAY_MS);
 
 	error = rmi_dev->driver->reset_handler(rmi_dev);
 	if (error)
@@ -629,23 +621,52 @@ static void rmi_f12_reset_work(struct work_struct *work)
 			 error);
 }
 
+static int rmi_f12_panel_preparing(struct drm_panel_follower *follower)
+{
+	struct f12_data *f12 = container_of(follower, struct f12_data, panel_follower);
+	struct rmi_device *rmi_dev = f12->sensor.fn->rmi_dev;
+	struct rmi_driver_data *drvdata = dev_get_drvdata(&rmi_dev->dev);
+	int error;
+
+	if (!f12->panel_off)
+		return 0;
+
+	f12->panel_off = false;
+	error = rmi_f12_update_gesture_mode(f12->sensor.fn);
+
+	/*
+	 * Match stock synaptics_ts_resume() (FB_EARLY_EVENT_BLANK):
+	 * leave gesture mode and pulse the touch reset line BEFORE the
+	 * in-cell panel resets and powers on.
+	 */
+	if (f12->reset_gpio) {
+		gpiod_set_value_cansleep(f12->reset_gpio, 1);
+		usleep_range(5000, 6000);
+		gpiod_set_value_cansleep(f12->reset_gpio, 0);
+	} else if (drvdata->f01_container) {
+		rmi_write(rmi_dev, drvdata->f01_container->fd.command_base_addr,
+			  F12_RESET_CMD);
+	}
+	f12->needs_reconfig = true;
+
+	return error;
+}
+
 /* The display drives gesture mode: on while the panel is powered down */
 static int rmi_f12_panel_prepared(struct drm_panel_follower *follower)
 {
 	struct f12_data *f12 = container_of(follower, struct f12_data, panel_follower);
-	bool was_off = f12->panel_off;
-	int error;
 
-	f12->panel_off = false;
-	error = rmi_f12_update_gesture_mode(f12->sensor.fn);
 	/*
 	 * Only after a real power cycle: adding the follower calls this at
 	 * once for a panel that is already on, while the PDT scan still runs.
 	 */
-	if (was_off)
+	if (f12->needs_reconfig) {
+		f12->needs_reconfig = false;
 		schedule_work(&f12->reset_work);
+	}
 
-	return error;
+	return 0;
 }
 
 static void rmi_f12_cancel_reset(void *data)
@@ -653,17 +674,25 @@ static void rmi_f12_cancel_reset(void *data)
 	cancel_work_sync(data);
 }
 
-static int rmi_f12_panel_unpreparing(struct drm_panel_follower *follower)
+static void rmi_f12_put_reset_gpio(void *data)
+{
+	gpiod_put(data);
+}
+
+static int rmi_f12_panel_unprepared(struct drm_panel_follower *follower)
 {
 	struct f12_data *f12 = container_of(follower, struct f12_data, panel_follower);
 
+	cancel_work_sync(&f12->reset_work);
+	f12->needs_reconfig = false;
 	f12->panel_off = true;
 	return rmi_f12_update_gesture_mode(f12->sensor.fn);
 }
 
 static const struct drm_panel_follower_funcs rmi_f12_panel_follower_funcs = {
+	.panel_preparing = rmi_f12_panel_preparing,
 	.panel_prepared = rmi_f12_panel_prepared,
-	.panel_unpreparing = rmi_f12_panel_unpreparing,
+	.panel_unprepared = rmi_f12_panel_unprepared,
 };
 
 static void rmi_f12_remove_panel_follower(void *data)
@@ -935,6 +964,16 @@ static int rmi_f12_probe(struct rmi_function *fn)
 			return ret;
 
 		if (drm_is_panel_follower(xdev)) {
+			f12->reset_gpio = gpiod_get_optional(xdev, "reset", GPIOD_OUT_LOW);
+			if (IS_ERR(f12->reset_gpio))
+				return PTR_ERR(f12->reset_gpio);
+			if (f12->reset_gpio) {
+				ret = devm_add_action_or_reset(&fn->dev,
+							       rmi_f12_put_reset_gpio,
+							       f12->reset_gpio);
+				if (ret)
+					return ret;
+			}
 			INIT_WORK(&f12->reset_work, rmi_f12_reset_work);
 			ret = devm_add_action_or_reset(&fn->dev, rmi_f12_cancel_reset,
 						       &f12->reset_work);

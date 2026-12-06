@@ -1996,16 +1996,29 @@
 };
 
 /*
- * MPP4 is the current sink of the back and recents key lights.  Navigation
- * is by gestures, so the sink stays off.
+ * MPP4 is the current sink of the back and recents key lights, 5 mA as
+ * stock set it (SINK_CTL 0 = 5 mA); the GPIO value switches the sink.
  */
 &pmi8994_mpps {
-	pinctrl-0 = <&key_lights_off>;
-	pinctrl-names = "default";
-
-	key_lights_off: key-lights-off-state {
+	key_lights_default: key-lights-default-state {
 		pins = "mpp4";
-		bias-high-impedance;
+		function = "sink";
+		drive-strength = <0>;
+		output-low;
+	};
+};
+
+/ {
+	key-lights {
+		compatible = "gpio-leds";
+		pinctrl-0 = <&key_lights_default>;
+		pinctrl-names = "default";
+
+		led-0 {
+			label = "button-backlight";
+			gpios = <&pmi8994_mpps 4 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
 	};
 };
 

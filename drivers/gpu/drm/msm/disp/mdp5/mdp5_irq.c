@@ -83,6 +83,9 @@ irqreturn_t mdp5_irq(struct msm_kms *kms)
 	struct drm_crtc *crtc;
 	uint32_t status, enable;
 
+	if (mdp5_kms->enable_count <= 0)
+		return IRQ_NONE;
+
 	enable = mdp5_read(mdp5_kms, REG_MDP5_INTR_EN);
 	status = mdp5_read(mdp5_kms, REG_MDP5_INTR_STATUS) & enable;
 	mdp5_write(mdp5_kms, REG_MDP5_INTR_CLEAR, status);

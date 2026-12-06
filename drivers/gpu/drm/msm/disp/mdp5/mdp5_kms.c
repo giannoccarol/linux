@@ -260,6 +260,12 @@ static int mdp5_disable(struct mdp5_kms *mdp5_kms)
 {
 	DBG("");
 
+	if (mdp5_kms->base.funcs) {
+		mdp5_write(mdp5_kms, REG_MDP5_INTR_EN, 0x00000000);
+		mdp5_write(mdp5_kms, REG_MDP5_INTR_CLEAR, 0xffffffff);
+		mdp5_read(mdp5_kms, REG_MDP5_INTR_EN);
+	}
+
 	mdp5_kms->enable_count--;
 	WARN_ON(mdp5_kms->enable_count < 0);
 
@@ -289,6 +295,9 @@ static int mdp5_enable(struct mdp5_kms *mdp5_kms)
 	clk_prepare_enable(mdp5_kms->tbu_rt_clk);
 
 	mdp5_set_bw(mdp5_kms, MBps_to_icc(6400));
+
+	if (mdp5_kms->base.funcs)
+		mdp_irq_update(&mdp5_kms->base);
 
 	return 0;
 }

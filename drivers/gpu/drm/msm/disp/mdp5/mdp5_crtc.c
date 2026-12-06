@@ -504,6 +504,8 @@ static void mdp5_crtc_atomic_disable(struct drm_crtc *crtc,
 	if (mdp5_cstate->cmd_mode)
 		mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->pp_done);
 
+	mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->vblank);
+	atomic_set(&mdp5_crtc->pending, 0);
 	mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->err);
 	pm_runtime_put_sync(dev);
 

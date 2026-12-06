@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_QCOM_CPP
+	tristate "Qualcomm Camera Post Processor (CPP) driver"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on INTERCONNECT || !INTERCONNECT
+	select FW_LOADER
+	help
+	  Driver for the Camera Post Processor of MSM8994 class SoCs, the
+	  firmware-driven memory-to-memory engine that does wavelet noise
+	  reduction and scaling of camera frames.

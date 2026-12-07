@@ -198,12 +198,43 @@ static bool a4xx_me_init(struct msm_gpu *gpu)
 	return a4xx_idle(gpu);
 }
 
+/*
+ * The A430 on MSM8994 keeps its register state over a runtime suspend: the CP
+ * comes back running, with the ring pointers of the last session. Once the ring
+ * base is rewritten the read pointer drops to 0 while the old write pointer
+ * stays, so the CP replays the stale ring, including IBs whose buffers may be
+ * gone, and hangs with SP/HLSQ busy. Soft reset the core first, as the
+ * downstream driver does when the rails were left on, then power the SP/TP
+ * up again: the soft reset turns them off.
+ */
+static void a430_reset_retained(struct msm_gpu *gpu)
+{
+	u32 pwr;
+
+	if (gpu_read(gpu, REG_A4XX_CP_ME_CNTL) & AXXX_CP_ME_CNTL_HALT)
+		return;
+
+	gpu_write(gpu, REG_A4XX_RBBM_SW_RESET_CMD, 1);
+	gpu_read(gpu, REG_A4XX_RBBM_SW_RESET_CMD);
+	gpu_write(gpu, REG_A4XX_RBBM_SW_RESET_CMD, 0);
+
+	gpu_write(gpu, REG_A4XX_RBBM_POWER_CNTL_IP, 0x778000);
+	if (read_poll_timeout(gpu_read, pwr,
+			      pwr & A4XX_RBBM_POWER_CNTL_IP_SP_TP_PWR_ON,
+			      5, 100000, false, gpu, REG_A4XX_RBBM_POWER_STATUS))
+		DRM_DEV_ERROR(gpu->dev->dev,
+			      "A430 SP/TP power-on timeout status=0x%08x\n", pwr);
+}
+
 static int a4xx_hw_init(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a4xx_gpu *a4xx_gpu = to_a4xx_gpu(adreno_gpu);
 	uint32_t *ptr, len;
 	int i, ret;
+
+	if (adreno_is_a430(adreno_gpu))
+		a430_reset_retained(gpu);
 
 	if (adreno_is_a405(adreno_gpu)) {
 		gpu_write(gpu, REG_A4XX_VBIF_ROUND_ROBIN_QOS_ARB, 0x00000003);

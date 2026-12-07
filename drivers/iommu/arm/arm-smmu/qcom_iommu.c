@@ -28,6 +28,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 #include <linux/spinlock.h>
 
 #include "arm-smmu.h"
@@ -127,7 +128,16 @@ struct qcom_iommu_ctx {
 	u32			 mair[2];
 	u32			 contextidr;
 	u32			 sctlr;
+	/* fault storm guard */
+	unsigned long		 storm_start;
+	unsigned int		 storm_faults;
+	bool			 storm_masked;
+	struct delayed_work	 storm_work;
 };
+
+#define QCOM_IOMMU_STORM_FAULTS		32
+#define QCOM_IOMMU_STORM_WINDOW		(HZ / 10)
+#define QCOM_IOMMU_STORM_QUIET_MS	500
 
 struct qcom_iommu_domain {
 	struct io_pgtable_ops	*pgtbl_ops;
@@ -278,6 +288,23 @@ static bool qcom_iommu_is_msm8994_gpu(const struct device *dev)
 	       of_device_is_compatible(dev->of_node, "qcom,msm8994-gpu-iommu");
 }
 
+static void qcom_iommu_storm_unmask(struct work_struct *work)
+{
+	struct qcom_iommu_ctx *ctx = container_of(to_delayed_work(work),
+						  struct qcom_iommu_ctx,
+						  storm_work);
+	struct device *iommu_dev = ctx->dev->parent;
+
+	if (pm_runtime_get_if_active(iommu_dev) > 0) {
+		iommu_writel(ctx, ARM_SMMU_CB_FSR,
+			     iommu_readl(ctx, ARM_SMMU_CB_FSR));
+		iommu_writel(ctx, ARM_SMMU_CB_SCTLR, ctx->sctlr);
+		pm_runtime_put(iommu_dev);
+	}
+	ctx->storm_faults = 0;
+	WRITE_ONCE(ctx->storm_masked, false);
+}
+
 static irqreturn_t qcom_iommu_fault(int irq, void *dev)
 {
 	struct qcom_iommu_ctx *ctx = dev;
@@ -301,6 +328,22 @@ static irqreturn_t qcom_iommu_fault(int irq, void *dev)
 
 	iommu_writel(ctx, ARM_SMMU_CB_FSR, fsr);
 	iommu_writel(ctx, ARM_SMMU_CB_RESUME, ARM_SMMU_RESUME_TERMINATE);
+
+	if (time_after(jiffies, ctx->storm_start + QCOM_IOMMU_STORM_WINDOW)) {
+		ctx->storm_start = jiffies;
+		ctx->storm_faults = 0;
+	}
+	if (++ctx->storm_faults >= QCOM_IOMMU_STORM_FAULTS &&
+	    !ctx->storm_masked) {
+		WRITE_ONCE(ctx->storm_masked, true);
+		iommu_writel(ctx, ARM_SMMU_CB_SCTLR, ctx->sctlr &
+			     ~(ARM_SMMU_SCTLR_CFIE | ARM_SMMU_SCTLR_CFCFG));
+		dev_warn_ratelimited(ctx->dev,
+				     "fault storm, faults abort silently for %d ms\n",
+				     QCOM_IOMMU_STORM_QUIET_MS);
+		schedule_delayed_work(&ctx->storm_work,
+				      msecs_to_jiffies(QCOM_IOMMU_STORM_QUIET_MS));
+	}
 
 	return IRQ_HANDLED;
 }
@@ -1024,6 +1067,7 @@ static int qcom_iommu_ctx_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	ctx->dev = dev;
+	INIT_DELAYED_WORK(&ctx->storm_work, qcom_iommu_storm_unmask);
 	platform_set_drvdata(pdev, ctx);
 
 	/*
@@ -1100,6 +1144,7 @@ static void qcom_iommu_ctx_remove(struct platform_device *pdev)
 	struct qcom_iommu_dev *qcom_iommu = dev_get_drvdata(pdev->dev.parent);
 	struct qcom_iommu_ctx *ctx = platform_get_drvdata(pdev);
 
+	cancel_delayed_work_sync(&ctx->storm_work);
 	platform_set_drvdata(pdev, NULL);
 
 	qcom_iommu->ctxs[ctx->asid] = NULL;

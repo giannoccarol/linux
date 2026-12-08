@@ -28,7 +28,7 @@ KCOV_INSTRUMENT_idle.o := n
 # Object file lists.
 obj-y			:= debug-monitors.o entry.o irq.o fpsimd.o		\
 			   entry-common.o process.o ptrace.o			\
-			   setup.o signal.o sys.o stacktrace.o time.o traps.o	\
+			   setup.o signal.o sys.o stacktrace.o time.o traps.o lse_emulate.o	\
 			   io.o vdso.o hyp-stub.o psci.o cpu_ops.o		\
 			   return_address.o cpuinfo.o cpu_errata.o		\
 			   cpufeature.o alternative.o cacheinfo.o		\

@@ -159,4 +159,6 @@ static inline void arm64_mops_reset_regs(struct user_pt_regs *regs, unsigned lon
 	else
 		regs->pc -= 4;
 }
+bool try_emulate_lse_atomic(struct pt_regs *regs, u32 insn);
+
 #endif

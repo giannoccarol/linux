@@ -1228,13 +1228,17 @@ static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 	struct drm_device *dev = crtc->dev;
 	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
 	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
+	struct mdp5_hw_mixer *mixer = mdp5_cstate->pipeline.mixer;
 	int ret;
+
+	if (!mixer)
+		return;
 
 	ret = wait_for_completion_timeout(&mdp5_crtc->pp_completion,
 						msecs_to_jiffies(50));
 	if (ret == 0) {
 		dev_warn_ratelimited(dev->dev, "pp done time out, lm=%d\n",
-				     mdp5_cstate->pipeline.mixer->lm);
+				     mixer->lm);
 
 		/*
 		 * The next commit kicks off as soon as this returns: a kickoff

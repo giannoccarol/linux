@@ -2329,6 +2329,25 @@
 		io-channel-names = "sensor-channel";
 	};
 
+	/*
+	 * Below 5 C on any tsens sensor, hold CX and GFX at nominal and MX at
+	 * SVS until all are above 10 C (stock vdd restriction).
+	 */
+	cold-rail-floor {
+		compatible = "qcom,cold-rail-floor";
+		power-domains = <&rpmpd MSM8994_VDDCX>,
+				<&rpmpd MSM8994_VDDMX>,
+				<&rpmpd MSM8994_VDDGFX>;
+		power-domain-names = "cx", "mx", "gfx";
+		qcom,floor-levels = <4 2 4>;
+		qcom,thermal-zones = "cpu0-thermal", "cpu1-thermal", "cpu2-thermal",
+				     "cpu3-thermal", "cpu4-thermal", "cpu5-thermal",
+				     "cpu6-thermal", "cpu7-thermal", "gpu-thermal",
+				     "popmem-thermal";
+		qcom,trigger-millicelsius = <5000>;
+		qcom,release-millicelsius = <10000>;
+	};
+
 	quiet_therm_sensor: thermal-sensor-quiet {
 		compatible = "generic-adc-thermal";
 		#thermal-sensor-cells = <0>;

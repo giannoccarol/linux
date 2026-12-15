@@ -21,10 +21,13 @@ properties:
     const: qcom,msm8994-cpucc
 
   reg:
+    minItems: 3
     items:
       - description: Cortex-A53 cluster PLLs
       - description: Cortex-A57 cluster PLLs
       - description: Cortex-A57 cluster APCS global block
+      - description: CCI PLL
+      - description: CCI block, holding the CCI mux and divider
 
   clocks:
     items:

@@ -761,6 +761,10 @@ static int cpr_set_performance_state(struct generic_pm_domain *domain,
 
 	guard(mutex)(&drv->lock);
 
+	/* The corners are set up once the CPU device has attached */
+	if (!drv->corners)
+		return -EAGAIN;
+
 	dev_dbg(drv->dev, "%s: setting perf state: %u (prev state: %u)\n",
 		__func__, state, cpr_get_cur_perf_state(drv));
 
@@ -1611,6 +1615,14 @@ static int cpr_pd_attach_dev(struct generic_pm_domain *domain,
 	 * additional initialization when further CPUs get attached.
 	 */
 	if (drv->attached_cpu_dev)
+		return 0;
+
+	/*
+	 * Other consumers, such as the CCI, only vote for a level. A CPU
+	 * may be attached through a virtual genpd device, which carries the
+	 * CPU's node.
+	 */
+	if (!dev->of_node || !of_node_is_type(dev->of_node, "cpu"))
 		return 0;
 
 	/*

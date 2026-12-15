@@ -1089,7 +1089,7 @@
 &pm8994_spmi_regulators {
 	/* VDD_APC0: Cortex-A53 cluster and CCI */
 	vdd_apc0: s8 {
-		regulator-min-microvolt = <1000000>;
+		regulator-min-microvolt = <620000>;
 		regulator-max-microvolt = <1180000>;
 		regulator-always-on;
 		regulator-boot-on;
@@ -2451,6 +2451,47 @@
 			};
 		};
 	};
+};
+
+/* Cortex-A53 voltage floor and ceiling per frequency */
+&apc0_cpr_opp1 {
+	qcom,opp-voltage-limits-microvolt = <655000 725000>;	/* 384 MHz */
+};
+
+&apc0_cpr_opp2 {
+	qcom,opp-voltage-limits-microvolt = <655000 725000>;	/* 460.8 MHz */
+};
+
+&apc0_cpr_opp3 {
+	qcom,opp-voltage-limits-microvolt = <750000 765000>;	/* 672 MHz */
+};
+
+&apc0_cpr_opp4 {
+	qcom,opp-voltage-limits-microvolt = <758000 795000>;	/* 768 MHz */
+};
+
+&apc0_cpr_opp5 {
+	qcom,opp-voltage-limits-microvolt = <774800 805000>;	/* 864 MHz */
+};
+
+&apc0_cpr_opp6 {
+	qcom,opp-voltage-limits-microvolt = <778000 815000>;	/* 960 MHz */
+};
+
+&apc0_cpr_opp7 {
+	qcom,opp-voltage-limits-microvolt = <870000 920000>;	/* 1248 MHz */
+};
+
+&apc0_cpr_opp8 {
+	qcom,opp-voltage-limits-microvolt = <915000 965000>;	/* 1344 MHz */
+};
+
+&apc0_cpr_opp9 {
+	qcom,opp-voltage-limits-microvolt = <925000 975000>;	/* 1478.4 MHz */
+};
+
+&apc0_cpr_opp10 {
+	qcom,opp-voltage-limits-microvolt = <978000 985000>;	/* 1555.2 MHz */
 };
 
 /* Cortex-A57 voltage floor and ceiling per frequency */

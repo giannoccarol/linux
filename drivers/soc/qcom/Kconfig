@@ -67,6 +67,15 @@ config QCOM_LLCC
 	  SDM845. This provides interfaces to clients that use the LLCC.
 	  Say yes here to enable LLCC slice driver.
 
+config QCOM_COLD_RAIL_FLOOR
+	tristate "Qualcomm power domain floors at low temperature"
+	depends on PM_GENERIC_DOMAINS && THERMAL && OF
+	default ARCH_QCOM
+	help
+	  Holds power domains such as the RPM CX, MX and GFX rails at a
+	  minimum performance level while the SoC is cold, as the
+	  Qualcomm vendor thermal stack does below 5 C.
+
 config QCOM_OCMEM
 	tristate "Qualcomm On Chip Memory (OCMEM) driver"
 	select QCOM_SCM

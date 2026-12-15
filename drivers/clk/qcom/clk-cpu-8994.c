@@ -14,6 +14,12 @@
  * moves the muxes over to it; the old PLL is then switched off.  Each
  * cluster is therefore a single clock here, with the board's XO as parent.
  *
+ * The CCI has one alpha PLL (VCO 500 - 1000 MHz) and a mux and divider
+ * register that only TZ can write.  The high frequency mux takes the PLL's
+ * early output, its main output through a fixed post-divider of 2, or the
+ * low frequency mux (XO or the APCS aux clock).  A rate change that needs a
+ * new VCO rate parks the CCI on XO while the PLL relocks.
+ *
  * Copyright (c) 2014-2015, The Linux Foundation. All rights reserved.
  */
 
@@ -71,6 +77,31 @@
 #define  MUX_HF_LF		0
 #define  MUX_HF_PLL1		1
 #define  MUX_HF_PLL0		3
+
+/* CCI PLL */
+#define CCI_PLL_MODE		0x00
+#define CCI_PLL_L_VAL		0x04
+#define CCI_PLL_ALPHA		0x08
+#define CCI_PLL_ALPHA_U		0x0c
+#define CCI_PLL_USER_CTL	0x10
+#define  CCI_PLL_OUTPUTS	GENMASK(3, 0)
+#define  CCI_PLL_OUT_MAIN_EARLY	0x9
+#define  CCI_PLL_POST_DIV	GENMASK(11, 8)
+#define  CCI_PLL_POST_DIV_2	1
+#define  CCI_PLL_VCO		GENMASK(21, 20)
+#define  CCI_PLL_VCO_500_1000	2
+#define  CCI_PLL_ALPHA_EN	BIT(24)
+#define CCI_PLL_LOCK_TIMEOUT_US	200
+
+/* CCI mux and divider, in the register at CCI_MUX_OFFSET of the CCI block */
+#define CCI_MUX_OFFSET		0x11c
+#define  CCI_MUX_LF		GENMASK(2, 1)
+#define  CCI_MUX_LF_XO		0
+#define  CCI_MUX_HF		GENMASK(4, 3)
+#define  CCI_MUX_HF_LF		1
+#define  CCI_MUX_HF_MAIN	2
+#define  CCI_MUX_HF_EARLY	3
+#define  CCI_MUX_DIV		GENMASK(6, 5)
 
 /*
  * Memory accelerator settings of a cluster, secure registers in its APCS
@@ -376,6 +407,217 @@ static const struct clk_ops cpu_8994_ops = {
 	.set_rate = cpu_8994_set_rate,
 };
 
+struct cpu_8994_cci {
+	struct clk_hw hw;
+	struct regmap *pll;
+	phys_addr_t mux;
+};
+
+#define to_cci(_hw) container_of(_hw, struct cpu_8994_cci, hw)
+
+/* VCO 19.2 MHz * (L + alpha / 2^32), from the early or the main output */
+static const struct cpu_8994_cci_rate {
+	unsigned long rate;
+	u32 l;
+	u32 alpha;
+	u32 hf;
+} cpu_8994_cci_rates[] = {
+	{ 300000000, 31, 0x40000000, CCI_MUX_HF_MAIN },
+	{ 384000000, 40, 0, CCI_MUX_HF_MAIN },
+	{ 537600000, 28, 0, CCI_MUX_HF_EARLY },
+	{ 600000000, 31, 0x40000000, CCI_MUX_HF_EARLY },
+	{ 729600000, 38, 0, CCI_MUX_HF_EARLY },
+	{ 787200000, 41, 0, CCI_MUX_HF_EARLY },
+};
+
+static int cpu_8994_cci_mux_read(struct cpu_8994_cci *cci, u32 *val)
+{
+	return qcom_scm_io_readl(cci->mux, val);
+}
+
+static int cpu_8994_cci_mux_write(struct cpu_8994_cci *cci, u32 mask, u32 val)
+{
+	u32 mux;
+	int ret;
+
+	ret = qcom_scm_io_readl(cci->mux, &mux);
+	if (ret)
+		return ret;
+	mux = (mux & ~mask) | val;
+	ret = qcom_scm_io_writel(cci->mux, mux);
+	udelay(5);
+
+	return ret;
+}
+
+static unsigned long cpu_8994_cci_vco(struct cpu_8994_cci *cci,
+				      unsigned long xo)
+{
+	u32 l, alo, ahi, user;
+	u64 alpha = 0;
+
+	regmap_read(cci->pll, CCI_PLL_L_VAL, &l);
+	regmap_read(cci->pll, CCI_PLL_USER_CTL, &user);
+	if (user & CCI_PLL_ALPHA_EN) {
+		regmap_read(cci->pll, CCI_PLL_ALPHA, &alo);
+		regmap_read(cci->pll, CCI_PLL_ALPHA_U, &ahi);
+		/* 40-bit alpha; the top 32 bits are the fraction */
+		alpha = ((u64)(ahi & 0xff) << 32 | alo) >> 8;
+	}
+
+	return xo * l + ((xo * alpha) >> 32);
+}
+
+static unsigned long cpu_8994_cci_recalc_rate(struct clk_hw *hw,
+					      unsigned long parent_rate)
+{
+	struct cpu_8994_cci *cci = to_cci(hw);
+	unsigned long rate;
+	u32 mux, user;
+
+	if (cpu_8994_cci_mux_read(cci, &mux))
+		return 0;
+
+	switch (FIELD_GET(CCI_MUX_HF, mux)) {
+	case CCI_MUX_HF_EARLY:
+		rate = cpu_8994_cci_vco(cci, parent_rate);
+		break;
+	case CCI_MUX_HF_MAIN:
+		regmap_read(cci->pll, CCI_PLL_USER_CTL, &user);
+		rate = cpu_8994_cci_vco(cci, parent_rate) /
+		       cpu_8994_post_div(user);
+		break;
+	default:
+		/* The APCS aux clock is not described here */
+		if (FIELD_GET(CCI_MUX_LF, mux) != CCI_MUX_LF_XO)
+			return 0;
+		rate = parent_rate;
+		break;
+	}
+
+	return rate / (FIELD_GET(CCI_MUX_DIV, mux) + 1);
+}
+
+static const struct cpu_8994_cci_rate *cpu_8994_cci_find(unsigned long rate)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cpu_8994_cci_rates); i++)
+		if (cpu_8994_cci_rates[i].rate >= rate)
+			return &cpu_8994_cci_rates[i];
+
+	return &cpu_8994_cci_rates[ARRAY_SIZE(cpu_8994_cci_rates) - 1];
+}
+
+static int cpu_8994_cci_determine_rate(struct clk_hw *hw,
+				       struct clk_rate_request *req)
+{
+	req->rate = cpu_8994_cci_find(req->rate)->rate;
+
+	return 0;
+}
+
+static bool cpu_8994_cci_vco_is(struct cpu_8994_cci *cci,
+				const struct cpu_8994_cci_rate *r)
+{
+	u32 mode, l, alo, ahi, user;
+
+	regmap_read(cci->pll, CCI_PLL_MODE, &mode);
+	regmap_read(cci->pll, CCI_PLL_L_VAL, &l);
+	regmap_read(cci->pll, CCI_PLL_ALPHA, &alo);
+	regmap_read(cci->pll, CCI_PLL_ALPHA_U, &ahi);
+	regmap_read(cci->pll, CCI_PLL_USER_CTL, &user);
+
+	if (!(mode & PLL_LOCK_DET) || !(mode & PLL_OUTCTRL) || l != r->l)
+		return false;
+	if ((user & CCI_PLL_OUTPUTS) != CCI_PLL_OUT_MAIN_EARLY ||
+	    FIELD_GET(CCI_PLL_POST_DIV, user) != CCI_PLL_POST_DIV_2)
+		return false;
+	if (!(user & CCI_PLL_ALPHA_EN))
+		return !r->alpha;
+
+	return alo == (r->alpha << 8) && (ahi & 0xff) == r->alpha >> 24;
+}
+
+static int cpu_8994_cci_relock(struct cpu_8994_cci *cci,
+			       const struct cpu_8994_cci_rate *r)
+{
+	u32 user, mode;
+	int ret;
+
+	regmap_clear_bits(cci->pll, CCI_PLL_MODE, PLL_OUTCTRL);
+	regmap_clear_bits(cci->pll, CCI_PLL_MODE, PLL_RESET_N | PLL_BYPASSNL);
+
+	regmap_write(cci->pll, CCI_PLL_L_VAL, r->l);
+	regmap_write(cci->pll, CCI_PLL_ALPHA, r->alpha << 8);
+	regmap_write(cci->pll, CCI_PLL_ALPHA_U, r->alpha >> 24);
+
+	regmap_read(cci->pll, CCI_PLL_USER_CTL, &user);
+	user &= ~(CCI_PLL_OUTPUTS | CCI_PLL_POST_DIV | CCI_PLL_VCO |
+		  CCI_PLL_ALPHA_EN);
+	user |= CCI_PLL_OUT_MAIN_EARLY |
+		FIELD_PREP(CCI_PLL_POST_DIV, CCI_PLL_POST_DIV_2) |
+		FIELD_PREP(CCI_PLL_VCO, CCI_PLL_VCO_500_1000);
+	if (r->alpha)
+		user |= CCI_PLL_ALPHA_EN;
+	regmap_write(cci->pll, CCI_PLL_USER_CTL, user);
+
+	regmap_set_bits(cci->pll, CCI_PLL_MODE, PLL_BYPASSNL);
+	udelay(5);
+	regmap_set_bits(cci->pll, CCI_PLL_MODE, PLL_RESET_N);
+
+	ret = regmap_read_poll_timeout_atomic(cci->pll, CCI_PLL_MODE, mode,
+					      mode & PLL_LOCK_DET, 1,
+					      CCI_PLL_LOCK_TIMEOUT_US);
+	if (ret)
+		return ret;
+
+	regmap_set_bits(cci->pll, CCI_PLL_MODE, PLL_OUTCTRL);
+
+	return 0;
+}
+
+static int cpu_8994_cci_set_rate(struct clk_hw *hw, unsigned long rate,
+				 unsigned long parent_rate)
+{
+	struct cpu_8994_cci *cci = to_cci(hw);
+	const struct cpu_8994_cci_rate *r = cpu_8994_cci_find(rate);
+	int ret;
+
+	if (r->rate != rate)
+		return -EINVAL;
+
+	if (!cpu_8994_cci_vco_is(cci, r)) {
+		/* Park on XO: the low frequency mux first, then the switch */
+		ret = cpu_8994_cci_mux_write(cci, CCI_MUX_LF,
+				FIELD_PREP(CCI_MUX_LF, CCI_MUX_LF_XO));
+		if (ret)
+			return ret;
+		ret = cpu_8994_cci_mux_write(cci, CCI_MUX_HF,
+				FIELD_PREP(CCI_MUX_HF, CCI_MUX_HF_LF));
+		if (ret)
+			return ret;
+
+		ret = cpu_8994_cci_relock(cci, r);
+		if (ret)
+			return ret;
+	}
+
+	ret = cpu_8994_cci_mux_write(cci, CCI_MUX_DIV,
+				     FIELD_PREP(CCI_MUX_DIV, 0));
+	if (ret)
+		return ret;
+
+	return cpu_8994_cci_mux_write(cci, CCI_MUX_HF,
+				      FIELD_PREP(CCI_MUX_HF, r->hf));
+}
+
+static const struct clk_ops cpu_8994_cci_ops = {
+	.recalc_rate = cpu_8994_cci_recalc_rate,
+	.determine_rate = cpu_8994_cci_determine_rate,
+	.set_rate = cpu_8994_cci_set_rate,
+};
+
 static const struct regmap_config cpu_8994_regmap_config = {
 	.reg_bits = 32,
 	.reg_stride = 4,
@@ -410,6 +652,51 @@ static void cpu_8994_get_cpus(struct device *dev, unsigned int idx,
 	}
 }
 
+/* The CCI clock, when the CCI PLL and CCI blocks are described */
+static int cpu_8994_cci_register(struct platform_device *pdev,
+				 const struct clk_parent_data *xo,
+				 struct clk_hw_onecell_data *data)
+{
+	struct device *dev = &pdev->dev;
+	struct clk_init_data init = {
+		.name = "cci_clk",
+		.parent_data = xo,
+		.num_parents = 1,
+		.ops = &cpu_8994_cci_ops,
+		.flags = CLK_IS_CRITICAL | CLK_GET_RATE_NOCACHE,
+	};
+	struct cpu_8994_cci *cci;
+	struct resource *res;
+	void __iomem *base;
+	int ret;
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 4);
+	if (!res)
+		return 0;
+
+	cci = devm_kzalloc(dev, sizeof(*cci), GFP_KERNEL);
+	if (!cci)
+		return -ENOMEM;
+	cci->mux = res->start + CCI_MUX_OFFSET;
+
+	base = devm_platform_ioremap_resource(pdev, 3);
+	if (IS_ERR(base))
+		return PTR_ERR(base);
+	cci->pll = devm_regmap_init_mmio(dev, base, &cpu_8994_regmap_config);
+	if (IS_ERR(cci->pll))
+		return PTR_ERR(cci->pll);
+
+	cci->hw.init = &init;
+	ret = devm_clk_hw_register(dev, &cci->hw);
+	if (ret)
+		return ret;
+
+	data->hws[data->num++] = &cci->hw;
+	dev_info(dev, "CCI at %lu Hz\n", clk_hw_get_rate(&cci->hw));
+
+	return 0;
+}
+
 static int cpu_8994_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -422,7 +709,7 @@ static int cpu_8994_probe(struct platform_device *pdev)
 		return -EPROBE_DEFER;
 
 	data = devm_kzalloc(dev, struct_size(data, hws,
-					     ARRAY_SIZE(cpu_8994_names)),
+					     ARRAY_SIZE(cpu_8994_names) + 1),
 			    GFP_KERNEL);
 	if (!data)
 		return -ENOMEM;
@@ -492,6 +779,10 @@ static int cpu_8994_probe(struct platform_device *pdev)
 						     "cannot set the mem-acc\n");
 		}
 	}
+
+	ret = cpu_8994_cci_register(pdev, &xo, data);
+	if (ret)
+		return ret;
 
 	return devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, data);
 }

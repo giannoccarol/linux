@@ -540,7 +540,9 @@
 			compatible = "qcom,msm8994-cpucc";
 			reg = <0xf9015000 0x1000>,
 			      <0xf9016000 0x1000>,
-			      <0xf900f000 0x1000>;
+			      <0xf900f000 0x1000>,
+			      <0xf9011000 0x1000>,
+			      <0xf9112000 0x1000>;
 			clocks = <&xo_board>;
 			clock-names = "xo";
 			#clock-cells = <1>;

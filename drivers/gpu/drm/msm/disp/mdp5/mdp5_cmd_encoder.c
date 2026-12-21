@@ -52,13 +52,7 @@ static int pingpong_tearcheck_setup(struct drm_encoder *encoder,
 		| MDP5_PP_SYNC_CONFIG_VSYNC_IN_EN;
 	cfg |= MDP5_PP_SYNC_CONFIG_VSYNC_COUNT(vclks_line);
 
-	/*
-	 * Tearcheck emits a blanking signal every vclks_line * vtotal * 2 ticks on
-	 * the vsync_clk equating to roughly half the desired panel refresh rate.
-	 * This is only necessary as stability fallback if interrupts from the
-	 * panel arrive too late or not at all, but is currently used by default
-	 * because these panel interrupts are not wired up yet.
-	 */
+	/* The panel's TE signal reloads the line counter before it wraps */
 
 	for (int i = 0; i < ARRAY_SIZE(mixers); i++) {
 		if (!mixers[i] || mixers[i]->pp < 0)
@@ -67,7 +61,7 @@ static int pingpong_tearcheck_setup(struct drm_encoder *encoder,
 		int pp = mixers[i]->pp;	
 		mdp5_write(mdp5_kms, REG_MDP5_PP_SYNC_CONFIG_VSYNC(pp), cfg);
 		mdp5_write(mdp5_kms,
-			REG_MDP5_PP_SYNC_CONFIG_HEIGHT(pp), (2 * mode->vtotal));
+			REG_MDP5_PP_SYNC_CONFIG_HEIGHT(pp), 0xfff0);
 		mdp5_write(mdp5_kms,
 			REG_MDP5_PP_VSYNC_INIT_VAL(pp), mode->vdisplay);
 		mdp5_write(mdp5_kms, REG_MDP5_PP_RD_PTR_IRQ(pp), mode->vdisplay + 1);

@@ -701,6 +701,18 @@ static int qcom_pcie_init_msm8994(struct qcom_pcie *pcie)
 	u32 val;
 	int ret;
 
+	/*
+	 * Pulse the block reset instead of only releasing it: with the state
+	 * the Lumia 950 XL firmware leaves, the link trains but the endpoint
+	 * never answers configuration requests.
+	 */
+	ret = reset_control_assert(pcie->res.v1_0_0.core);
+	if (ret) {
+		dev_err(dev, "cannot assert core reset\n");
+		return ret;
+	}
+	usleep_range(2000, 2500);
+
 	ret = qcom_pcie_init_1_0_0(pcie);
 	if (ret)
 		return ret;

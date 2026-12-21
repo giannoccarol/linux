@@ -682,6 +682,11 @@
 
 &usb3_dwc3 {
 	usb-psy-name = "qcom-smbchg-usb";
+	/*
+	 * The gadget cannot bring the link out of L1: replies stay queued
+	 * until the host sends something (adb is stuck offline).
+	 */
+	snps,usb2-gadget-lpm-disable;
 };
 
 &pmi8994_gpios {

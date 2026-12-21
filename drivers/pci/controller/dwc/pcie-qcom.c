@@ -2318,9 +2318,6 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 		goto err_pm_runtime_put;
 	}
 
-	/* Skip the ATU ECRC override for endpoints that reject it. */
-	pci->no_ecrc = of_property_read_bool(dev->of_node, "qcom,no-ecrc");
-
 	INIT_LIST_HEAD(&pcie->ports);
 
 	pci->dev = dev;

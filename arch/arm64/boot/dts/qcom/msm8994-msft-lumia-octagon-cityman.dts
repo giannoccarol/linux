@@ -224,8 +224,6 @@
 
 &pcie1 {
 	pinctrl-0 = <&pcie1_default &wlan_bootstrap_default>;
-	/* The 3.10 stack never sets the ATU TD bit; the QCA6174A ignores such TLPs. */
-	qcom,no-ecrc;
 	vdda-supply = <&vreg_l28a_1p0>;
 	status = "okay";
 };

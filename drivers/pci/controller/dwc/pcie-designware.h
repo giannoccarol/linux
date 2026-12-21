@@ -593,13 +593,6 @@ struct dw_pcie {
 	 * use_parent_dt_ranges to true to avoid this warning.
 	 */
 	bool			use_parent_dt_ranges;
-	/*
-	 * Some endpoints behind pre-5.10A cores (the QCA6174A of the Lumia
-	 * 950 XL) do not answer TLPs that carry the ECRC digest the ATU 'TD'
-	 * bit forces; the vendor stack never sets it. Set from the
-	 * controller's "qcom,no-ecrc" DT property.
-	 */
-	bool			no_ecrc;
 };
 
 #define to_dw_pcie_from_pp(port) container_of((port), struct dw_pcie, pp)

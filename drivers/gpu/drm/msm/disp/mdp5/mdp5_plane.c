@@ -642,34 +642,33 @@ static int calc_scaley_steps(struct drm_plane *plane,
 }
 
 static uint32_t get_scale_config(const struct msm_format *format,
-		uint32_t src, uint32_t dst, bool horz)
+		uint32_t src, uint32_t dst, bool horz, bool vig)
 {
 	const struct drm_format_info *info = drm_format_info(format->pixel_format);
 	bool yuv = MSM_FORMAT_IS_YUV(format);
 	bool scaling = yuv ? true : (src != dst);
-	uint32_t sub;
+	uint32_t sub = 1;
 	uint32_t ya_filter, uv_filter;
 
 	if (!scaling)
 		return 0;
 
-	if (yuv) {
+	/* VIG pipes scale the R and B components of RGB formats as COMP_1_2 */
+	if (yuv)
 		sub = horz ? info->hsub : info->vsub;
-		uv_filter = ((src / sub) <= dst) ?
-				   SCALE_FILTER_BIL : SCALE_FILTER_PCMN;
-	}
+	uv_filter = ((src / sub) <= dst) ? SCALE_FILTER_BIL : SCALE_FILTER_PCMN;
 	ya_filter = (src <= dst) ? SCALE_FILTER_BIL : SCALE_FILTER_PCMN;
 
 	if (horz)
 		return  MDP5_PIPE_SCALE_CONFIG_SCALEX_EN |
 			MDP5_PIPE_SCALE_CONFIG_SCALEX_FILTER_COMP_0(ya_filter) |
 			MDP5_PIPE_SCALE_CONFIG_SCALEX_FILTER_COMP_3(ya_filter) |
-			COND(yuv, MDP5_PIPE_SCALE_CONFIG_SCALEX_FILTER_COMP_1_2(uv_filter));
+			COND(vig, MDP5_PIPE_SCALE_CONFIG_SCALEX_FILTER_COMP_1_2(uv_filter));
 	else
 		return  MDP5_PIPE_SCALE_CONFIG_SCALEY_EN |
 			MDP5_PIPE_SCALE_CONFIG_SCALEY_FILTER_COMP_0(ya_filter) |
 			MDP5_PIPE_SCALE_CONFIG_SCALEY_FILTER_COMP_3(ya_filter) |
-			COND(yuv, MDP5_PIPE_SCALE_CONFIG_SCALEY_FILTER_COMP_1_2(uv_filter));
+			COND(vig, MDP5_PIPE_SCALE_CONFIG_SCALEY_FILTER_COMP_1_2(uv_filter));
 }
 
 static void calc_pixel_ext(const struct msm_format *format,
@@ -880,7 +879,7 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	uint32_t hdecm = 0, vdecm = 0;
 	uint32_t pix_format;
 	unsigned int rotation;
-	bool vflip, hflip;
+	bool vflip, hflip, vig;
 	int crtc_x, crtc_y;
 	unsigned int crtc_w, crtc_h;
 	uint32_t src_x, src_y;
@@ -955,8 +954,9 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	/* TODO calc hdecm, vdecm */
 
 	/* SCALE is used to both scale and up-sample chroma components */
-	config |= get_scale_config(format, src_w, crtc_w, true);
-	config |= get_scale_config(format, src_h, crtc_h, false);
+	vig = hwpipe->caps & MDP_PIPE_CAP_CSC;
+	config |= get_scale_config(format, src_w, crtc_w, true, vig);
+	config |= get_scale_config(format, src_h, crtc_h, false, vig);
 	DBG("scale config = %x", config);
 
 	rotation = drm_rotation_simplify(pstate->rotation,

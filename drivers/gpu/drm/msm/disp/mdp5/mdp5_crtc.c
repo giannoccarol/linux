@@ -1273,6 +1273,17 @@ static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 			return;
 		}
 
+		/* Suspending the display does not reset the CTL */
+		ret = mdp5_ctl_reset(mdp5_cstate->ctl, &mdp5_cstate->pipeline);
+		if (ret)
+			dev_err(dev->dev, "CTL reset failed: %d\n", ret);
+
+		/* The display reset waits for the flip and the transfer */
+		if (atomic_fetch_andnot(PENDING_FLIP, &mdp5_crtc->pending) &
+		    PENDING_FLIP)
+			complete_flip(crtc, NULL);
+		mdp5_crtc_pp_end(mdp5_crtc);
+
 		if (time_after(jiffies, mdp5_crtc->last_recover + 5 * HZ)) {
 			mdp5_crtc->last_recover = jiffies;
 			schedule_work(&mdp5_crtc->recover_work);

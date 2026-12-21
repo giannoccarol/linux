@@ -256,6 +256,7 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 			<bitfield name="TIMING_0" pos="31" type="boolean"/>
 		</reg32>
 		<reg32 offset="0x01C" name="START"/>
+		<reg32 offset="0x030" name="SW_RESET"/>
 		<reg32 offset="0x020" name="PACK_3D"/>
 		<array offsets="0x040,0x044,0x048,0x04C,0x050,0x054" name="LAYER_EXT" length="6" stride="4">
 			<reg32 offset="0" name="REG">

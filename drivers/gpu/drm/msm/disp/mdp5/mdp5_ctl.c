@@ -3,6 +3,7 @@
  * Copyright (c) 2014-2015 The Linux Foundation. All rights reserved.
  */
 
+#include <linux/delay.h>
 #include <linux/string_choices.h>
 #include "mdp5_kms.h"
 #include "mdp5_ctl.h"
@@ -638,6 +639,34 @@ u32 mdp5_ctl_commit(struct mdp5_ctl *ctl,
 		send_start_signal(pipeline->sctl);
 
 	return curr_ctl_flush_mask;
+}
+
+static int ctl_reset(struct mdp5_ctl *ctl)
+{
+	int i;
+
+	ctl_write(ctl, REG_MDP5_CTL_SW_RESET(ctl->id), 1);
+
+	/* takes about 30 us */
+	for (i = 0; i < 20; i++) {
+		udelay(50);
+		if (!(ctl_read(ctl, REG_MDP5_CTL_SW_RESET(ctl->id)) & 1))
+			return 0;
+	}
+
+	return -ETIMEDOUT;
+}
+
+/* Abort the transfer the CTL is stuck in */
+int mdp5_ctl_reset(struct mdp5_ctl *ctl, struct mdp5_pipeline *pipeline)
+{
+	int ret;
+
+	ret = ctl_reset(ctl);
+	if (pipeline->sctl)
+		ret = ctl_reset(pipeline->sctl) ?: ret;
+
+	return ret;
 }
 
 u32 mdp5_ctl_get_commit_status(struct mdp5_ctl *ctl)

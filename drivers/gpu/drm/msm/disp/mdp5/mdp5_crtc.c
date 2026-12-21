@@ -50,7 +50,10 @@ struct mdp5_crtc {
 	struct mdp_irq err;
 	struct mdp_irq pp_done;
 
-	struct completion pp_completion;
+	/* command mode: transfers kicked off and the last one that ended */
+	u32 pp_kicked;
+	u32 pp_ended;
+	wait_queue_head_t pp_wait;
 
 	/* a stalled command-mode transfer: take the display down and back up */
 	struct work_struct recover_work;
@@ -90,7 +93,8 @@ static void request_pending(struct drm_crtc *crtc, uint32_t pending)
 static void request_pp_done_pending(struct drm_crtc *crtc)
 {
 	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
-	reinit_completion(&mdp5_crtc->pp_completion);
+
+	WRITE_ONCE(mdp5_crtc->pp_kicked, mdp5_crtc->pp_kicked + 1);
 }
 
 static u32 crtc_flush(struct drm_crtc *crtc, u32 flush_mask)
@@ -137,6 +141,21 @@ static u32 crtc_flush_all(struct drm_crtc *crtc)
 		flush_mask |= mdp_ctl_flush_mask_lm(r_mixer->lm);
 
 	return crtc_flush(crtc, flush_mask);
+}
+
+static void mdp5_crtc_pp_end(struct mdp5_crtc *mdp5_crtc)
+{
+	WRITE_ONCE(mdp5_crtc->pp_ended, READ_ONCE(mdp5_crtc->pp_kicked));
+	wake_up_all(&mdp5_crtc->pp_wait);
+}
+
+/* The next transfer may have been kicked off already: wait for this one */
+static long mdp5_crtc_pp_wait(struct mdp5_crtc *mdp5_crtc, u32 kick,
+			      unsigned int ms)
+{
+	return wait_event_timeout(mdp5_crtc->pp_wait,
+				  (s32)(READ_ONCE(mdp5_crtc->pp_ended) - kick) >= 0,
+				  msecs_to_jiffies(ms));
 }
 
 /* if file!=NULL, this is preclose potential cancel-flip path */
@@ -1220,7 +1239,7 @@ static void mdp5_crtc_pp_done_irq(struct mdp_irq *irq, uint32_t irqstatus)
 	struct mdp5_crtc *mdp5_crtc = container_of(irq, struct mdp5_crtc,
 								pp_done);
 
-	complete_all(&mdp5_crtc->pp_completion);
+	mdp5_crtc_pp_end(mdp5_crtc);
 }
 
 static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
@@ -1229,13 +1248,14 @@ static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
 	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
 	struct mdp5_hw_mixer *mixer = mdp5_cstate->pipeline.mixer;
+	u32 kick;
 	int ret;
 
 	if (!mixer)
 		return;
 
-	ret = wait_for_completion_timeout(&mdp5_crtc->pp_completion,
-						msecs_to_jiffies(50));
+	kick = READ_ONCE(mdp5_crtc->pp_kicked);
+	ret = mdp5_crtc_pp_wait(mdp5_crtc, kick, 50);
 	if (ret == 0) {
 		dev_warn_ratelimited(dev->dev, "pp done time out, lm=%d\n",
 				     mixer->lm);
@@ -1246,8 +1266,7 @@ static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 		 * position in the panel for good. So wait for it to end; only
 		 * one that never does needs the reset.
 		 */
-		ret = wait_for_completion_timeout(&mdp5_crtc->pp_completion,
-						  msecs_to_jiffies(500));
+		ret = mdp5_crtc_pp_wait(mdp5_crtc, kick, 500);
 		if (ret) {
 			dev_warn_ratelimited(dev->dev, "pp done %u ms late\n",
 					     jiffies_to_msecs(msecs_to_jiffies(500) - ret));
@@ -1403,9 +1422,7 @@ struct drm_crtc *mdp5_crtc_init(struct drm_device *dev,
 
 	spin_lock_init(&mdp5_crtc->lm_lock);
 	spin_lock_init(&mdp5_crtc->cursor.lock);
-	init_completion(&mdp5_crtc->pp_completion);
-	/* nothing has been kicked off yet */
-	complete_all(&mdp5_crtc->pp_completion);
+	init_waitqueue_head(&mdp5_crtc->pp_wait);
 	INIT_WORK(&mdp5_crtc->recover_work, mdp5_crtc_recover_worker);
 	mdp5_crtc->last_recover = jiffies - 5 * HZ;
 

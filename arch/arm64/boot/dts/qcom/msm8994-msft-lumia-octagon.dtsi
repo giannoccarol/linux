@@ -309,8 +309,15 @@
 		ramoops@d9d00000 {
 			compatible = "ramoops";
 			reg = <0x0 0xd9d00000 0x0 0x100000>;
-			record-size = <0x20000>;
+			/*
+			 * Same layout as the Android 3.10 kernel (dump records
+			 * 5 x 0x10000, console at +0x50000), so the console of a
+			 * failed mainline boot can be read from Android or TWRP
+			 * after a warm reset.
+			 */
+			record-size = <0x10000>;
 			console-size = <0x80000>;
+			ftrace-size = <0x10000>;
 			pmsg-size = <0x20000>;
 			ecc-size = <0>;
 			max-reason = <3>;

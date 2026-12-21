@@ -151,3 +151,92 @@
 
 	qcom,dsi-phy-regulator-ldo-mode;
 };
+
+/*
+ * QCA6174A Wi-Fi on PCIe1, wired as on the 3.10 device tree: the module's
+ * 3.3 V LDO is enabled by PM8994 GPIO 9 (WLAN_LDO_3V_CTRL, shared with BT),
+ * the chip enable is TLMM 113, the CNSS bootstrap pin TLMM 112 must be high
+ * before it, PERST# is TLMM 35 and the 32.768 kHz sleep clock is DIVCLK4.
+ * The regulator and pin descriptions follow the octagon-next tree
+ * (EpicLPer/linux); the PCIe nodes use the msm8994-mainline bindings.
+ */
+/ {
+	wlan_vreg: wlan-vreg {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan-vreg";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&pm8994_gpios 9 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <4000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlan_vreg_default &wlan_clk_default>;
+	};
+
+	wlan_en: wlan-en {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan-en";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&tlmm 113 GPIO_ACTIVE_HIGH>;
+		vin-supply = <&wlan_vreg>;
+		enable-active-high;
+		startup-delay-us = <70000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlan_en_default>;
+	};
+};
+
+&pm8994_gpios {
+	/* The vendor DT powers GPIO 9 from VPH; firmware may leave VIN2 (1.8 V). */
+	wlan_vreg_default: wlan-vreg-state {
+		pins = "gpio9";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <PM8994_GPIO_VPH>;
+		bias-disable;
+	};
+
+	/* DIVCLK4 on GPIO 18, programmed here: fixed-clock applies no pinctrl. */
+	wlan_clk_default: wlan-clk-state {
+		pins = "gpio18";
+		function = PMIC_GPIO_FUNC_FUNC2;
+		power-source = <PM8994_GPIO_S4>;
+		bias-disable;
+	};
+};
+
+&tlmm {
+	wlan_en_default: wlan-en-default-state {
+		pins = "gpio113";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-pull-down;
+	};
+
+	wlan_bootstrap_default: wlan-bootstrap-default-state {
+		pins = "gpio112";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-pull-down;
+		output-high;
+	};
+};
+
+&pcie1 {
+	pinctrl-0 = <&pcie1_default &wlan_bootstrap_default>;
+	vdda-supply = <&vreg_l28a_1p0>;
+	status = "okay";
+};
+
+&pcie1_phy {
+	vdda-phy-supply = <&vreg_l28a_1p0>;
+	vdda-pll-supply = <&vreg_l12a_1p8>;
+	status = "okay";
+};
+
+&pcie1_port {
+	compatible = "pciclass,0604";
+	reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
+	vpcie3v3-supply = <&wlan_en>;
+	clocks = <&divclk4>;
+};

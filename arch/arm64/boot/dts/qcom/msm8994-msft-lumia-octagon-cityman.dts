@@ -298,6 +298,10 @@
  * Cortex-A57 speed bin 0 (1958.4 MHz); CPR sets the voltage of each step from
  * the fuses. Another A57 bin needs its own table: the interpolation between
  * fuse corners depends on the highest frequency.
+ *
+ * opp-microwatt feeds the energy model, which only needs the ratio between the
+ * steps: the voltages CPR settled at under load on one phone, with the dynamic
+ * power coefficients of the same two cores on the Arm Juno (140 and 530).
  */
 / {
 	cpu0_opp_table: opp-table-cluster0 {
@@ -306,60 +310,70 @@
 
 		opp-384000000 {
 			opp-hz = /bits/ 64 <384000000>;
+			opp-microwatt = <54000>;
 			opp-peak-kBps = <1600000>;
 			required-opps = <&apc0_cpr_opp1>;
 			clock-latency-ns = <300000>;
 		};
 		opp-460800000 {
 			opp-hz = /bits/ 64 <460800000>;
+			opp-microwatt = <65000>;
 			opp-peak-kBps = <1600000>;
 			required-opps = <&apc0_cpr_opp2>;
 			clock-latency-ns = <300000>;
 		};
 		opp-672000000 {
 			opp-hz = /bits/ 64 <672000000>;
+			opp-microwatt = <94000>;
 			opp-peak-kBps = <2400000>;
 			required-opps = <&apc0_cpr_opp3>;
 			clock-latency-ns = <300000>;
 		};
 		opp-768000000 {
 			opp-hz = /bits/ 64 <768000000>;
+			opp-microwatt = <108000>;
 			opp-peak-kBps = <2400000>;
 			required-opps = <&apc0_cpr_opp4>;
 			clock-latency-ns = <300000>;
 		};
 		opp-864000000 {
 			opp-hz = /bits/ 64 <864000000>;
+			opp-microwatt = <121000>;
 			opp-peak-kBps = <4144000>;
 			required-opps = <&apc0_cpr_opp5>;
 			clock-latency-ns = <300000>;
 		};
 		opp-960000000 {
 			opp-hz = /bits/ 64 <960000000>;
+			opp-microwatt = <134000>;
 			opp-peak-kBps = <4144000>;
 			required-opps = <&apc0_cpr_opp6>;
 			clock-latency-ns = <300000>;
 		};
 		opp-1248000000 {
 			opp-hz = /bits/ 64 <1248000000>;
+			opp-microwatt = <175000>;
 			opp-peak-kBps = <4912000>;
 			required-opps = <&apc0_cpr_opp7>;
 			clock-latency-ns = <300000>;
 		};
 		opp-1344000000 {
 			opp-hz = /bits/ 64 <1344000000>;
+			opp-microwatt = <194000>;
 			opp-peak-kBps = <6288000>;
 			required-opps = <&apc0_cpr_opp8>;
 			clock-latency-ns = <300000>;
 		};
 		opp-1478400000 {
 			opp-hz = /bits/ 64 <1478400000>;
+			opp-microwatt = <237000>;
 			opp-peak-kBps = <6288000>;
 			required-opps = <&apc0_cpr_opp9>;
 			clock-latency-ns = <300000>;
 		};
 		opp-1555200000 {
 			opp-hz = /bits/ 64 <1555200000>;
+			opp-microwatt = <254000>;
 			opp-peak-kBps = <7360000>;
 			required-opps = <&apc0_cpr_opp10>;
 			clock-latency-ns = <300000>;
@@ -375,84 +389,98 @@
 
 		opp-384000000 {
 			opp-hz = /bits/ 64 <384000000>;
+			opp-microwatt = <139000>;
 			opp-peak-kBps = <1600000>;
 			required-opps = <&apc1_cpr_opp1>;
 			clock-latency-ns = <300000>;
 		};
 		opp-480000000 {
 			opp-hz = /bits/ 64 <480000000>;
+			opp-microwatt = <173000>;
 			opp-peak-kBps = <2400000>;
 			required-opps = <&apc1_cpr_opp2>;
 			clock-latency-ns = <300000>;
 		};
 		opp-633600000 {
 			opp-hz = /bits/ 64 <633600000>;
+			opp-microwatt = <229000>;
 			opp-peak-kBps = <2400000>;
 			required-opps = <&apc1_cpr_opp3>;
 			clock-latency-ns = <300000>;
 		};
 		opp-768000000 {
 			opp-hz = /bits/ 64 <768000000>;
+			opp-microwatt = <287000>;
 			opp-peak-kBps = <4144000>;
 			required-opps = <&apc1_cpr_opp4>;
 			clock-latency-ns = <300000>;
 		};
 		opp-864000000 {
 			opp-hz = /bits/ 64 <864000000>;
+			opp-microwatt = <331000>;
 			opp-peak-kBps = <4912000>;
 			required-opps = <&apc1_cpr_opp5>;
 			clock-latency-ns = <300000>;
 		};
 		opp-960000000 {
 			opp-hz = /bits/ 64 <960000000>;
+			opp-microwatt = <381000>;
 			opp-peak-kBps = <6288000>;
 			required-opps = <&apc1_cpr_opp6>;
 			clock-latency-ns = <300000>;
 		};
 		opp-1248000000 {
 			opp-hz = /bits/ 64 <1248000000>;
+			opp-microwatt = <554000>;
 			opp-peak-kBps = <7360000>;
 			required-opps = <&apc1_cpr_opp7>;
 			clock-latency-ns = <300000>;
 		};
 		opp-1344000000 {
 			opp-hz = /bits/ 64 <1344000000>;
+			opp-microwatt = <609000>;
 			opp-peak-kBps = <8448000>;
 			required-opps = <&apc1_cpr_opp8>;
 			clock-latency-ns = <300000>;
 		};
 		opp-1440000000 {
 			opp-hz = /bits/ 64 <1440000000>;
+			opp-microwatt = <667000>;
 			opp-peak-kBps = <10592000>;
 			required-opps = <&apc1_cpr_opp9>;
 			clock-latency-ns = <300000>;
 		};
 		opp-1536000000 {
 			opp-hz = /bits/ 64 <1536000000>;
+			opp-microwatt = <742000>;
 			opp-peak-kBps = <12440000>;
 			required-opps = <&apc1_cpr_opp10>;
 			clock-latency-ns = <300000>;
 		};
 		opp-1632000000 {
 			opp-hz = /bits/ 64 <1632000000>;
+			opp-microwatt = <822000>;
 			opp-peak-kBps = <12440000>;
 			required-opps = <&apc1_cpr_opp11>;
 			clock-latency-ns = <300000>;
 		};
 		opp-1728000000 {
 			opp-hz = /bits/ 64 <1728000000>;
+			opp-microwatt = <907000>;
 			opp-peak-kBps = <12440000>;
 			required-opps = <&apc1_cpr_opp12>;
 			clock-latency-ns = <300000>;
 		};
 		opp-1824000000 {
 			opp-hz = /bits/ 64 <1824000000>;
+			opp-microwatt = <996000>;
 			opp-peak-kBps = <12440000>;
 			required-opps = <&apc1_cpr_opp13>;
 			clock-latency-ns = <300000>;
 		};
 		opp-1958400000 {
 			opp-hz = /bits/ 64 <1958400000>;
+			opp-microwatt = <1123000>;
 			opp-peak-kBps = <12440000>;
 			required-opps = <&apc1_cpr_opp14>;
 			clock-latency-ns = <300000>;

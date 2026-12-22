@@ -60,6 +60,16 @@ config NFC_VIRTUAL_NCI
 
 	  If unsure, say N.
 
+config NFC_PN54X_DEV
+	tristate "NXP PN54x as a character device"
+	depends on I2C && GPIOLIB
+	help
+	  Gives the raw NCI frames of an NXP PN547 or PN548 to user space in
+	  /dev/pn54x, for systems like Android that have their own NFC stack.
+	  It takes the place of the NXP-NCI driver, which must be off.
+
+	  If unsure, say N.
+
 source "drivers/nfc/fdp/Kconfig"
 source "drivers/nfc/pn544/Kconfig"
 source "drivers/nfc/pn533/Kconfig"

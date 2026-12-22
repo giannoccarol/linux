@@ -39,6 +39,16 @@ config LEDS_LM3601X
 	  This option enables support for the TI LM3601x family
 	  of flash, torch and indicator classes.
 
+config LEDS_LUMIA_HILL
+	tristate "Rear camera flash of the Lumia 950 and 950 XL"
+	depends on I2C && OF
+	depends on GPIOLIB
+	select REGMAP_I2C
+	help
+	  This option enables support for the I2C controller with three LED
+	  channels behind the rear camera of the Lumia 950 and 950 XL, as a
+	  torch and as a flash.
+
 config LEDS_MAX77693
 	tristate "LED support for MAX77693 Flash"
 	depends on V4L2_FLASH_LED_CLASS || !V4L2_FLASH_LED_CLASS

@@ -359,10 +359,16 @@ static irqreturn_t rmi_f12_gesture_attention(struct rmi_function *fn,
 					     struct f12_data *f12)
 {
 	struct input_dev *input = f12->sensor.input;
+	u16 addr = F12_GESTURE_REG;
 	u8 buf[5];
 	int ret, gesture;
 
-	ret = rmi_read_block(fn->rmi_dev, F12_GESTURE_REG, buf, sizeof(buf));
+	/* The register map depends on the firmware */
+	if (f12->data4)
+		addr = fn->fd.data_base_addr +
+		       rmi_register_desc_calc_reg_offset(&f12->data_reg_desc, 4);
+
+	ret = rmi_read_block(fn->rmi_dev, addr, buf, sizeof(buf));
 	if (ret < 0) {
 		dev_err(&fn->dev, "Failed to read gesture: %d\n", ret);
 		return IRQ_RETVAL(ret);

@@ -29,6 +29,22 @@
 	};
 };
 
+&soc {
+	/* The LK reads the restart reason here (the MSM8992 has it elsewhere) */
+	imem@fe87f000 {
+		compatible = "qcom,msm8974-imem", "syscon", "simple-mfd";
+		reg = <0xfe87f000 0x1000>;
+
+		reboot-mode {
+			compatible = "syscon-reboot-mode";
+			offset = <0x65c>;
+			warm-reset;
+			mode-bootloader = <0x77665500>;
+			mode-recovery = <0x77665502>;
+		};
+	};
+};
+
 &pmi8994_smbchg {
 	monitored-battery = <&battery>;
 

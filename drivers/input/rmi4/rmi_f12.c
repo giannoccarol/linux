@@ -74,6 +74,7 @@ struct f12_data {
 	bool panel_off;		/* the display is powered down */
 	bool standby;		/* the display may be on, but nobody uses the touch */
 	u32 gesture_threshold;	/* F01 wakeup threshold in gesture mode, 0: unchanged */
+	u32 double_tap_ms;	/* longest time between the taps, 0: unchanged */
 	bool needs_reconfig;	/* touch was reset on unblank, reconfig after panel_on */
 	unsigned long gestures;	/* enabled gestures, BIT(id) */
 	u16 f51_data;		/* custom F51 data: swipe direction */
@@ -546,6 +547,32 @@ static void rmi_f12_gesture_threshold(struct rmi_function *fn,
 			 error);
 }
 
+/*
+ * Control 18 holds the double tap zone (bytes 0 to 7), the longest time
+ * between the taps in 10 ms units (byte 8) and their distance (byte 9). It
+ * goes back to the firmware values at each reset.
+ */
+static void rmi_f12_double_tap_time(struct rmi_function *fn,
+				    struct f12_data *f12)
+{
+	const struct rmi_register_desc_item *item;
+	u8 buf[10];
+	u16 addr;
+
+	item = rmi_get_register_desc_item(&f12->control_reg_desc, 18);
+	if (!f12->double_tap_ms || !item || item->reg_size < sizeof(buf))
+		return;
+
+	addr = fn->fd.control_base_addr +
+	       rmi_register_desc_calc_reg_offset(&f12->control_reg_desc, 18);
+	if (rmi_read_block(fn->rmi_dev, addr, buf, sizeof(buf)))
+		return;
+
+	buf[8] = min(f12->double_tap_ms / 10, 255U);
+	if (rmi_write_block(fn->rmi_dev, addr, buf, sizeof(buf)))
+		dev_warn(&fn->dev, "Failed to set the double tap time\n");
+}
+
 /* Gesture mode while the panel is off or idle and any gesture is enabled */
 static int rmi_f12_update_gesture_mode(struct rmi_function *fn)
 {
@@ -559,6 +586,8 @@ static int rmi_f12_update_gesture_mode(struct rmi_function *fn)
 	on = (f12->panel_off || f12->standby) && f12->gestures;
 	if (f12->gesture != on) {
 		rmi_f12_gesture_threshold(fn, f12, on);
+		if (on)
+			rmi_f12_double_tap_time(fn, f12);
 		error = rmi_f12_write_gesture(fn, f12, on);
 		if (!error) {
 			f12->gesture = on;
@@ -838,6 +867,7 @@ static int rmi_f12_config(struct rmi_function *fn)
 
 	if (f12->gesture) {
 		rmi_f12_gesture_threshold(fn, f12, true);
+		rmi_f12_double_tap_time(fn, f12);
 		if (rmi_f12_write_gesture(fn, f12, true))
 			dev_warn(&fn->dev, "Failed to re-arm wakeup gestures\n");
 	}
@@ -1034,6 +1064,8 @@ static int rmi_f12_probe(struct rmi_function *fn)
 		device_init_wakeup(&fn->dev, true);
 		device_property_read_u32(xdev, "syna,gesture-wakeup-threshold",
 					 &f12->gesture_threshold);
+		device_property_read_u32(xdev, "syna,double-tap-time-ms",
+					 &f12->double_tap_ms);
 		rmi_f12_find_f51(fn, f12);
 
 		ret = devm_device_add_group(&fn->dev, &rmi_f12_gesture_group);

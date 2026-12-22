@@ -50,6 +50,11 @@ properties:
     description:
       Delay to wait after resetting the device.
 
+  syna,double-tap-time-ms:
+    maximum: 2550
+    description:
+      Longest time between the two taps of the double tap wakeup gesture.
+
   syna,gesture-wakeup-threshold:
     $ref: /schemas/types.yaml#/definitions/uint32
     minimum: 1

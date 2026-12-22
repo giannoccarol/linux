@@ -355,6 +355,9 @@ static int rmi_f12_decode_gesture(struct rmi_function *fn, struct f12_data *f12,
 	return -EINVAL;
 }
 
+static int rmi_f12_write_gesture(struct rmi_function *fn, struct f12_data *f12,
+				 bool on);
+
 static irqreturn_t rmi_f12_gesture_attention(struct rmi_function *fn,
 					     struct f12_data *f12)
 {
@@ -376,6 +379,21 @@ static irqreturn_t rmi_f12_gesture_attention(struct rmi_function *fn,
 
 	gesture = rmi_f12_decode_gesture(fn, f12, buf);
 	dev_dbg(&fn->dev, "gesture %d: %*ph\n", gesture, (int)sizeof(buf), buf);
+
+	/*
+	 * Data4 keeps the gesture until the controller leaves this mode, and
+	 * the display may stay off after it (proximity check): pass through
+	 * the normal mode to get ready for the next one.
+	 */
+	if (buf[0]) {
+		mutex_lock(&f12->gesture_mutex);
+		if (f12->gesture &&
+		    (rmi_f12_write_gesture(fn, f12, false) ||
+		     rmi_f12_write_gesture(fn, f12, true)))
+			dev_warn(&fn->dev, "Failed to re-arm wakeup gestures\n");
+		mutex_unlock(&f12->gesture_mutex);
+	}
+
 	if (gesture < 0 || !test_bit(gesture, &f12->gestures))
 		return IRQ_HANDLED;
 

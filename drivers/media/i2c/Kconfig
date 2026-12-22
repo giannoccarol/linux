@@ -888,6 +888,17 @@ config VIDEO_VGXY61
 	  This is a Video4Linux2 sensor driver for the ST VGXY61
 	  camera sensor.
 
+config VIDEO_VS6955
+	tristate "STMicroelectronics VS6955 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the STMicroelectronics
+	  VS6955 5 MP camera, used in the Microsoft Lumia 950 XL.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called vs6955.
+
 source "drivers/media/i2c/ccs/Kconfig"
 source "drivers/media/i2c/et8ek8/Kconfig"
 

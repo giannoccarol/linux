@@ -545,6 +545,12 @@ static const struct regulator_desc pmi8994_bby = {
 	.ops = &rpm_bob_ops,
 };
 
+static const struct regulator_desc pmi8994_boost = {
+	.fixed_uV = 5000000,
+	.n_voltages = 1,
+	.ops = &rpm_switch_ops,
+};
+
 static const struct regulator_desc pm8998_ftsmps = {
 	.linear_ranges = (struct linear_range[]) {
 		REGULATOR_LINEAR_RANGE(320000, 0, 258, 4000),
@@ -1362,6 +1368,7 @@ static const struct rpm_regulator_data rpm_pmi8994_regulators[] = {
 	{ "s2", QCOM_SMD_RPM_SMPB, 2, &pmi8994_hfsmps, "vdd_s2" },
 	{ "s3", QCOM_SMD_RPM_SMPB, 3, &pmi8994_hfsmps, "vdd_s3" },
 	{ "boost-bypass", QCOM_SMD_RPM_BBYB, 1, &pmi8994_bby, "vdd_bst_byp" },
+	{ "boost", QCOM_SMD_RPM_BSTB, 1, &pmi8994_boost, "vdd_bst" },
 	{}
 };
 

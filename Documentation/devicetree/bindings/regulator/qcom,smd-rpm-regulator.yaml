@@ -76,7 +76,7 @@ description:
   l4, l5, l6, l7, l8, l9, l10, l11, l12, l13, l14, l15, l16, l17, l18, l19,
   l20, l21, l22, l23, l24, l25, l26, l27, lvs1, lvs2, lvs3, lvs4, 5vs1
 
-  For pmi8994, s1, s2, s3, boost-bypass
+  For pmi8994, s1, s2, s3, boost, boost-bypass
 
   For pmi8998, bob
 
@@ -119,7 +119,7 @@ patternProperties:
   ".*-supply$":
     description: Input supply phandle(s) for this node
 
-  "^((s|l|lvs|5vs)[0-9]*)|(boost-bypass)|(bob)$":
+  "^((s|l|lvs|5vs)[0-9]*)|(boost)|(boost-bypass)|(bob)$":
     description: List of regulators and its properties
     $ref: regulator.yaml#
     unevaluatedProperties: false

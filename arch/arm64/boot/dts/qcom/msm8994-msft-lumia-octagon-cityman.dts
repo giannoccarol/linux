@@ -292,6 +292,11 @@
 	};
 };
 
+/* A verbose boot console on the 1440p framebuffer can hold a CPU for seconds */
+&apss_wdt {
+	timeout-sec = <30>;
+};
+
 /* GPU power levels of the 3.10 kernel on this phone */
 &gpu_opp_table {
 	/delete-node/ opp-600000000;

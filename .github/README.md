@@ -8,10 +8,11 @@ documentation is in [README](../README).
 
 Work in progress: Android boots on it with display, touch, GPU, Wi-Fi, CPU
 scaling, audio, sensors, vibration, charging, hardware video decoding and
-encoding, double tap to wake, NFC and the microSD card. The modem starts and the GPS hears satellites. System suspend
-works, but the Wi-Fi drops while the phone sleeps. It needs
-`CONFIG_PCIEPORTBUS=y`: without the port driver the resume hangs on the PCIe
-controller. Cameras, USB host and video out are missing.
+encoding, double tap to wake, NFC, the microSD card and the two cameras. The
+modem starts and the GPS gets a fix. System suspend works and the Wi-Fi stays
+connected meanwhile. It needs `CONFIG_PCIEPORTBUS=y`: without the port driver
+the resume hangs on the PCIe controller. The Type-C port can be a USB host, not
+tried with a device yet. Video out and the iris camera are missing.
 
 ## Changes of this branch
 
@@ -33,6 +34,9 @@ the Lumia and its device tree unless a line says otherwise.
 | Modem, video codec | `1ee1aa27b13` `9b1fdd28447` `f75ab863513` | device tree nodes, H.264 encoder without long-term frames | drivers of davigamer987 and EpicLPer |
 | Temperatures | `0f1987d03f3` | board thermistors and limits | thresholds of the 3.10 build |
 | Camera flash | `4138a99624c` `ea9df5ebe24` | driver of the rear flash, used as a torch so far | registers from the 3.10 driver of hraj9258 |
+| Wi-Fi in suspend | `59ce65e2285` `68c13d5438f` `d460c171f63` `1dcdd0bc62b` `13be794738a` | no monitor interface for multicast frames, which made the firmware refuse to suspend; ARP and NS answered by the chip; wake up on traffic for the phone | the ARP and NS offload follows the one of ath11k |
+| USB host | `33ec2b7e847` `5ad7436d91d` `b4c542ccf3b` `aca5453a5df` `ff835953044` | 5 V boost of the PMI8994, OTG of the charger, VBUS and PHY for the role, source role of the UC120 | charger and UC120 drivers of Android4Lumia950 |
+| Cameras | `da012c087ae` `b93d79b5b52` `ad68a5f28ce` `037ab3fe104` `3b9f0e0a8e0` `9c45823c5ad` | drivers of the IMX230, the VS6955 and the lens; CPP buffers in one mapping | CAMSS, image processor and CPP drivers of davigamer987; register tables of the IMX230 and lens protocol from the 3.10 work of hraj9258, with Rohm's `bu63165.c` as a model |
 | Build | `b49d79aeb63` | CAMSS selects `VIDEOBUF2_VMALLOC` | |
 
 ## Credits
@@ -50,7 +54,8 @@ Almost everything here is the work of others. The commits keep their authors.
   WCD9330 and TAS2552/2553 audio, ADSP, PMI8994 charger and fuel gauge, UC120
   Type-C driver, and the Lumia 950 and 950 XL device trees. djokcho, EpicLPer,
   j0sh1x and the community for the 3.10 port the hardware values come from.
-- **hraj9258**: the rear flash of the Lumia 950 and 950 XL on the 3.10 kernel.
+- **hraj9258**: the rear flash, the IMX230 and its lens on the 3.10 kernel of the
+  Lumia 950 and 950 XL.
 - **NXP**: the interface of the PN54x character device.
 - **EpicLPer** (Stefan Kern): IPA v2 driver and BAM DMA changes in this base,
   and `octagon-next`, the reference for Wi-Fi on the Lumia.

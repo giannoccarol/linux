@@ -31,6 +31,16 @@
 
 &pmi8994_smbchg {
 	monitored-battery = <&battery>;
+
+	/*
+	 * The limits of the 3.10 kernel: no charging below 0 and above 55
+	 * degrees, 500 mA below 15 and above 45, a lower voltage when warm.
+	 */
+	qcom,temp-zones = <  0       0       0>,
+			  <150 4350000  500000>,
+			  <450 4350000 2000000>,
+			  <550 4100000  500000>;
+	qcom,temp-hysteresis = <20>;
 };
 
 &pmi8994_fg {

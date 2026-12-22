@@ -581,7 +581,9 @@
 	uc120: ice5lp2k@0 {
 		compatible = "lattice,uc120";
 		reg = <0>;
-		spi-max-frequency = <5000000>;
+		spi-max-frequency = <1000000>;
+		clocks = <&rpmcc RPM_SMD_DIV_CLK3>;
+		clock-names = "xtal";
 		interrupt-parent = <&tlmm>;
 		interrupts = <95 IRQ_TYPE_EDGE_FALLING>;
 		pinctrl-names = "default";
@@ -592,6 +594,7 @@
 		connector {
 			compatible = "usb-c-connector";
 			label = "USB-C";
+			pd-disable;
 			power-role = "dual";
 			try-power-role = "sink";
 			data-role = "dual";

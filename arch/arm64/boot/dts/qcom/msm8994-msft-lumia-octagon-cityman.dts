@@ -43,6 +43,39 @@
 	qcom,temp-hysteresis = <20>;
 };
 
+/* The motor's drive and brake as on the 3.10 kernel */
+&pmi8994_haptics {
+	qcom,vmax-microvolt = <2300000>;
+	qcom,brake-pattern = <0 1 1 1>;
+	status = "okay";
+};
+
+/*
+ * The sensors are read from user space over i2c-dev, with the thresholds and
+ * the calibration of the 3.10 build: the motion sensor is an ICM-20648 (WHO_AM_I
+ * 0xab, banked registers), which inv_mpu6050 does not know. LVS2 also feeds the
+ * pull-ups of both buses, so it stays on.
+ */
+&vreg_lvs2a_1p8 {
+	regulator-always-on;
+};
+
+&ak09912 {
+	status = "disabled";
+};
+
+&zpa2326 {
+	status = "disabled";
+};
+
+&mpu6050 {
+	status = "disabled";
+};
+
+&qpdst900 {
+	status = "disabled";
+};
+
 &pmi8994_fg {
 	monitored-battery = <&battery>;
 	qcom,battery-type = "microsoft_bvt4d_3340mah";

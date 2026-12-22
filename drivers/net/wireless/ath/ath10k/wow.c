@@ -455,6 +455,7 @@ static int ath10k_wow_enable(struct ath10k *ar)
 	lockdep_assert_held(&ar->conf_mutex);
 
 	reinit_completion(&ar->target_suspend);
+	ar->target_suspend_nack = false;
 
 	ret = ath10k_wmi_wow_enable(ar);
 	if (ret) {
@@ -466,6 +467,11 @@ static int ath10k_wow_enable(struct ath10k *ar)
 	if (ret == 0) {
 		ath10k_warn(ar, "timed out while waiting for suspend completion\n");
 		return -ETIMEDOUT;
+	}
+
+	if (ar->target_suspend_nack) {
+		ath10k_warn(ar, "target refused to enter wow\n");
+		return -EBUSY;
 	}
 
 	return 0;

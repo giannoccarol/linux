@@ -1061,6 +1061,7 @@ struct ath10k {
 	} hif;
 
 	struct completion target_suspend;
+	bool target_suspend_nack;
 	struct completion driver_recovery;
 
 	const struct ath10k_hw_regs *regs;

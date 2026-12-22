@@ -559,6 +559,11 @@ static void ath10k_htc_control_rx_complete(struct ath10k *ar,
 	case ATH10K_HTC_MSG_SEND_SUSPEND_COMPLETE:
 		htc->htc_ops.target_send_suspend_complete(ar);
 		break;
+	case ATH10K_HTC_MSG_NACK_SUSPEND:
+		/* The target is busy and stays awake */
+		ar->target_suspend_nack = true;
+		htc->htc_ops.target_send_suspend_complete(ar);
+		break;
 	default:
 		ath10k_warn(ar, "ignoring unsolicited htc ep0 event\n");
 		break;

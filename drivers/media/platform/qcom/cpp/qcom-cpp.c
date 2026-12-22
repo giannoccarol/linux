@@ -509,6 +509,9 @@ static int cpp_probe(struct platform_device *pdev)
 	init_completion(&cpp->frame_done);
 	platform_set_drvdata(pdev, cpp);
 
+	/* The CPP takes one address a buffer: do not split the mappings */
+	dma_set_max_seg_size(dev, UINT_MAX);
+
 	cpp->base = devm_platform_ioremap_resource_byname(pdev, "cpp");
 	if (IS_ERR(cpp->base))
 		return PTR_ERR(cpp->base);

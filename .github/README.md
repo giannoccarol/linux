@@ -29,7 +29,7 @@ the Lumia and its device tree unless a line says otherwise.
 | Display | `ddb3f7bc8a3` `d0d32bd1f8c` `4c0864582cc` `e3e207fb196` `8cc57f7bedd` `2810c369427` `d06f66859e3` | brightness range, link speed, end of a frame, low power mode for the always-on display, 50 ms less to switch the display on | panel driver of sonic011gamer |
 | Sensors and vibration | `22f29935a1c` `dcc0949ee42` | power of the sensors, drive and brake of the motor | haptics driver of davigamer987 |
 | NFC | `1032dec49b8` `50d38a11948` | `/dev/pn54x` for the PN547 | the interface is the one of the NXP `nq-nci` and `pn54x` drivers |
-| Touch | `8e4509753b9` `19fb7faa288` `a297474acb9` `cb4569bcf92` `6f93c1c1c8f` `4c9fa11cc4e` | double tap to wake, also with the always-on display; threshold and time between the taps of the 3.10 kernel | gesture support of davigamer987 |
+| Touch | `8e4509753b9` `19fb7faa288` `a297474acb9` `cb4569bcf92` `6f93c1c1c8f` `4c9fa11cc4e` | double tap to wake, also with the always-on display; wakeup threshold of the 3.10 kernel, time between the taps settable from the device tree | gesture support of davigamer987 |
 | Modem, video codec | `1ee1aa27b13` `9b1fdd28447` `f75ab863513` | device tree nodes, H.264 encoder without long-term frames | drivers of davigamer987 and EpicLPer |
 | Temperatures | `0f1987d03f3` | board thermistors and limits | thresholds of the 3.10 build |
 | Camera flash | `4138a99624c` `ea9df5ebe24` | driver of the rear flash, used as a torch so far | registers from the 3.10 driver of hraj9258 |

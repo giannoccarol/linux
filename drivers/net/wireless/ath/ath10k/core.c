@@ -391,7 +391,7 @@ static const struct ath10k_hw_params ath10k_hw_params_list[] = {
 		.hw_restart_disconnect = false,
 		.use_fw_tx_credits = true,
 		.delay_unmap_buffer = false,
-		.mcast_frame_registration = true,
+		.mcast_frame_registration = false,
 	},
 	{
 		.id = QCA99X0_HW_2_0_DEV_VERSION,

@@ -126,6 +126,7 @@ struct pmi8994_fg {
 	u32 chg_iterm_ma;
 	u32 resume_soc;
 	unsigned long telem_jiffies;
+	unsigned int holds;	/* under lock, see fg_hold_access() */
 	int voltage_uv;
 	int current_ua;
 	int temp_decidegc;
@@ -191,8 +192,28 @@ static int fg_req_access(struct pmi8994_fg *fg)
 
 static int fg_release_access(struct pmi8994_fg *fg)
 {
+	if (fg->holds)
+		return 0;
+
 	return fg_masked_write(fg, fg->mem_base + MEM_INTF_CFG,
 			       RIF_MEM_ACCESS_REQ, 0);
+}
+
+/*
+ * The gauge grants its memory once per cycle, about every 1.5 s, and takes it
+ * back at each release.  Around several accesses in a row, keep the grant.
+ */
+static void fg_hold_access(struct pmi8994_fg *fg)
+{
+	guard(mutex)(&fg->lock);
+	fg->holds++;
+}
+
+static void fg_unhold_access(struct pmi8994_fg *fg)
+{
+	guard(mutex)(&fg->lock);
+	fg->holds--;
+	fg_release_access(fg);
 }
 
 static int fg_set_ram_addr(struct pmi8994_fg *fg, u16 address)
@@ -484,28 +505,10 @@ static int fg_wait_first_est(struct pmi8994_fg *fg)
 	return -ETIMEDOUT;
 }
 
-static int fg_load_profile(struct pmi8994_fg *fg, const u8 *profile, int len)
+static int fg_write_profile(struct pmi8994_fg *fg, const u8 *profile, int len)
 {
-	u8 integrity = 0, present[FG_PROFILE_LEN];
 	u8 restart = REDO_FIRST_ESTIMATE | RESTART_GO;
 	int rc;
-
-	if (len != FG_PROFILE_LEN)
-		return -EINVAL;
-
-	rc = fg_mem_read(fg, PROFILE_INTEGRITY_REG, 0, &integrity, 1);
-	if (rc)
-		return rc;
-
-	rc = fg_mem_read(fg, BATT_PROFILE_OFFSET, 0, present, len);
-	if (rc)
-		return rc;
-
-	if ((integrity & PROFILE_INTEGRITY_BIT) &&
-	    !memcmp(present, profile, PROFILE_COMPARE_LEN)) {
-		dev_dbg(fg->dev, "FG profile already loaded\n");
-		return 0;
-	}
 
 	mutex_lock(&fg->lock);
 	fg_release_access(fg);
@@ -544,6 +547,36 @@ static int fg_load_profile(struct pmi8994_fg *fg, const u8 *profile, int len)
 	fg_masked_write(fg, fg->soc_base + SOC_BOOT_MOD, NO_OTP_PROF_RELOAD, 0);
 	fg_masked_write(fg, fg->soc_base + SOC_RESTART, restart, 0);
 	mutex_unlock(&fg->lock);
+
+	return rc;
+}
+
+static int fg_load_profile(struct pmi8994_fg *fg, const u8 *profile, int len)
+{
+	u8 integrity = 0, present[FG_PROFILE_LEN];
+	int rc;
+
+	if (len != FG_PROFILE_LEN)
+		return -EINVAL;
+
+	rc = fg_mem_read(fg, PROFILE_INTEGRITY_REG, 0, &integrity, 1);
+	if (rc)
+		return rc;
+
+	rc = fg_mem_read(fg, BATT_PROFILE_OFFSET, 0, present, len);
+	if (rc)
+		return rc;
+
+	if ((integrity & PROFILE_INTEGRITY_BIT) &&
+	    !memcmp(present, profile, PROFILE_COMPARE_LEN)) {
+		dev_dbg(fg->dev, "FG profile already loaded\n");
+		return 0;
+	}
+
+	/* The gauge itself has to run between these accesses */
+	fg_unhold_access(fg);
+	rc = fg_write_profile(fg, profile, len);
+	fg_hold_access(fg);
 
 	return rc;
 }
@@ -644,13 +677,13 @@ static int fg_refresh_telem(struct pmi8994_fg *fg)
 		mutex_unlock(&fg->lock);
 	}
 
+	fg_hold_access(fg);
 	rc = fg_batt_temp_decidegc(fg, &temp);
-	if (rc)
-		return rc;
-	rc = fg_voltage_uv(fg, &uv);
-	if (rc)
-		return rc;
-	rc = fg_current_ua(fg, &ua);
+	if (!rc)
+		rc = fg_voltage_uv(fg, &uv);
+	if (!rc)
+		rc = fg_current_ua(fg, &ua);
+	fg_unhold_access(fg);
 	if (rc)
 		return rc;
 
@@ -922,7 +955,9 @@ static int fg_probe(struct platform_device *pdev)
 				     "not FG MEMIF (type %02x subtype %02x)\n",
 				     type, subtype);
 
+	fg_hold_access(fg);
 	rc = fg_setup_profile(fg);
+	fg_unhold_access(fg);
 	if (rc)
 		return dev_err_probe(&pdev->dev, rc, "profile setup failed\n");
 

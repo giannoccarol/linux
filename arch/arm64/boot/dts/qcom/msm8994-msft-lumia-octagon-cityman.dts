@@ -1229,3 +1229,43 @@
 
 	};
 };
+
+/ {
+	/* CCI rate for each cluster frequency (kHz), as on the OnePlus 2 */
+	cci-scaling {
+		compatible = "qcom,msm8994-cci-scaling";
+		clocks = <&cpucc 2>;
+		power-domains = <&apc0_cpr>;
+		qcom,cpus = <0 4>;
+		qcom,cpu0-cci-map = <384000 300000>, <460800 300000>,
+				    <672000 384000>, <768000 384000>,
+				    <864000 537600>, <960000 600000>,
+				    <1248000 729600>, <1344000 787200>,
+				    <1478400 787200>, <1555200 787200>;
+		qcom,cpu4-cci-map = <384000 300000>, <480000 300000>,
+				    <633600 384000>, <768000 537600>,
+				    <864000 600000>, <960000 600000>,
+				    <1248000 729600>, <1344000 729600>,
+				    <1440000 729600>, <1536000 787200>,
+				    <1632000 787200>, <1728000 787200>,
+				    <1824000 787200>, <1958400 787200>;
+		qcom,cci-levels = <300000 3>, <384000 3>, <537600 5>,
+				  <600000 7>, <729600 8>, <787200 9>;
+	};
+
+	/* Below 5 C hold CX and GFX at nominal and MX at SVS, up to 10 C */
+	cold-rail-floor {
+		compatible = "qcom,cold-rail-floor";
+		power-domains = <&rpmpd MSM8994_VDDCX>,
+				<&rpmpd MSM8994_VDDMX>,
+				<&rpmpd MSM8994_VDDGFX>;
+		power-domain-names = "cx", "mx", "gfx";
+		qcom,floor-levels = <4 2 4>;
+		qcom,thermal-zones = "cpu0-thermal", "cpu1-thermal", "cpu2-thermal",
+				     "cpu3-thermal", "cpu4-thermal", "cpu5-thermal",
+				     "cpu6-thermal", "cpu7-thermal", "gpu-thermal",
+				     "popmem-thermal";
+		qcom,trigger-millicelsius = <5000>;
+		qcom,release-millicelsius = <10000>;
+	};
+};

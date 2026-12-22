@@ -241,20 +241,17 @@
 		};
 
 		rfsa_mpss_mem: memory@6e70000 {
-			compatible = "qcom,rmtfs-mem";
 			reg = <0 0x06e70000 0 0x10000>;
+			no-map;
+		};
+
+		/* MPSS_EFS in the ACPI tables: the modem's remote storage buffer */
+		rmtfs_mem: memory@6e80000 {
+			compatible = "qcom,rmtfs-mem";
+			reg = <0 0x06e80000 0 0x180000>;
 			no-map;
 
 			qcom,client-id = <1>;
-		};
-
-		/*
-		 * Value obtained from the device original ACPI DSDT table
-		 * MPSS_EFS / SBL
-		 */
-		mba_mem: memory@6e80000 {
-			reg = <0 0x06e80000 0 0x180000>;
-			no-map;
 		};
 
 		/*
@@ -290,6 +287,11 @@
 
 		cnss_mem: memory@ef00000 {
 			reg = <0 0x0ef00000 0 0x300000>;
+			no-map;
+		};
+
+		mba_mem: memory@c6700000 {
+			reg = <0 0xc6700000 0 0x100000>;
 			no-map;
 		};
 
@@ -1110,6 +1112,24 @@
 &adsp_pil {
 	status = "okay";
 	memory-region = <&adsp_mem>;
+};
+
+&ipa {
+	status = "okay";
+};
+
+&ipa_bam {
+	status = "okay";
+};
+
+&mss_pil {
+	/* the MBA is a raw image, the modem is split in segments */
+	firmware-name = "mba.b00", "modem.mdt";
+
+	mss-supply = <&vreg_s7a_1p0>;
+	pll-supply = <&vreg_l12a_1p8>;
+
+	status = "okay";
 };
 
 &q6adm {

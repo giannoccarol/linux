@@ -10,6 +10,7 @@
 #include "msm8994-msft-lumia-octagon.dtsi"
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/thermal/thermal.h>
 
 / {
 	model = "Microsoft Lumia 950 XL";
@@ -239,4 +240,639 @@
 	reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
 	vpcie3v3-supply = <&wlan_en>;
 	clocks = <&divclk4>;
+};
+
+/*
+ * CPU frequency scaling, wired as on the OnePlus 2. The frequencies are the
+ * MSM8994 v2 tables of the 3.10 device tree for Cortex-A53 speed bin 0 and
+ * Cortex-A57 speed bin 0 (1958.4 MHz); CPR sets the voltage of each step from
+ * the fuses. Another A57 bin needs its own table: the interpolation between
+ * fuse corners depends on the highest frequency.
+ */
+/ {
+	cpu0_opp_table: opp-table-cluster0 {
+		compatible = "operating-points-v2-kryo-cpu";
+		opp-shared;
+
+		opp-384000000 {
+			opp-hz = /bits/ 64 <384000000>;
+			opp-peak-kBps = <1600000>;
+			required-opps = <&apc0_cpr_opp1>;
+			clock-latency-ns = <300000>;
+		};
+		opp-460800000 {
+			opp-hz = /bits/ 64 <460800000>;
+			opp-peak-kBps = <1600000>;
+			required-opps = <&apc0_cpr_opp2>;
+			clock-latency-ns = <300000>;
+		};
+		opp-672000000 {
+			opp-hz = /bits/ 64 <672000000>;
+			opp-peak-kBps = <2400000>;
+			required-opps = <&apc0_cpr_opp3>;
+			clock-latency-ns = <300000>;
+		};
+		opp-768000000 {
+			opp-hz = /bits/ 64 <768000000>;
+			opp-peak-kBps = <2400000>;
+			required-opps = <&apc0_cpr_opp4>;
+			clock-latency-ns = <300000>;
+		};
+		opp-864000000 {
+			opp-hz = /bits/ 64 <864000000>;
+			opp-peak-kBps = <4144000>;
+			required-opps = <&apc0_cpr_opp5>;
+			clock-latency-ns = <300000>;
+		};
+		opp-960000000 {
+			opp-hz = /bits/ 64 <960000000>;
+			opp-peak-kBps = <4144000>;
+			required-opps = <&apc0_cpr_opp6>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1248000000 {
+			opp-hz = /bits/ 64 <1248000000>;
+			opp-peak-kBps = <4912000>;
+			required-opps = <&apc0_cpr_opp7>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1344000000 {
+			opp-hz = /bits/ 64 <1344000000>;
+			opp-peak-kBps = <6288000>;
+			required-opps = <&apc0_cpr_opp8>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1478400000 {
+			opp-hz = /bits/ 64 <1478400000>;
+			opp-peak-kBps = <6288000>;
+			required-opps = <&apc0_cpr_opp9>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1555200000 {
+			opp-hz = /bits/ 64 <1555200000>;
+			opp-peak-kBps = <7360000>;
+			required-opps = <&apc0_cpr_opp10>;
+			clock-latency-ns = <300000>;
+		};
+	};
+
+	cpu4_opp_table: opp-table-cluster1 {
+		compatible = "operating-points-v2-kryo-cpu";
+		opp-shared;
+		nvmem-cells = <&a57_speed_bin>;
+		nvmem-cell-names = "speed_bin";
+		qcom,speed-bin = <0>;
+
+		opp-384000000 {
+			opp-hz = /bits/ 64 <384000000>;
+			opp-peak-kBps = <1600000>;
+			required-opps = <&apc1_cpr_opp1>;
+			clock-latency-ns = <300000>;
+		};
+		opp-480000000 {
+			opp-hz = /bits/ 64 <480000000>;
+			opp-peak-kBps = <2400000>;
+			required-opps = <&apc1_cpr_opp2>;
+			clock-latency-ns = <300000>;
+		};
+		opp-633600000 {
+			opp-hz = /bits/ 64 <633600000>;
+			opp-peak-kBps = <2400000>;
+			required-opps = <&apc1_cpr_opp3>;
+			clock-latency-ns = <300000>;
+		};
+		opp-768000000 {
+			opp-hz = /bits/ 64 <768000000>;
+			opp-peak-kBps = <4144000>;
+			required-opps = <&apc1_cpr_opp4>;
+			clock-latency-ns = <300000>;
+		};
+		opp-864000000 {
+			opp-hz = /bits/ 64 <864000000>;
+			opp-peak-kBps = <4912000>;
+			required-opps = <&apc1_cpr_opp5>;
+			clock-latency-ns = <300000>;
+		};
+		opp-960000000 {
+			opp-hz = /bits/ 64 <960000000>;
+			opp-peak-kBps = <6288000>;
+			required-opps = <&apc1_cpr_opp6>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1248000000 {
+			opp-hz = /bits/ 64 <1248000000>;
+			opp-peak-kBps = <7360000>;
+			required-opps = <&apc1_cpr_opp7>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1344000000 {
+			opp-hz = /bits/ 64 <1344000000>;
+			opp-peak-kBps = <8448000>;
+			required-opps = <&apc1_cpr_opp8>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1440000000 {
+			opp-hz = /bits/ 64 <1440000000>;
+			opp-peak-kBps = <10592000>;
+			required-opps = <&apc1_cpr_opp9>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1536000000 {
+			opp-hz = /bits/ 64 <1536000000>;
+			opp-peak-kBps = <12440000>;
+			required-opps = <&apc1_cpr_opp10>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1632000000 {
+			opp-hz = /bits/ 64 <1632000000>;
+			opp-peak-kBps = <12440000>;
+			required-opps = <&apc1_cpr_opp11>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1728000000 {
+			opp-hz = /bits/ 64 <1728000000>;
+			opp-peak-kBps = <12440000>;
+			required-opps = <&apc1_cpr_opp12>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1824000000 {
+			opp-hz = /bits/ 64 <1824000000>;
+			opp-peak-kBps = <12440000>;
+			required-opps = <&apc1_cpr_opp13>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1958400000 {
+			opp-hz = /bits/ 64 <1958400000>;
+			opp-peak-kBps = <12440000>;
+			required-opps = <&apc1_cpr_opp14>;
+			clock-latency-ns = <300000>;
+		};
+	};
+};
+
+&apc1_cpr_opp_table {
+	apc1_cpr_opp14: opp14 {
+		opp-level = <14>;
+		qcom,opp-fuse-level = <3>;
+	};
+};
+
+&pm8994_spmi_regulators {
+	/* VDD_APC0: Cortex-A53 cluster and CCI */
+	vdd_apc0: s8 {
+		regulator-min-microvolt = <1000000>;
+		regulator-max-microvolt = <1180000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/* VDD_APC1: Cortex-A57 cluster, S11 leads S9 and S10 */
+	vdd_apc1: s11 {
+		regulator-min-microvolt = <700000>;
+		regulator-max-microvolt = <1225000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
+&apc0_cpr {
+	vdd-apc-supply = <&vdd_apc0>;
+	status = "okay";
+};
+
+&apc1_cpr {
+	vdd-apc-supply = <&vdd_apc1>;
+	status = "okay";
+};
+
+&cpucc {
+	/* The CPU rails above 1.0 V need VDD_MX at its top corner */
+	power-domains = <&rpmpd MSM8994_VDDMX_AO>;
+	required-opps = <&rpmpd_opp_super_turbo>;
+};
+
+&cpu0 {
+	#cooling-cells = <2>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	power-domains = <&apc0_cpr>;
+	power-domain-names = "cpr";
+};
+
+&cpu1 {
+	#cooling-cells = <2>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	power-domains = <&apc0_cpr>;
+	power-domain-names = "cpr";
+};
+
+&cpu2 {
+	#cooling-cells = <2>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	power-domains = <&apc0_cpr>;
+	power-domain-names = "cpr";
+};
+
+&cpu3 {
+	#cooling-cells = <2>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	power-domains = <&apc0_cpr>;
+	power-domain-names = "cpr";
+};
+
+&cpu4 {
+	#cooling-cells = <2>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	power-domains = <&apc1_cpr>;
+	power-domain-names = "cpr";
+};
+
+&cpu5 {
+	#cooling-cells = <2>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	power-domains = <&apc1_cpr>;
+	power-domain-names = "cpr";
+};
+
+&cpu6 {
+	#cooling-cells = <2>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	power-domains = <&apc1_cpr>;
+	power-domain-names = "cpr";
+};
+
+&cpu7 {
+	#cooling-cells = <2>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	power-domains = <&apc1_cpr>;
+	power-domain-names = "cpr";
+};
+
+/*
+ * Thermal limits of the 3.10 kernel on this phone: the Cortex-A57 cluster steps
+ * down from 75 C and drops to 960 MHz at 85 C, the Cortex-A53 cluster and the
+ * GPU step down from 85 C, the SoC powers off at 115 C.
+ */
+/ {
+	thermal-zones {
+		cpu0-thermal {
+			polling-delay-passive = <10>;
+			polling-delay = <250>;
+			thermal-sensors = <&tsens 7>;
+
+			trips {
+				cpu0_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu0-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu0_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu1-thermal {
+			polling-delay-passive = <10>;
+			polling-delay = <250>;
+			thermal-sensors = <&tsens 8>;
+
+			trips {
+				cpu1_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu1-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu1_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu2-thermal {
+			polling-delay-passive = <10>;
+			polling-delay = <250>;
+			thermal-sensors = <&tsens 9>;
+
+			trips {
+				cpu2_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu2-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu2_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu3-thermal {
+			polling-delay-passive = <10>;
+			polling-delay = <250>;
+			thermal-sensors = <&tsens 10>;
+
+			trips {
+				cpu3_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu3-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu3_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu4-thermal {
+			polling-delay-passive = <10>;
+			polling-delay = <250>;
+			thermal-sensors = <&tsens 13>;
+
+			trips {
+				cpu4_alert0: trip-point0 {
+					temperature = <75000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu4_alert1: trip-point1 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu4-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu4_alert0>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map1 {
+					trip = <&cpu4_alert1>;
+					cooling-device = <&cpu4 8 THERMAL_NO_LIMIT>,
+						 <&cpu5 8 THERMAL_NO_LIMIT>,
+						 <&cpu6 8 THERMAL_NO_LIMIT>,
+						 <&cpu7 8 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu5-thermal {
+			polling-delay-passive = <10>;
+			polling-delay = <250>;
+			thermal-sensors = <&tsens 14>;
+
+			trips {
+				cpu5_alert0: trip-point0 {
+					temperature = <75000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu5_alert1: trip-point1 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu5-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu5_alert0>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map1 {
+					trip = <&cpu5_alert1>;
+					cooling-device = <&cpu4 8 THERMAL_NO_LIMIT>,
+						 <&cpu5 8 THERMAL_NO_LIMIT>,
+						 <&cpu6 8 THERMAL_NO_LIMIT>,
+						 <&cpu7 8 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu6-thermal {
+			polling-delay-passive = <10>;
+			polling-delay = <250>;
+			thermal-sensors = <&tsens 15>;
+
+			trips {
+				cpu6_alert0: trip-point0 {
+					temperature = <75000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu6_alert1: trip-point1 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu6-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu6_alert0>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map1 {
+					trip = <&cpu6_alert1>;
+					cooling-device = <&cpu4 8 THERMAL_NO_LIMIT>,
+						 <&cpu5 8 THERMAL_NO_LIMIT>,
+						 <&cpu6 8 THERMAL_NO_LIMIT>,
+						 <&cpu7 8 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu7-thermal {
+			polling-delay-passive = <10>;
+			polling-delay = <250>;
+			thermal-sensors = <&tsens 6>;
+
+			trips {
+				cpu7_alert0: trip-point0 {
+					temperature = <75000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu7_alert1: trip-point1 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu7-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu7_alert0>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map1 {
+					trip = <&cpu7_alert1>;
+					cooling-device = <&cpu4 8 THERMAL_NO_LIMIT>,
+						 <&cpu5 8 THERMAL_NO_LIMIT>,
+						 <&cpu6 8 THERMAL_NO_LIMIT>,
+						 <&cpu7 8 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		popmem-thermal {
+			polling-delay-passive = <10>;
+			polling-delay = <250>;
+			thermal-sensors = <&tsens 2>;
+
+			trips {
+				popmem_alert0: trip-point0 {
+					temperature = <80000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				popmem-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&popmem_alert0>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		gpu-thermal {
+			polling-delay-passive = <10>;
+			polling-delay = <250>;
+			thermal-sensors = <&tsens 12>;
+
+			trips {
+				gpu_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				gpu-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&gpu_alert0>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+	};
 };

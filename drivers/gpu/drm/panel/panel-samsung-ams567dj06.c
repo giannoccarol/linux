@@ -10,8 +10,10 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
+#include <linux/suspend.h>
 
 #include <video/mipi_display.h>
 
@@ -25,6 +27,10 @@ struct ams567dj06 {
 	struct mipi_dsi_device *dsi[2];
 	struct gpio_desc *reset_gpio;
 	const struct ams567dj06_panel_desc *desc;
+	struct mutex lock;	/* the three below, and the commands they send */
+	bool on;		/* initialised and out of sleep */
+	bool idle;		/* always-on display: DCS idle mode wanted */
+	bool held;		/* left showing its own memory across suspend */
 };
 
 struct ams567dj06_panel_desc {
@@ -222,10 +228,43 @@ static void ams567dj06_off(struct ams567dj06 *ctx)
 	ctx->desc->off_func(ctx, &accum_err);
 }
 
+/*
+ * Always-on display.  The panel refreshes itself from its own memory, and in
+ * idle mode it does so with few colours and little power.  The commands are
+ * those of the 3.10 kernel for the Lumias.
+ */
+static int ams567dj06_send_idle(struct ams567dj06 *ctx, bool idle)
+{
+	int accum_err = 0;
+
+	if (idle) {
+		ams_dcs_cmd_multi(ctx, &accum_err, MIPI_DCS_ENTER_IDLE_MODE);
+	} else {
+		ams_dcs_cmd_multi(ctx, &accum_err, MIPI_DCS_ENTER_NORMAL_MODE);
+		ams_dcs_cmd_multi(ctx, &accum_err, MIPI_DCS_EXIT_IDLE_MODE);
+		usleep_range(5000, 6000);
+	}
+
+	return accum_err;
+}
+
+/* The system goes to sleep with the always-on display showing: keep it */
+static bool ams567dj06_keep_on(struct ams567dj06 *ctx)
+{
+	return ctx->on && ctx->idle && pm_suspend_target_state != PM_SUSPEND_ON;
+}
+
 static int ams567dj06_prepare(struct drm_panel *panel)
 {
 	struct ams567dj06 *ctx = panel_to_ams567dj06(panel);
 	int ret;
+
+	guard(mutex)(&ctx->lock);
+
+	if (ctx->held) {
+		ctx->held = false;
+		return ams567dj06_send_idle(ctx, ctx->idle);
+	}
 
 	ams567dj06_reset(ctx);
 
@@ -235,6 +274,10 @@ static int ams567dj06_prepare(struct drm_panel *panel)
 		return ret;
 	}
 
+	ctx->on = true;
+	if (ctx->idle)
+		ams567dj06_send_idle(ctx, true);
+
 	return 0;
 }
 
@@ -242,6 +285,14 @@ static int ams567dj06_disable(struct drm_panel *panel)
 {
 	struct ams567dj06 *ctx = panel_to_ams567dj06(panel);
 
+	guard(mutex)(&ctx->lock);
+
+	if (ams567dj06_keep_on(ctx)) {
+		ctx->held = true;
+		return 0;
+	}
+
+	ctx->on = false;
 	ams567dj06_off(ctx);
 
 	return 0;
@@ -251,7 +302,10 @@ static int ams567dj06_unprepare(struct drm_panel *panel)
 {
 	struct ams567dj06 *ctx = panel_to_ams567dj06(panel);
 
-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	guard(mutex)(&ctx->lock);
+
+	if (!ctx->held)
+		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 
 	return 0;
 }
@@ -291,6 +345,12 @@ static int ams567dj06_bl_update_status(struct backlight_device *bl)
 	int accum_err = 0;
 	int i;
 
+	guard(mutex)(&ctx->lock);
+
+	/* The core turns the backlight off before the panel: not this time */
+	if (!brightness && ams567dj06_keep_on(ctx))
+		return 0;
+
 	for (i = 0; i < ARRAY_SIZE(ctx->dsi); i++)
 		if (ctx->dsi[i])
 			ctx->dsi[i]->mode_flags &= ~MIPI_DSI_MODE_LPM;
@@ -323,6 +383,46 @@ ams567dj06_create_backlight(struct ams567dj06 *ctx)
 	return devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
 						&ams567dj06_bl_ops, &props);
 }
+
+/* User space sets it while the display is in a doze state */
+static ssize_t idle_mode_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct ams567dj06 *ctx = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", ctx->idle);
+}
+
+static ssize_t idle_mode_store(struct device *dev,
+			       struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct ams567dj06 *ctx = dev_get_drvdata(dev);
+	bool idle;
+	int ret;
+
+	ret = kstrtobool(buf, &idle);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&ctx->lock);
+
+	if (idle != ctx->idle && ctx->on && !ctx->held) {
+		ret = ams567dj06_send_idle(ctx, idle);
+		if (ret < 0)
+			return ret;
+	}
+	ctx->idle = idle;
+
+	return count;
+}
+static DEVICE_ATTR_RW(idle_mode);
+
+static struct attribute *ams567dj06_attrs[] = {
+	&dev_attr_idle_mode.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(ams567dj06);
 
 static int ams567dj06_probe(struct mipi_dsi_device *dsi)
 {
@@ -370,6 +470,7 @@ static int ams567dj06_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio), "failed to get reset-gpio\n");
 
+	mutex_init(&ctx->lock);
 	mipi_dsi_set_drvdata(dsi, ctx);
 
 	ctx->dsi[0] = dsi;
@@ -436,6 +537,7 @@ static struct mipi_dsi_driver ams567dj06_driver = {
 	.driver = {
 		.name = "panel-samsung-ams",
 		.of_match_table = ams567dj06_of_match,
+		.dev_groups = ams567dj06_groups,
 	},
 };
 module_mipi_dsi_driver(ams567dj06_driver);

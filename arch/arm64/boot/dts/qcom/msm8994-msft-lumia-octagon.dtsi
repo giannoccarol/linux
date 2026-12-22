@@ -54,19 +54,6 @@
 	clocks {
 		compatible = "simple-bus";
 
-		divclk1: divclk1 {
-			compatible = "gpio-gate-clock";
-			#clock-cells = <0>;
-
-			clocks = <&rpmcc RPM_SMD_DIV_CLK1>;
-			enable-gpios = <&pm8994_gpios 15 0>;
-
-			pinctrl-names = "default";
-			pinctrl-0 = <&audio_mclk>;
-		};
-	};
-
-	clocks {
 		divclk4: divclk4 {
 			compatible = "fixed-clock";
 			#clock-cells = <0>;
@@ -329,6 +316,13 @@
 		compatible = "qcom,msm8994-sndcard";
 		model = "Octagon";
 
+		/* AMIC2 is the headset; the phone has four digital microphones */
+		audio-routing = "AMIC2", "MIC BIAS2",
+				"DMIC1", "MIC BIAS1",
+				"DMIC2", "MIC BIAS1",
+				"DMIC3", "MIC BIAS3",
+				"DMIC4", "MIC BIAS3";
+
 		/* lpaif_quat_mode_muxsel: machine selects I2S vs PCM. */
 		reg = <0x0 0xfe037000 0x0 0x4>;
 		reg-names = "lpaif_quat_mode_muxsel";
@@ -341,6 +335,14 @@
 
 			cpu {
 				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
 			};
 		};
 
@@ -357,6 +359,39 @@
 
 			codec {
 				sound-dai = <&tas2553>;
+			};
+		};
+
+		/* Earpiece and headset jack */
+		headphones-dai-link {
+			link-name = "Headphones";
+
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd9330 0>;
+			};
+		};
+
+		microphones-dai-link {
+			link-name = "Microphones";
+
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd9330 1>;
 			};
 		};
 	};
@@ -588,14 +623,16 @@
 		};
 	};
 
-	audio_mclk: clk_div1 {
-		pinconf {
-			pins = "gpio15";
-			function = PMIC_GPIO_FUNC_FUNC1;
-			power-source = <PM8994_GPIO_S4>;
-		};
+	/* 9.6 MHz codec master clock (DIV_CLK1) */
+	wcd_mclk_default: wcd-mclk-default-state {
+		pins = "gpio15";
+		function = PMIC_GPIO_FUNC_FUNC1;
+		power-source = <PM8994_GPIO_S4>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+		bias-disable;
+		input-disable;
+		output-low;
 	};
-
 
 	divclk4_pin_a: divclk4-state {
 		pinconf {
@@ -1073,6 +1110,52 @@
 	memory-region = <&audio_mem>;
 };
 
+/* WCD9330: earpiece, headset jack and the four digital microphones */
+&slim {
+	status = "okay";
+
+	slim@1 {
+		reg = <1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		wcd9330_ifd: ifd@0,0 {
+			compatible = "slim217,130";
+			reg = <0 0>;
+		};
+
+		wcd9330: codec@1,0 {
+			compatible = "slim217,130";
+			reg = <1 0>;
+			slim-ifc-dev = <&wcd9330_ifd>;
+
+			clocks = <&rpmcc RPM_SMD_DIV_CLK1>;
+			clock-names = "mclk";
+			interrupts-extended = <&tlmm 72 IRQ_TYPE_LEVEL_HIGH>;
+			reset-gpios = <&tlmm 68 GPIO_ACTIVE_LOW>;
+
+			pinctrl-0 = <&wcd_mclk_default>, <&wcd_intr_default>,
+				    <&wcd_reset_default>;
+			pinctrl-names = "default";
+
+			vdd-buck-supply = <&vreg_s5a_2p15>;
+			vdd-tx-h-supply = <&vreg_s4a_1p8>;
+			vdd-rx-h-supply = <&vreg_s4a_1p8>;
+			vdd-px-supply = <&vreg_s4a_1p8>;
+			vdd-a-1p2v-supply = <&vreg_l11a_1p2>;
+			vdd-cx1-supply = <&vreg_l11a_1p2>;
+			vdd-cx2-supply = <&vreg_l11a_1p2>;
+
+			qcom,mbhc-insert-detect-inverted;
+			qcom,micbias1-microvolt = <1800000>;
+			qcom,micbias2-microvolt = <2700000>;
+			qcom,micbias3-microvolt = <1800000>;
+
+			#sound-dai-cells = <1>;
+		};
+	};
+};
+
 &tlmm {
 	touch_pins: touch {
 		irq {
@@ -1159,6 +1242,13 @@
 		pins = "gpio58", "gpio59", "gpio62";
 		function = "qua_mi2s";
 		drive-strength = <8>;
+		bias-disable;
+	};
+
+	wcd_reset_default: wcd-reset-default-state {
+		pins = "gpio68";
+		function = "gpio";
+		drive-strength = <2>;
 		bias-disable;
 	};
 

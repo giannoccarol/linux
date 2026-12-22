@@ -7,9 +7,11 @@ Lumia 950 XL, MSM8994. It is a fork of
 documentation is in [README](../README).
 
 Work in progress: Android boots on it with display, touch, GPU, Wi-Fi, CPU
-scaling, audio, sensors, vibration, charging, NFC and the microSD card. The modem
-starts and the GPS hears satellites. System suspend hangs in its last stage, so
-the ROM keeps it off. Cameras, USB host and video out are missing.
+scaling, audio, sensors, vibration, charging, hardware video decoding, NFC and
+the microSD card. The modem starts and the GPS hears satellites. System suspend
+works, but the Wi-Fi drops while the phone sleeps. It needs
+`CONFIG_PCIEPORTBUS=y`: without the port driver the resume hangs on the PCIe
+controller. Cameras, USB host and video out are missing.
 
 ## Changes of this branch
 
@@ -19,12 +21,12 @@ the Lumia and its device tree unless a line says otherwise.
 | Area | Commits | Change | Where it comes from |
 |---|---|---|---|
 | Logs, watchdog, restart | `5eeebd1b344` `33411177729` `90b529d3478` `20e569d4d7d` `5ef2318798e` | ramoops where the 3.10 kernel looks for it, watchdog on from the start and off in suspend, restart reason for the LK | layout of the Android4Lumia950 kernel |
-| USB | `72831be739f` `1c321c1d8d5` | high-speed PHY setup, no LPM as a gadget | PHY support and node layout of davigamer987's OnePlus 2 |
+| USB | `72831be739f` `1c321c1d8d5` `0f01d29e44f` | high-speed PHY setup, no LPM as a gadget, block held in reset in suspend | PHY support and node layout of davigamer987's OnePlus 2 |
 | Wi-Fi | `344ffffeb32` `d71e08b5516` | QCA6174A on PCIe1, pulse of the PCIe core reset | sequencing of davigamer987's OnePlus 2; the reset was found by EpicLPer (Stefan Kern) in [`octagon-next`](https://github.com/EpicLPer/linux/tree/octagon-next) (`7bedb9e31385`, `003190c3e356`), from the ACPI tables of the phone |
 | CPU and GPU | `3adce9717b4` `93bb09ad66a` `a678c65665e` `694919f702d` `7ded1b5ad72` `66c0c898f95` `d118ba90edf` | frequencies per speed bin, idle states, power figures, GPU levels, interconnect of the clusters | CPR, cpufreq, CCI and cold rail drivers of davigamer987 |
 | Audio | `67f4bbc7900` `8ea4247c0a8` `2c7a766fd07` `8ae49051577` | ADSP power, WCD9330 with its microphones, audio pool | codec and machine drivers of davigamer987 and Android4Lumia950 |
 | Charging and battery | `38b650e9c3d` `7a2a1d09381` `73ba4fc798c` | USB-C current from the UC120, temperature limits, battery gauge ready in 0.25 s instead of 20 | UC120, charger and gauge drivers of Android4Lumia950 |
-| Display | `ddb3f7bc8a3` `d0d32bd1f8c` `4c0864582cc` `e3e207fb196` `8cc57f7bedd` `2810c369427` | brightness range, link speed, end of a frame, always-on display (not tried yet) | panel driver of sonic011gamer |
+| Display | `ddb3f7bc8a3` `d0d32bd1f8c` `4c0864582cc` `e3e207fb196` `8cc57f7bedd` `2810c369427` | brightness range, link speed, end of a frame, low power mode for the always-on display | panel driver of sonic011gamer |
 | Sensors and vibration | `22f29935a1c` `dcc0949ee42` | power of the sensors, drive and brake of the motor | haptics driver of davigamer987 |
 | NFC | `1032dec49b8` `50d38a11948` | `/dev/pn54x` for the PN547 | the interface is the one of the NXP `nq-nci` and `pn54x` drivers |
 | Touch | `8e4509753b9` `19fb7faa288` | double tap to wake | gesture support of davigamer987 |

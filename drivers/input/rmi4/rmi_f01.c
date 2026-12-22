@@ -628,6 +628,18 @@ static int rmi_f01_config(struct rmi_function *fn)
 	return 0;
 }
 
+/* Zero restores the threshold of the firmware or of the device tree */
+int rmi_f01_set_wakeup_threshold(struct rmi_function *fn, u8 threshold)
+{
+	struct f01_data *f01 = dev_get_drvdata(&fn->dev);
+
+	if (!f01 || !f01->properties.has_adjustable_doze)
+		return -EOPNOTSUPP;
+
+	return rmi_write(fn->rmi_dev, f01->wakeup_threshold_addr,
+			 threshold ?: f01->device_control.wakeup_threshold);
+}
+
 static int rmi_f01_suspend(struct rmi_function *fn)
 {
 	struct f01_data *f01 = dev_get_drvdata(&fn->dev);

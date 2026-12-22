@@ -50,6 +50,14 @@ properties:
     description:
       Delay to wait after resetting the device.
 
+  syna,gesture-wakeup-threshold:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+    maximum: 255
+    description:
+      Wakeup threshold of Function 1 while the controller only reports wakeup
+      gestures, in place of the one used with the display on.
+
   syna,startup-delay-ms:
     description:
       Delay to wait after powering on the device.

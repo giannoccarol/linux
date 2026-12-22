@@ -8,6 +8,7 @@
 #include <drm/drm_panel.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/property.h>
 #include <linux/workqueue.h>
 #include <linux/rmi.h>
 #include <linux/sizes.h>
@@ -71,6 +72,7 @@ struct f12_data {
 	struct mutex gesture_mutex;
 	bool gesture;		/* gesture mode is on */
 	bool panel_off;		/* the display is powered down */
+	u32 gesture_threshold;	/* F01 wakeup threshold in gesture mode, 0: unchanged */
 	bool needs_reconfig;	/* touch was reset on unblank, reconfig after panel_on */
 	unsigned long gestures;	/* enabled gestures, BIT(id) */
 	u16 f51_data;		/* custom F51 data: swipe direction */
@@ -523,6 +525,26 @@ static int rmi_f12_write_gesture(struct rmi_function *fn, struct f12_data *f12,
 	return rmi_write_block(rmi_dev, addr, buf, sizeof(buf));
 }
 
+/*
+ * With the firmware threshold a light double tap often does not bring the
+ * controller out of its doze: use a lower one while only gestures matter.
+ */
+static void rmi_f12_gesture_threshold(struct rmi_function *fn,
+				      struct f12_data *f12, bool on)
+{
+	struct rmi_driver_data *drvdata = dev_get_drvdata(&fn->rmi_dev->dev);
+	int error;
+
+	if (!f12->gesture_threshold || !drvdata->f01_container)
+		return;
+
+	error = rmi_f01_set_wakeup_threshold(drvdata->f01_container,
+					     on ? f12->gesture_threshold : 0);
+	if (error)
+		dev_warn(&fn->dev, "Failed to set the wakeup threshold: %d\n",
+			 error);
+}
+
 /* Gesture mode while the panel is off and any gesture is enabled */
 static int rmi_f12_update_gesture_mode(struct rmi_function *fn)
 {
@@ -535,6 +557,7 @@ static int rmi_f12_update_gesture_mode(struct rmi_function *fn)
 	mutex_lock(&f12->gesture_mutex);
 	on = f12->panel_off && f12->gestures;
 	if (f12->gesture != on) {
+		rmi_f12_gesture_threshold(fn, f12, on);
 		error = rmi_f12_write_gesture(fn, f12, on);
 		if (!error) {
 			f12->gesture = on;
@@ -780,8 +803,11 @@ static int rmi_f12_config(struct rmi_function *fn)
 		dev_warn(&fn->dev,
 			 "Failed to write F12 control registers: %d\n", ret);
 
-	if (f12->gesture && rmi_f12_write_gesture(fn, f12, true))
-		dev_warn(&fn->dev, "Failed to re-arm wakeup gestures\n");
+	if (f12->gesture) {
+		rmi_f12_gesture_threshold(fn, f12, true);
+		if (rmi_f12_write_gesture(fn, f12, true))
+			dev_warn(&fn->dev, "Failed to re-arm wakeup gestures\n");
+	}
 
 	return 0;
 }
@@ -973,6 +999,8 @@ static int rmi_f12_probe(struct rmi_function *fn)
 			input_set_capability(sensor->input, EV_KEY,
 					     rmi_f12_gestures[i].keycode);
 		device_init_wakeup(&fn->dev, true);
+		device_property_read_u32(xdev, "syna,gesture-wakeup-threshold",
+					 &f12->gesture_threshold);
 		rmi_f12_find_f51(fn, f12);
 
 		ret = devm_device_add_group(&fn->dev, &rmi_f12_gesture_group);

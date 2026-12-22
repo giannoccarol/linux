@@ -416,6 +416,8 @@
 		reset-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
 
 		syna,startup-delay-ms = <60>;
+		/* 30, the firmware value, misses most double taps */
+		syna,gesture-wakeup-threshold = <10>;
 
 		pinctrl-names = "default";
 		pinctrl-0 = <&touch_pins>;

@@ -23,6 +23,12 @@ properties:
 
   spi-max-frequency: true
 
+  clocks:
+    maxItems: 1
+
+  clock-names:
+    const: xtal
+
   interrupts:
     maxItems: 1
 

@@ -7,6 +7,7 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/clk.h>
 #include <linux/device.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
@@ -58,6 +59,7 @@
 #define UC120_REG5_PWR_SRC		BIT(0)
 #define UC120_REG5_VCONN		BIT(5)
 #define UC120_REG5_VBUS			BIT(6)
+#define UC120_REG5_READBACK		GENMASK(4, 3)
 #define UC120_REG13_D0_MASK		0x03
 #define UC120_REG13_D0			0x02
 
@@ -81,47 +83,41 @@ struct uc120 {
 	u8 reg5;
 	int typec_icl_ua;
 	bool calibrated;
+	bool pd_disable;
 	struct notifier_block psy_nb;
 	struct delayed_work vbus_off_work;
 	struct delayed_work pd_en_work;
 };
 
+/*
+ * Command, one dummy byte, then the data: one full duplex transfer, as the
+ * vendor kernel's driver does it.
+ */
 static int uc120_spi_read(struct uc120 *uc, u8 reg, u8 *val, size_t len)
 {
-	u8 cmd = reg << 3;
-	u8 *rx;
-	struct spi_transfer xfers[2] = { };
-	struct spi_message msg;
+	struct spi_transfer xfer = { .len = 2 + len };
+	u8 *tx, *rx;
 	int ret, tries;
 
-	rx = kzalloc(2 + len, GFP_KERNEL);
-	if (!rx)
+	tx = kzalloc(2 * (2 + len), GFP_KERNEL);
+	if (!tx)
 		return -ENOMEM;
+	rx = tx + 2 + len;
 
-	xfers[0].tx_buf = &cmd;
-	xfers[0].len = 1;
-	xfers[1].rx_buf = rx;
-	xfers[1].len = 2 + len;
+	tx[0] = reg << 3;
+	xfer.tx_buf = tx;
+	xfer.rx_buf = rx;
 
-	spi_message_init(&msg);
-	spi_message_add_tail(&xfers[0], &msg);
-	spi_message_add_tail(&xfers[1], &msg);
-
-	/*
-	 * Ice5Lp2k UC120SpiRead retries the SPB transfer three times on
-	 * failure. Do not retry a successful read that returned 0xfc —
-	 * that is an undecodable CC latch, not an SPI error.
-	 */
 	ret = -EIO;
 	for (tries = 0; tries < UC120_SPI_RETRIES; tries++) {
-		ret = spi_sync(uc->spi, &msg);
+		ret = spi_sync_transfer(uc->spi, &xfer, 1);
 		if (!ret)
 			break;
 	}
 	if (!ret)
 		memcpy(val, rx + 2, len);
 
-	kfree(rx);
+	kfree(tx);
 	return ret;
 }
 
@@ -377,8 +373,12 @@ static void uc120_apply_state(struct uc120 *uc, u8 state, u8 cur, bool reverse)
 
 		if (ua)
 			uc120_set_charger_icl(uc, ua);
-		/* GoodCRC after tCCDebounce; enabling in apply_state drops UFP. */
-		if (uc->last_state != state)
+		/*
+		 * GoodCRC after tCCDebounce; enabling in apply_state drops UFP.
+		 * Without a PD stack stay silent: a source that gets a GoodCRC
+		 * and no request answers with hard resets.
+		 */
+		if (uc->last_state != state && !uc->pd_disable)
 			mod_delayed_work(system_dfl_wq, &uc->pd_en_work,
 					 msecs_to_jiffies(UC120_CC_DEBOUNCE_MS));
 		return;
@@ -532,7 +532,7 @@ static void uc120_vbus_from_psy(struct uc120 *uc)
 	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_PRESENT, &val))
 		return;
 
-	/* Register 5 reads as 0; write the cached value (Pmic1 bit 6). */
+	/* Write the cached value (Pmic1 bit 6). */
 	if (val.intval) {
 		cancel_delayed_work(&uc->vbus_off_work);
 		if (uc->reg5 & UC120_REG5_VBUS)
@@ -582,13 +582,17 @@ static int uc120_calibrate(struct uc120 *uc)
 	size_t n;
 	int ret = 0, i;
 	static const u8 map11[] = { 18, 19, 20, 21, 26, 22, 23, 24, 25, 27 };
+	/* The CC thresholds of a phone without a calibration file */
+	static const u8 nominal[] = { 0x0d, 0x7d, 0x32, 0x5f, 0x9e,
+				      0x0d, 0x7d, 0x32, 0x5f, 0x9e };
 
 	ret = request_firmware_direct(&fw, UC120_FW_NAME, &uc->spi->dev);
 	if (ret) {
-		dev_info(&uc->spi->dev,
-			 "no %s (%d), continuing uncalibrated\n",
+		dev_info(&uc->spi->dev, "no %s (%d), nominal thresholds\n",
 			 UC120_FW_NAME, ret);
-		return 0;
+		for (i = 0, ret = 0; i < ARRAY_SIZE(nominal) && !ret; i++)
+			ret = uc120_write8(uc, map11[i], nominal[i]);
+		return ret;
 	}
 
 	if (fw->size == 8) {
@@ -646,6 +650,7 @@ static int uc120_hw_init(struct uc120 *uc)
  */
 static int uc120_irq_enable(struct uc120 *uc)
 {
+	u8 val;
 	int ret;
 
 	ret = uc120_write8(uc, UC120_REG_2, 0xff);
@@ -664,6 +669,14 @@ static int uc120_irq_enable(struct uc120 *uc)
 	if (ret)
 		return ret;
 
+	ret = uc120_read8(uc, UC120_REG_5, &val);
+	if (ret)
+		return ret;
+	if ((val & UC120_REG5_READBACK) != (uc->reg5 & UC120_REG5_READBACK)) {
+		dev_err(&uc->spi->dev, "no answer, register 5 is 0x%02x\n", val);
+		return -ENODEV;
+	}
+
 	return uc120_sync(uc, true);
 }
 
@@ -672,6 +685,7 @@ static int uc120_probe(struct spi_device *spi)
 	struct device *dev = &spi->dev;
 	struct fwnode_handle *connector;
 	struct uc120 *uc;
+	struct clk *xtal;
 	int ret;
 
 	if (!spi->irq)
@@ -687,6 +701,10 @@ static int uc120_probe(struct spi_device *spi)
 	INIT_DELAYED_WORK(&uc->pd_en_work, uc120_pd_en_work);
 	spi_set_drvdata(spi, uc);
 
+	xtal = devm_clk_get_optional_enabled(dev, "xtal");
+	if (IS_ERR(xtal))
+		return dev_err_probe(dev, PTR_ERR(xtal), "no clock\n");
+
 	device_property_read_string(dev, "usb-psy-name", &uc->usb_psy_name);
 	uc->orient_gpio = devm_gpiod_get_optional(dev, "orientation",
 						  GPIOD_OUT_LOW);
@@ -696,6 +714,8 @@ static int uc120_probe(struct spi_device *spi)
 	connector = device_get_named_child_node(dev, "connector");
 	if (!connector)
 		return -ENODEV;
+
+	uc->pd_disable = fwnode_property_read_bool(connector, "pd-disable");
 
 	ret = typec_get_fw_cap(&uc->cap, connector);
 	if (ret)

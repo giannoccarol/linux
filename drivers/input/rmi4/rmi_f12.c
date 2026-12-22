@@ -72,6 +72,7 @@ struct f12_data {
 	struct mutex gesture_mutex;
 	bool gesture;		/* gesture mode is on */
 	bool panel_off;		/* the display is powered down */
+	bool standby;		/* the display may be on, but nobody uses the touch */
 	u32 gesture_threshold;	/* F01 wakeup threshold in gesture mode, 0: unchanged */
 	bool needs_reconfig;	/* touch was reset on unblank, reconfig after panel_on */
 	unsigned long gestures;	/* enabled gestures, BIT(id) */
@@ -545,7 +546,7 @@ static void rmi_f12_gesture_threshold(struct rmi_function *fn,
 			 error);
 }
 
-/* Gesture mode while the panel is off and any gesture is enabled */
+/* Gesture mode while the panel is off or idle and any gesture is enabled */
 static int rmi_f12_update_gesture_mode(struct rmi_function *fn)
 {
 	struct f12_data *f12 = dev_get_drvdata(&fn->dev);
@@ -555,7 +556,7 @@ static int rmi_f12_update_gesture_mode(struct rmi_function *fn)
 	int i;
 
 	mutex_lock(&f12->gesture_mutex);
-	on = f12->panel_off && f12->gestures;
+	on = (f12->panel_off || f12->standby) && f12->gestures;
 	if (f12->gesture != on) {
 		rmi_f12_gesture_threshold(fn, f12, on);
 		error = rmi_f12_write_gesture(fn, f12, on);
@@ -630,7 +631,39 @@ F12_GESTURE_ATTR(F12_GESTURE_LEFT_SWIPE, left_swipe);
 F12_GESTURE_ATTR(F12_GESTURE_DOWN_SWIPE, down_swipe);
 F12_GESTURE_ATTR(F12_GESTURE_UP_SWIPE, up_swipe);
 
+/*
+ * With an always-on display the panel stays powered while nobody uses the
+ * touch. User space writes 0 here for that time, to get the gestures only.
+ */
+static ssize_t interactive_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct f12_data *f12 = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", !f12->standby);
+}
+
+static ssize_t interactive_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct f12_data *f12 = dev_get_drvdata(dev);
+	bool interactive;
+	int error;
+
+	error = kstrtobool(buf, &interactive);
+	if (error)
+		return error;
+
+	f12->standby = !interactive;
+	error = rmi_f12_update_gesture_mode(to_rmi_function(dev));
+
+	return error ?: count;
+}
+static DEVICE_ATTR_RW(interactive);
+
 static struct attribute *rmi_f12_gesture_attrs[] = {
+	&dev_attr_interactive.attr,
 	&f12_attr_double_tap.attr.attr,
 	&f12_attr_draw_v.attr.attr,
 	&f12_attr_draw_reversed_v.attr.attr,

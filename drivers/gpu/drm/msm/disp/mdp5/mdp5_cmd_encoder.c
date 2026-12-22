@@ -75,6 +75,8 @@ static int pingpong_tearcheck_setup(struct drm_encoder *encoder,
 		mdp5_write(mdp5_kms, REG_MDP5_PP_SYNC_THRESH(pp),
 				MDP5_PP_SYNC_THRESH_START(4) |
 				MDP5_PP_SYNC_THRESH_CONTINUE(4));
+		mdp5_write(mdp5_kms, REG_MDP5_PP_SYNC_WRCOUNT(pp),
+				MDP5_PP_SYNC_WRCOUNT_LINE_COUNT(mode->vdisplay + 4 + 1));
 		mdp5_write(mdp5_kms, REG_MDP5_PP_AUTOREFRESH_CONFIG(pp), 0x0);
 	}
 

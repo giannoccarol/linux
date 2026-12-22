@@ -1098,24 +1098,29 @@
 			venus_opp_table: opp-table {
 				compatible = "operating-points-v2";
 
+				/*
+				 * The core alone would do with less below 510 MHz, but
+				 * axi_clk_src runs at 466.8 MHz with it.
+				 */
+
 				opp-133330000 {
 					opp-hz = /bits/ 64 <133330000>;
-					required-opps = <&rpmpd_opp_svs_soc>;
+					required-opps = <&rpmpd_opp_super_turbo>;
 				};
 
 				opp-240000000 {
 					opp-hz = /bits/ 64 <240000000>;
-					required-opps = <&rpmpd_opp_nom>;
+					required-opps = <&rpmpd_opp_super_turbo>;
 				};
 
 				opp-320000000 {
 					opp-hz = /bits/ 64 <320000000>;
-					required-opps = <&rpmpd_opp_nom>;
+					required-opps = <&rpmpd_opp_super_turbo>;
 				};
 
 				opp-510000000 {
 					opp-hz = /bits/ 64 <510000000>;
-					required-opps = <&rpmpd_opp_turbo>;
+					required-opps = <&rpmpd_opp_super_turbo>;
 				};
 			};
 		};
@@ -1199,6 +1204,8 @@
 			assigned-clock-rates = <480000000>;
 			resets = <&mmcc CAMSS_MICRO_BCR>;
 			power-domains = <&mmcc CPP_GDSC>;
+			/* axi_clk_src runs at 466.8 MHz with any multimedia block on */
+			required-opps = <&rpmpd_opp_super_turbo>;
 			iommus = <&cpp_iommu 0>;
 			interconnects = <&mmssnoc MNOC_MAS_CPP &bimc BIMC_SLV_EBI_CH0>;
 			firmware-name = "qcom/msm8994/cpp_firmware_v1_8_0.fw";
@@ -1292,6 +1299,10 @@
 					<&mmcc VFE_GDSC>,
 					<&mmcc CAMSS_TOP_GDSC>;
 			power-domain-names = "vfe0", "vfe1", "top";
+			/* the VFEs up to 600 MHz, axi_clk_src at 466.8 MHz */
+			required-opps = <&rpmpd_opp_super_turbo>,
+					<&rpmpd_opp_super_turbo>,
+					<&rpmpd_opp_super_turbo>;
 			clocks = <&mmcc CAMSS_TOP_AHB_CLK>,
 				 <&mmcc CAMSS_ISPIF_AHB_CLK>,
 				 <&mmcc CAMSS_AHB_CLK>,
@@ -2172,6 +2183,8 @@
 			#clock-cells = <1>;
 			#reset-cells = <1>;
 			#power-domain-cells = <1>;
+			/* the parent of the GDSCs, for the votes of their users */
+			power-domains = <&rpmpd MSM8994_VDDCX>;
 
 			clock-names = "xo",
 				      "gpll0",
@@ -2212,6 +2225,8 @@
 			reg-names = "mdss_phys", "vbif_phys";
 
 			power-domains = <&mmcc MDSS_GDSC>;
+			/* mdp_clk_src at 400 MHz, axi_clk_src at 466.8 MHz */
+			required-opps = <&rpmpd_opp_super_turbo>;
 
 			clocks = <&mmcc MDSS_AHB_CLK>,
 				 <&mmcc MDSS_AXI_CLK>,

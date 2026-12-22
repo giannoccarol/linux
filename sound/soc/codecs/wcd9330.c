@@ -1101,6 +1101,10 @@ static const struct snd_kcontrol_new wcd9330_snd_controls[] = {
 			  -84, 40, digital_gain),
 	SOC_SINGLE_S8_TLV("RX2 Digital Volume", TOMTOM_A_CDC_RX2_VOL_CTL_B2_CTL,
 			  -84, 40, digital_gain),
+	SOC_SINGLE_S8_TLV("DEC1 Volume", TOMTOM_A_CDC_TX1_VOL_CTL_GAIN + 8 * 0,
+			  -84, 40, digital_gain),
+	SOC_SINGLE_S8_TLV("DEC2 Volume", TOMTOM_A_CDC_TX1_VOL_CTL_GAIN + 8 * 1,
+			  -84, 40, digital_gain),
 	SOC_SINGLE_S8_TLV("DEC3 Volume", TOMTOM_A_CDC_TX1_VOL_CTL_GAIN + 8 * 2,
 			  -84, 40, digital_gain),
 	SOC_SINGLE_S8_TLV("DEC4 Volume", TOMTOM_A_CDC_TX1_VOL_CTL_GAIN + 8 * 3,
@@ -1260,6 +1264,15 @@ static void wcd9330_hpf_work(struct work_struct *work)
 			   0x30, hpf->cutoff << 4);
 }
 
+/* decimators 1 to 6 have two bits each for their source: 1 is the DMIC */
+static bool wcd9330_dec_is_dmic(struct snd_soc_component *comp, int dec)
+{
+	unsigned int val = snd_soc_component_read(comp,
+				TOMTOM_A_CDC_CONN_TX_B1_CTL + dec / 4);
+
+	return ((val >> (2 * (dec % 4))) & 0x3) == 1;
+}
+
 /*
  * 3.10 tomtom_codec_enable_dec. The decimator starts muted with the high-pass
  * filter at 150 Hz so that it settles quickly; the filter goes back to its
@@ -1277,6 +1290,9 @@ static int wcd9330_codec_enable_dec(struct snd_soc_dapm_widget *w,
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
+		/* 3.10 wcd9330_put_dec_enum: tell it which kind of source it has */
+		snd_soc_component_update_bits(comp, mux_reg, 0x01,
+				wcd9330_dec_is_dmic(comp, w->shift));
 		snd_soc_component_update_bits(comp, cfg_reg, 0x01, 0x01);
 		snd_soc_component_update_bits(comp,
 					      TOMTOM_A_CDC_CLK_TX_RESET_B1_CTL,
@@ -1359,25 +1375,31 @@ static const struct snd_kcontrol_new aif1_cap_mixer[] = {
 		       slim_tx_mixer_get, slim_tx_mixer_put),
 };
 
-/* the decimators also take digital microphones, which are not handled */
-static const char * const dec3_mux_text[] = { "ZERO", "ADC4" };
-static const char * const dec4_mux_text[] = { "ZERO", "ADC3" };
+/* each of the first six decimators takes a digital or an analog microphone */
+static const char * const dec1_mux_text[] = { "ZERO", "DMIC1" };
+static const char * const dec2_mux_text[] = { "ZERO", "DMIC2" };
+static const char * const dec3_mux_text[] = { "ZERO", "DMIC3", "ADC4" };
+static const char * const dec4_mux_text[] = { "ZERO", "DMIC4", "ADC3" };
 static const char * const dec5_mux_text[] = { "ZERO", "ADC2" };
-static const unsigned int dec_mux_values[] = { 0, 2 };
+static const unsigned int dec5_mux_values[] = { 0, 2 };
 
+static const struct soc_enum dec1_mux_enum =
+	SOC_ENUM_SINGLE(TOMTOM_A_CDC_CONN_TX_B1_CTL, 0, 2, dec1_mux_text);
+static const struct soc_enum dec2_mux_enum =
+	SOC_ENUM_SINGLE(TOMTOM_A_CDC_CONN_TX_B1_CTL, 2, 2, dec2_mux_text);
 static const struct soc_enum dec3_mux_enum =
-	SOC_VALUE_ENUM_SINGLE(TOMTOM_A_CDC_CONN_TX_B1_CTL, 4, 0x3,
-			      ARRAY_SIZE(dec3_mux_text), dec3_mux_text,
-			      dec_mux_values);
+	SOC_ENUM_SINGLE(TOMTOM_A_CDC_CONN_TX_B1_CTL, 4, 3, dec3_mux_text);
 static const struct soc_enum dec4_mux_enum =
-	SOC_VALUE_ENUM_SINGLE(TOMTOM_A_CDC_CONN_TX_B1_CTL, 6, 0x3,
-			      ARRAY_SIZE(dec4_mux_text), dec4_mux_text,
-			      dec_mux_values);
+	SOC_ENUM_SINGLE(TOMTOM_A_CDC_CONN_TX_B1_CTL, 6, 3, dec4_mux_text);
 static const struct soc_enum dec5_mux_enum =
 	SOC_VALUE_ENUM_SINGLE(TOMTOM_A_CDC_CONN_TX_B2_CTL, 0, 0x3,
 			      ARRAY_SIZE(dec5_mux_text), dec5_mux_text,
-			      dec_mux_values);
+			      dec5_mux_values);
 
+static const struct snd_kcontrol_new dec1_mux =
+	SOC_DAPM_ENUM("DEC1 MUX Mux", dec1_mux_enum);
+static const struct snd_kcontrol_new dec2_mux =
+	SOC_DAPM_ENUM("DEC2 MUX Mux", dec2_mux_enum);
 static const struct snd_kcontrol_new dec3_mux =
 	SOC_DAPM_ENUM("DEC3 MUX Mux", dec3_mux_enum);
 static const struct snd_kcontrol_new dec4_mux =
@@ -1387,9 +1409,9 @@ static const struct snd_kcontrol_new dec5_mux =
 
 /* 3.10 sb_tx7_to_tx10_mux_text: the decimators start at 8 */
 static const char * const sb_tx7_mux_text[] = {
-	"ZERO", "DEC3", "DEC4", "DEC5"
+	"ZERO", "DEC1", "DEC2", "DEC3", "DEC4", "DEC5"
 };
-static const unsigned int sb_tx7_mux_values[] = { 0, 10, 11, 12 };
+static const unsigned int sb_tx7_mux_values[] = { 0, 8, 9, 10, 11, 12 };
 
 static const struct soc_enum sb_tx7_mux_enum =
 	SOC_VALUE_ENUM_SINGLE(TOMTOM_A_CDC_CONN_TX_SB_B1_CTL + 6, 0, 0x1f,
@@ -1492,6 +1514,16 @@ static const struct snd_soc_dapm_widget wcd9330_dapm_widgets[] = {
 	SND_SOC_DAPM_INPUT("AMIC2"),
 	SND_SOC_DAPM_INPUT("AMIC3"),
 	SND_SOC_DAPM_INPUT("AMIC4"),
+	SND_SOC_DAPM_INPUT("DMIC1"),
+	SND_SOC_DAPM_INPUT("DMIC2"),
+	SND_SOC_DAPM_INPUT("DMIC3"),
+	SND_SOC_DAPM_INPUT("DMIC4"),
+	/*
+	 * One clock per pair of digital microphones. The divider stays at its
+	 * reset value, half the MCLK: 4.8 MHz.
+	 */
+	SND_SOC_DAPM_SUPPLY("DMIC12 CLK", TOMTOM_A_DMIC_B1_CTL, 0, 0, NULL, 0),
+	SND_SOC_DAPM_SUPPLY("DMIC34 CLK", TOMTOM_A_DMIC_B1_CTL, 1, 0, NULL, 0),
 	SND_SOC_DAPM_SUPPLY("LDO_H", TOMTOM_A_LDO_H_MODE_1, 7, 0,
 			    wcd9330_codec_enable_ldo_h,
 			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
@@ -1520,6 +1552,14 @@ static const struct snd_soc_dapm_widget wcd9330_dapm_widgets[] = {
 	SND_SOC_DAPM_SUPPLY("CDC_CONN", TOMTOM_A_CDC_CLK_OTHR_CTL, 2, 0, NULL, 0),
 	SND_SOC_DAPM_SUPPLY("TX_I2S_CLK", TOMTOM_A_CDC_CLK_TX_I2S_CTL, 4, 0,
 			    NULL, 0),
+	SND_SOC_DAPM_MUX_E("DEC1 MUX", TOMTOM_A_CDC_CLK_TX_CLK_EN_B1_CTL, 0, 0,
+			   &dec1_mux, wcd9330_codec_enable_dec,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
+			   SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_MUX_E("DEC2 MUX", TOMTOM_A_CDC_CLK_TX_CLK_EN_B1_CTL, 1, 0,
+			   &dec2_mux, wcd9330_codec_enable_dec,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
+			   SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_MUX_E("DEC3 MUX", TOMTOM_A_CDC_CLK_TX_CLK_EN_B1_CTL, 2, 0,
 			   &dec3_mux, wcd9330_codec_enable_dec,
 			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
@@ -1580,12 +1620,16 @@ static const struct snd_soc_dapm_route wcd9330_audio_map[] = {
 	{ "RX2 MIX2 INP2", "IIR2", "IIR2" },
 
 	{ "IIR1", NULL, "IIR1 INP1 MUX" },
+	{ "IIR1 INP1 MUX", "DEC1", "DEC1 MUX" },
+	{ "IIR1 INP1 MUX", "DEC2", "DEC2 MUX" },
 	{ "IIR1 INP1 MUX", "DEC3", "DEC3 MUX" },
 	{ "IIR1 INP1 MUX", "DEC4", "DEC4 MUX" },
 	{ "IIR1 INP1 MUX", "DEC5", "DEC5 MUX" },
 	{ "IIR1 INP1 MUX", "RX1", "SLIM RX1" },
 	{ "IIR1 INP1 MUX", "RX2", "SLIM RX2" },
 	{ "IIR2", NULL, "IIR2 INP1 MUX" },
+	{ "IIR2 INP1 MUX", "DEC1", "DEC1 MUX" },
+	{ "IIR2 INP1 MUX", "DEC2", "DEC2 MUX" },
 	{ "IIR2 INP1 MUX", "DEC3", "DEC3 MUX" },
 	{ "IIR2 INP1 MUX", "DEC4", "DEC4 MUX" },
 	{ "IIR2 INP1 MUX", "DEC5", "DEC5 MUX" },
@@ -1624,17 +1668,33 @@ static const struct snd_soc_dapm_route wcd9330_audio_map[] = {
 	{ "ADC2", NULL, "AMIC2" },
 	{ "ADC3", NULL, "AMIC3" },
 	{ "ADC4", NULL, "AMIC4" },
+	{ "DMIC1", NULL, "DMIC12 CLK" },
+	{ "DMIC2", NULL, "DMIC12 CLK" },
+	{ "DMIC3", NULL, "DMIC34 CLK" },
+	{ "DMIC4", NULL, "DMIC34 CLK" },
+	{ "DMIC12 CLK", NULL, "MCLK" },
+	{ "DMIC34 CLK", NULL, "MCLK" },
+	{ "DEC1 MUX", "DMIC1", "DMIC1" },
+	{ "DEC1 MUX", NULL, "CDC_CONN" },
+	{ "DEC2 MUX", "DMIC2", "DMIC2" },
+	{ "DEC2 MUX", NULL, "CDC_CONN" },
+	{ "DEC3 MUX", "DMIC3", "DMIC3" },
 	{ "DEC3 MUX", "ADC4", "ADC4" },
 	{ "DEC3 MUX", NULL, "CDC_CONN" },
+	{ "DEC4 MUX", "DMIC4", "DMIC4" },
 	{ "DEC4 MUX", "ADC3", "ADC3" },
 	{ "DEC4 MUX", NULL, "CDC_CONN" },
 	{ "DEC5 MUX", "ADC2", "ADC2" },
 	{ "DEC5 MUX", NULL, "CDC_CONN" },
+	{ "SLIM TX7 MUX", "DEC1", "DEC1 MUX" },
+	{ "SLIM TX7 MUX", "DEC2", "DEC2 MUX" },
 	{ "SLIM TX7 MUX", "DEC3", "DEC3 MUX" },
 	{ "SLIM TX7 MUX", "DEC4", "DEC4 MUX" },
 	{ "SLIM TX7 MUX", "DEC5", "DEC5 MUX" },
 	{ "SLIM TX7 MUX", NULL, "TX_I2S_CLK" },
 	{ "AIF1_CAP Mixer", "SLIM TX7", "SLIM TX7 MUX" },
+	{ "SLIM TX8 MUX", "DEC1", "DEC1 MUX" },
+	{ "SLIM TX8 MUX", "DEC2", "DEC2 MUX" },
 	{ "SLIM TX8 MUX", "DEC3", "DEC3 MUX" },
 	{ "SLIM TX8 MUX", "DEC4", "DEC4 MUX" },
 	{ "SLIM TX8 MUX", "DEC5", "DEC5 MUX" },

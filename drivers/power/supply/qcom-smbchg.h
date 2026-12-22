@@ -112,6 +112,9 @@
 #define OTG_EN_BIT			BIT(0)
 #define CHG_EN_BIT			BIT(1)
 
+/* OTG_TRIM6 bits */
+#define TR_ENB_SKIP_BIT			BIT(2)
+
 /* BAT_IF_RT_STS bits */
 #define HOT_BAT_HARD_BIT		BIT(0)
 #define HOT_BAT_SOFT_BIT		BIT(1)
@@ -257,6 +260,7 @@ struct smbchg_chip {
 	struct regulator_desc otg_rdesc;
 	struct regulator_dev *otg_reg;
 	int otg_resets;
+	bool otg_on;
 
 	struct extcon_dev *edev;
 

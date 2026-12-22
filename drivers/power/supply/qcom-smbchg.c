@@ -80,6 +80,10 @@ static bool smbchg_usb_src_detected(struct smbchg_chip *chip)
 	u32 value;
 	int ret;
 
+	/* The 5 V on the port are ours */
+	if (READ_ONCE(chip->otg_on))
+		return false;
+
 	ret = regmap_read(chip->regmap, chip->base + SMBCHG_USB_CHGPTH_RT_STS,
 			  &value);
 	if (ret) {
@@ -748,12 +752,24 @@ static int smbchg_otg_enable(struct regulator_dev *rdev)
 
 	dev_dbg(chip->dev, "Enabling OTG VBUS regulator");
 
+	/* The vendor driver keeps pulse skipping off while OTG is on */
+	ret = smbchg_sec_masked_write(chip, chip->base + SMBCHG_OTG_TRIM6,
+				      TR_ENB_SKIP_BIT, TR_ENB_SKIP_BIT);
+	if (ret)
+		dev_warn(chip->dev, "Failed to disable pulse skipping: %pe\n",
+			 ERR_PTR(ret));
+	msleep(20);
+
+	chip->otg_resets = 0;
+	WRITE_ONCE(chip->otg_on, true);
 	ret = regmap_update_bits(chip->regmap,
 				 chip->base + SMBCHG_BAT_IF_CMD_CHG, OTG_EN_BIT,
 				 OTG_EN_BIT);
-	if (ret)
+	if (ret) {
 		dev_err(chip->dev, "Failed to enable OTG regulator: %pe\n",
 			ERR_PTR(ret));
+		WRITE_ONCE(chip->otg_on, false);
+	}
 
 	return ret;
 }
@@ -779,6 +795,10 @@ static int smbchg_otg_disable(struct regulator_dev *rdev)
 			ERR_PTR(ret));
 		return ret;
 	}
+
+	WRITE_ONCE(chip->otg_on, false);
+	smbchg_sec_masked_write(chip, chip->base + SMBCHG_OTG_TRIM6,
+				TR_ENB_SKIP_BIT, 0);
 
 	return 0;
 }
@@ -831,9 +851,10 @@ static void smbchg_otg_reset_worker(struct work_struct *work)
 
 	/*
 	 * Only re-enable the OTG regulator if OTG is still present
-	 * after sleeping
+	 * after sleeping. With a USB-C port the ID pin floats: the
+	 * consumer of the regulator says whether it is wanted.
 	 */
-	if (!smbchg_otg_is_present(chip))
+	if (!READ_ONCE(chip->otg_on) && !smbchg_otg_is_present(chip))
 		return;
 
 	ret = regmap_update_bits(chip->regmap,
@@ -2195,6 +2216,7 @@ static int smbchg_probe(struct platform_device *pdev)
 	chip->otg_rdesc.owner = THIS_MODULE;
 	chip->otg_rdesc.type = REGULATOR_VOLTAGE;
 	chip->otg_rdesc.of_match = "otg-vbus";
+	chip->otg_rdesc.supply_name = "vin";
 
 	config.dev = chip->dev;
 	config.driver_data = chip;

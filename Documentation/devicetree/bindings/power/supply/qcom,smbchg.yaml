@@ -129,9 +129,15 @@ properties:
 
   otg-vbus:
     type: object
+    $ref: /schemas/regulator/regulator.yaml#
+    unevaluatedProperties: false
 
     description:
       OTG regulator subnode.
+
+    properties:
+      vin-supply:
+        description: Boost regulator behind the OTG output.
 
 required:
   - compatible

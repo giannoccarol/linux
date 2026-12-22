@@ -143,12 +143,16 @@ static void ams5208r08_panel_off(struct ams567dj06 *ctx, int *err)
 
 /* Panel display mode */
 
+/*
+ * The horizontal blanking is the one of each half of the panel (76 + 16 + 32
+ * pixels on both links), so it counts twice in the mode of the whole panel.
+ */
 static const struct drm_display_mode ams567dj06_mode = {
-	.clock = 240981,
+	.clock = 260087,
 	.hdisplay = 1440,
-	.hsync_start = 1440 + 76,
-	.hsync_end = 1440 + 76 + 16,
-	.htotal = 1440 + 76 + 16 + 32,
+	.hsync_start = 1440 + 152,
+	.hsync_end = 1440 + 152 + 32,
+	.htotal = 1440 + 152 + 32 + 64,
 	.vdisplay = 2560,
 	.vsync_start = 2560 + 4,
 	.vsync_end = 2560 + 4 + 2,

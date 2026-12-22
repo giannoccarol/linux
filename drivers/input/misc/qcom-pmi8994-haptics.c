@@ -54,13 +54,17 @@
 #define HAP_PLAY		0x70
 #define  HAP_PLAY_EN		BIT(7)
 
-/* OnePlus 2 settings, as in its vendor device tree */
+/*
+ * OnePlus 2 settings, as in its vendor device tree. Other motors give their
+ * drive voltage and brake with qcom,vmax-microvolt and qcom,brake-pattern.
+ */
 #define HAP_VMAX_MV		3000
 /* the lowest drive that still starts the motor from rest */
 #define HAP_VMAX_MIN_MV		1392
 #define HAP_PLAY_RATE_US	5263
 #define HAP_SC_DEB_CYCLES	8
 #define HAP_BRAKE_PATTERN	0xf4	/* 0, 1, 3, 3: two bits per step */
+#define HAP_BRAKE_STEPS		4
 /* play-rate cycles the brake may take before the module is disabled */
 #define HAP_BRAKE_CYCLES	5
 
@@ -73,6 +77,8 @@ struct pmi8994_haptics {
 	u32 base;
 	u16 want_magnitude;
 	u32 vmax;
+	u32 vmax_full;		/* drive at full magnitude, in steps */
+	u32 brake;
 	bool on;
 };
 
@@ -118,10 +124,10 @@ static int pmi8994_haptics_set(struct pmi8994_haptics *hap, bool on)
 }
 
 /* Full magnitude is the stock drive; lower ones scale down to the start voltage */
-static u32 pmi8994_haptics_vmax(u16 magnitude)
+static u32 pmi8994_haptics_vmax(struct pmi8994_haptics *hap, u16 magnitude)
 {
-	const u32 lo = DIV_ROUND_UP(HAP_VMAX_MIN_MV, HAP_VMAX_STEP_MV);
-	const u32 hi = HAP_VMAX_MV / HAP_VMAX_STEP_MV;
+	const u32 hi = hap->vmax_full;
+	const u32 lo = min(DIV_ROUND_UP(HAP_VMAX_MIN_MV, HAP_VMAX_STEP_MV), hi);
 
 	return lo + DIV_ROUND_CLOSEST((hi - lo) * magnitude, U16_MAX);
 }
@@ -149,7 +155,7 @@ static void pmi8994_haptics_work(struct work_struct *work)
 
 	mutex_lock(&hap->lock);
 	if (magnitude)
-		ret = pmi8994_haptics_set_vmax(hap, pmi8994_haptics_vmax(magnitude));
+		ret = pmi8994_haptics_set_vmax(hap, pmi8994_haptics_vmax(hap, magnitude));
 	if (!ret)
 		ret = pmi8994_haptics_set(hap, magnitude);
 	mutex_unlock(&hap->lock);
@@ -210,10 +216,10 @@ static int pmi8994_haptics_init(struct pmi8994_haptics *hap)
 	if (ret)
 		return ret;
 	ret = hap_update(hap, HAP_VMAX, HAP_VMAX_MASK,
-			 FIELD_PREP(HAP_VMAX_MASK, HAP_VMAX_MV / HAP_VMAX_STEP_MV));
+			 FIELD_PREP(HAP_VMAX_MASK, hap->vmax_full));
 	if (ret)
 		return ret;
-	hap->vmax = HAP_VMAX_MV / HAP_VMAX_STEP_MV;
+	hap->vmax = hap->vmax_full;
 	ret = hap_update(hap, HAP_ILIM, HAP_ILIM_800MA, HAP_ILIM_800MA);
 	if (ret)
 		return ret;
@@ -239,7 +245,7 @@ static int pmi8994_haptics_init(struct pmi8994_haptics *hap)
 	ret = hap_update(hap, HAP_EN_CTL2, HAP_BRAKE_EN, HAP_BRAKE_EN);
 	if (ret)
 		return ret;
-	ret = hap_write(hap, HAP_BRAKE, HAP_BRAKE_PATTERN);
+	ret = hap_write(hap, HAP_BRAKE, hap->brake);
 	if (ret)
 		return ret;
 
@@ -248,6 +254,29 @@ static int pmi8994_haptics_init(struct pmi8994_haptics *hap)
 	if (ret)
 		return ret;
 	return hap_update(hap, HAP_EN_CTL, HAP_EN, 0);
+}
+
+static int pmi8994_haptics_parse(struct pmi8994_haptics *hap)
+{
+	u32 uv = HAP_VMAX_MV * 1000, brake[HAP_BRAKE_STEPS];
+	int i;
+
+	device_property_read_u32(hap->dev, "qcom,vmax-microvolt", &uv);
+	if (uv < HAP_VMAX_STEP_MV * 1000 || uv > HAP_VMAX_MAX_MV * 1000)
+		return -EINVAL;
+	hap->vmax_full = uv / 1000 / HAP_VMAX_STEP_MV;
+
+	hap->brake = HAP_BRAKE_PATTERN;
+	if (device_property_read_u32_array(hap->dev, "qcom,brake-pattern",
+					   brake, HAP_BRAKE_STEPS))
+		return 0;
+	hap->brake = 0;
+	for (i = 0; i < HAP_BRAKE_STEPS; i++) {
+		if (brake[i] > 3)
+			return -EINVAL;
+		hap->brake |= brake[i] << (2 * i);
+	}
+	return 0;
 }
 
 static int pmi8994_haptics_probe(struct platform_device *pdev)
@@ -269,6 +298,10 @@ static int pmi8994_haptics_probe(struct platform_device *pdev)
 	ret = device_property_read_u32(dev, "reg", &hap->base);
 	if (ret)
 		return dev_err_probe(dev, ret, "no base address\n");
+
+	ret = pmi8994_haptics_parse(hap);
+	if (ret)
+		return dev_err_probe(dev, ret, "bad drive settings\n");
 
 	ret = devm_mutex_init(dev, &hap->lock);
 	if (ret)

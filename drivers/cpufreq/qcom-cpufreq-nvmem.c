@@ -474,6 +474,43 @@ static void qcom_cpufreq_suspend_pd_devs(struct qcom_cpufreq_drv *drv, unsigned 
 		device_set_awake_path(pd_list->pd_devs[i]);
 }
 
+/*
+ * An OPP table can name the speed bin it was written for. Running it on a part
+ * of another bin would exceed its limits: leave the CPUs at the boot frequency.
+ */
+static int qcom_cpufreq_check_speed_bin(struct device *cpu_dev)
+{
+	struct nvmem_cell *cell;
+	u32 want;
+	size_t len;
+	u8 *bin;
+	int ret = 0;
+
+	struct device_node *np __free(device_node) =
+		dev_pm_opp_of_get_opp_desc_node(cpu_dev);
+	if (!np || of_property_read_u32(np, "qcom,speed-bin", &want))
+		return 0;
+
+	cell = of_nvmem_cell_get(np, "speed_bin");
+	if (IS_ERR(cell))
+		return dev_err_probe(cpu_dev, PTR_ERR(cell),
+				     "Could not get the speed bin cell\n");
+
+	bin = nvmem_cell_read(cell, &len);
+	nvmem_cell_put(cell);
+	if (IS_ERR(bin))
+		return PTR_ERR(bin);
+
+	if (!len || bin[0] != want) {
+		dev_err(cpu_dev, "OPP table is for speed bin %u, not %u\n",
+			want, len ? bin[0] : 0);
+		ret = -ENODEV;
+	}
+	kfree(bin);
+
+	return ret;
+}
+
 static int qcom_cpufreq_probe(struct platform_device *pdev)
 {
 	struct qcom_cpufreq_drv *drv;
@@ -534,6 +571,10 @@ static int qcom_cpufreq_probe(struct platform_device *pdev)
 			ret = -ENODEV;
 			goto free_opp;
 		}
+
+		ret = qcom_cpufreq_check_speed_bin(cpu_dev);
+		if (ret)
+			goto free_opp;
 
 		if (drv->data->get_version) {
 			config.supported_hw = &drv->versions;

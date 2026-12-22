@@ -16,6 +16,11 @@
 #include "wmi.h"
 #include "wmi-ops.h"
 
+static bool ath10k_wow_unicast;
+module_param_named(wow_unicast, ath10k_wow_unicast, bool, 0644);
+MODULE_PARM_DESC(wow_unicast,
+		 "Wake up on any frame for a connected station and when the connection is lost, in addition to the configured triggers");
+
 static const struct wiphy_wowlan_support ath10k_wowlan_support = {
 	.flags = WIPHY_WOWLAN_DISCONNECT |
 		 WIPHY_WOWLAN_MAGIC_PKT,
@@ -265,6 +270,53 @@ static int ath10k_wmi_pno_check(struct ath10k *ar, u32 vdev_id,
 	return ret;
 }
 
+static int ath10k_vif_wow_add_pattern(struct ath10k_vif *arvif,
+				      const struct cfg80211_pkt_pattern *pattern,
+				      int pattern_id)
+{
+	u8 bitmask[WOW_MAX_PATTERN_SIZE] = {};
+	u8 ath_pattern[WOW_MAX_PATTERN_SIZE] = {};
+	u8 ath_bitmask[WOW_MAX_PATTERN_SIZE] = {};
+	struct cfg80211_pkt_pattern new_pattern = {};
+	struct cfg80211_pkt_pattern old_pattern = *pattern;
+	struct ath10k *ar = arvif->ar;
+	int j, ret;
+
+	new_pattern.pattern = ath_pattern;
+	new_pattern.mask = ath_bitmask;
+
+	/* convert bytemask to bitmask */
+	for (j = 0; j < pattern->pattern_len; j++)
+		if (pattern->mask[j / 8] & BIT(j % 8))
+			bitmask[j] = 0xff;
+	old_pattern.mask = bitmask;
+
+	if (ar->wmi.rx_decap_mode == ATH10K_HW_TXRX_NATIVE_WIFI) {
+		if (pattern->pkt_offset < ETH_HLEN) {
+			ath10k_wow_convert_8023_to_80211(&new_pattern,
+							 &old_pattern);
+		} else {
+			new_pattern = old_pattern;
+			new_pattern.pkt_offset += WOW_HDR_LEN - ETH_HLEN;
+		}
+	}
+
+	if (WARN_ON(new_pattern.pattern_len > WOW_MAX_PATTERN_SIZE))
+		return -EINVAL;
+
+	ret = ath10k_wmi_wow_add_pattern(ar, arvif->vdev_id,
+					 pattern_id,
+					 new_pattern.pattern,
+					 new_pattern.mask,
+					 new_pattern.pattern_len,
+					 new_pattern.pkt_offset);
+	if (ret)
+		ath10k_warn(ar, "failed to add pattern %i to vdev %i: %d\n",
+			    pattern_id, arvif->vdev_id, ret);
+
+	return ret;
+}
+
 static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
 				      struct cfg80211_wowlan *wowlan)
 {
@@ -289,7 +341,7 @@ static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
 		__set_bit(WOW_RA_MATCH_EVENT, &wow_mask);
 		break;
 	case WMI_VDEV_TYPE_STA:
-		if (wowlan->disconnect) {
+		if (wowlan->disconnect || ath10k_wow_unicast) {
 			__set_bit(WOW_DEAUTH_RECVD_EVENT, &wow_mask);
 			__set_bit(WOW_DISASSOC_RECVD_EVENT, &wow_mask);
 			__set_bit(WOW_BMISS_EVENT, &wow_mask);
@@ -324,50 +376,30 @@ static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
 	}
 
 	for (i = 0; i < wowlan->n_patterns; i++) {
-		u8 bitmask[WOW_MAX_PATTERN_SIZE] = {};
-		u8 ath_pattern[WOW_MAX_PATTERN_SIZE] = {};
-		u8 ath_bitmask[WOW_MAX_PATTERN_SIZE] = {};
-		struct cfg80211_pkt_pattern new_pattern = {};
-		struct cfg80211_pkt_pattern old_pattern = patterns[i];
-		int j;
-
-		new_pattern.pattern = ath_pattern;
-		new_pattern.mask = ath_bitmask;
 		if (patterns[i].pattern_len > WOW_MAX_PATTERN_SIZE)
 			continue;
-		/* convert bytemask to bitmask */
-		for (j = 0; j < patterns[i].pattern_len; j++)
-			if (patterns[i].mask[j / 8] & BIT(j % 8))
-				bitmask[j] = 0xff;
-		old_pattern.mask = bitmask;
 
-		if (ar->wmi.rx_decap_mode == ATH10K_HW_TXRX_NATIVE_WIFI) {
-			if (patterns[i].pkt_offset < ETH_HLEN) {
-				ath10k_wow_convert_8023_to_80211(&new_pattern,
-								 &old_pattern);
-			} else {
-				new_pattern = old_pattern;
-				new_pattern.pkt_offset += WOW_HDR_LEN - ETH_HLEN;
-			}
-		}
-
-		if (WARN_ON(new_pattern.pattern_len > WOW_MAX_PATTERN_SIZE))
-			return -EINVAL;
-
-		ret = ath10k_wmi_wow_add_pattern(ar, arvif->vdev_id,
-						 pattern_id,
-						 new_pattern.pattern,
-						 new_pattern.mask,
-						 new_pattern.pattern_len,
-						 new_pattern.pkt_offset);
-		if (ret) {
-			ath10k_warn(ar, "failed to add pattern %i to vdev %i: %d\n",
-				    pattern_id,
-				    arvif->vdev_id, ret);
+		ret = ath10k_vif_wow_add_pattern(arvif, &patterns[i], pattern_id);
+		if (ret)
 			return ret;
-		}
 
 		pattern_id++;
+		__set_bit(WOW_PATTERN_MATCH_EVENT, &wow_mask);
+	}
+
+	if (ath10k_wow_unicast && arvif->vdev_type == WMI_VDEV_TYPE_STA &&
+	    arvif->is_up && pattern_id < ar->wow.max_num_patterns) {
+		static const u8 mask = GENMASK(ETH_ALEN - 1, 0);
+		const struct cfg80211_pkt_pattern unicast = {
+			.pattern = arvif->vif->addr,
+			.mask = &mask,
+			.pattern_len = ETH_ALEN,
+		};
+
+		ret = ath10k_vif_wow_add_pattern(arvif, &unicast, pattern_id);
+		if (ret)
+			return ret;
+
 		__set_bit(WOW_PATTERN_MATCH_EVENT, &wow_mask);
 	}
 

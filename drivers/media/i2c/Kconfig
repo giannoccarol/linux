@@ -967,6 +967,18 @@ config VIDEO_BU63165
 	  for autofocus. The chip needs a vendor program loaded as
 	  firmware at power-up.
 
+config VIDEO_CARRERA_LENS
+	tristate "Lumia 950 Carrera camera module lens support"
+	depends on I2C && VIDEO_DEV
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_ASYNC
+	select V4L2_CCI_I2C
+	help
+	  This is a driver for the lens controller of the rear camera module
+	  of the Lumia 950 and 950 XL, which moves the focus and steadies
+	  the image.
+
 config VIDEO_DW9719
 	tristate "DW9719 lens voice coil support"
 	select V4L2_CCI_I2C

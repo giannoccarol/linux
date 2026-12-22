@@ -14,6 +14,8 @@
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/math64.h>
+#include <linux/time64.h>
 
 #define CAMSS_CSI_PHY_LNn_CFG2(n)		(0x004 + 0x40 * (n))
 #define CAMSS_CSI_PHY_LNn_CFG3(n)		(0x008 + 0x40 * (n))
@@ -138,6 +140,9 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 	int i = 0;
 
 	settle_cnt = csiphy_settle_cnt_calc(link_freq, csiphy->timer_clk_rate);
+	if (cfg->csi2->settle_ns)
+		settle_cnt = div_u64((u64)cfg->csi2->settle_ns *
+				     csiphy->timer_clk_rate, NSEC_PER_SEC) - 1;
 
 	writel_relaxed(0x1, csiphy->base +
 		       CAMSS_CSI_PHY_GLBL_T_INIT_CFG0);

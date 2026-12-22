@@ -42,6 +42,8 @@ struct csiphy_lanes_cfg {
 
 struct csiphy_csi2_cfg {
 	struct csiphy_lanes_cfg lane_cfg;
+	/* HS settle time the sensor asks for, 0 to follow the link frequency */
+	u32 settle_ns;
 };
 
 struct csiphy_config {

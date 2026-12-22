@@ -495,12 +495,15 @@
 	status = "okay";
 
 	pn547: pn547@28 {
-		compatible = "nxp,pn544-i2c";
+		compatible = "nxp,pn547", "nxp,nxp-nci-i2c";
 
 		reg = <0x28>;
 
 		interrupt-parent = <&tlmm>;
-		interrupts = <29 IRQ_TYPE_EDGE_RISING>;
+		interrupts = <29 IRQ_TYPE_LEVEL_HIGH>;
+
+		/* the chip asks for the clock with its own pin */
+		clocks = <&rpmcc RPM_SMD_BB_CLK2_PIN>;
 
 		enable-gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
 		firmware-gpios = <&tlmm 94 GPIO_ACTIVE_HIGH>;

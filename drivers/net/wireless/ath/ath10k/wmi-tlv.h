@@ -2285,6 +2285,35 @@ struct wmi_tlv_wow_del_pattern_cmd {
 	__le32 pattern_type;
 } __packed;
 
+#define WMI_TLV_ARP_OFFLOAD_FLAG_VALID		BIT(0)
+
+struct wmi_tlv_arp_offload_tuple {
+	__le32 flags;
+	u8 target_ipaddr[4];
+	u8 remote_ipaddr[4];
+	struct wmi_mac_addr target_mac;
+} __packed;
+
+#define WMI_TLV_NS_OFFLOAD_FLAG_VALID		BIT(0)
+#define WMI_TLV_NS_OFFLOAD_FLAG_MAC_VALID	BIT(1)
+
+struct wmi_tlv_ns_offload_tuple {
+	__le32 flags;
+	struct in6_addr target_ipaddr[2];
+	struct in6_addr solicitation_ipaddr;
+	struct in6_addr remote_ipaddr;
+	struct wmi_mac_addr target_mac;
+} __packed;
+
+/* Followed by an array of WMI_MAX_NS_OFFLOADS ns tuples, an array of
+ * WMI_MAX_ARP_OFFLOADS arp tuples and an array of num_ns_ext_tuples ns tuples.
+ */
+struct wmi_tlv_set_arp_ns_offload_cmd {
+	__le32 flags;
+	__le32 vdev_id;
+	__le32 num_ns_ext_tuples;
+} __packed;
+
 /* TDLS Options */
 enum wmi_tlv_tdls_options {
 	WMI_TLV_TDLS_OFFCHAN_EN = BIT(0),

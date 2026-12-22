@@ -858,6 +858,17 @@ struct wmi_mac_addr {
 	} __packed;
 } __packed;
 
+#define WMI_MAX_ARP_OFFLOADS	2
+#define WMI_MAX_NS_OFFLOADS	2
+
+struct wmi_arp_ns_offload_arg {
+	const __be32 *ipv4_addr;
+	int ipv4_count;
+	const struct in6_addr *ipv6_addr;
+	int ipv6_count;
+	const u8 *mac_addr;
+};
+
 struct wmi_cmd_map {
 	u32 init_cmdid;
 	u32 start_scan_cmdid;

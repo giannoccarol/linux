@@ -187,6 +187,8 @@ struct wmi_ops {
 					       int pattern_offset);
 	struct sk_buff *(*gen_wow_del_pattern)(struct ath10k *ar, u32 vdev_id,
 					       u32 pattern_id);
+	struct sk_buff *(*gen_set_arp_ns_offload)(struct ath10k *ar, u32 vdev_id,
+						  const struct wmi_arp_ns_offload_arg *arg);
 	struct sk_buff *(*gen_update_fw_tdls_state)(struct ath10k *ar,
 						    u32 vdev_id,
 						    enum wmi_tdls_state state);
@@ -1458,6 +1460,23 @@ ath10k_wmi_wow_del_pattern(struct ath10k *ar, u32 vdev_id, u32 pattern_id)
 
 	cmd_id = ar->wmi.cmd->wow_del_wake_pattern_cmdid;
 	return ath10k_wmi_cmd_send(ar, skb, cmd_id);
+}
+
+static inline int
+ath10k_wmi_set_arp_ns_offload(struct ath10k *ar, u32 vdev_id,
+			      const struct wmi_arp_ns_offload_arg *arg)
+{
+	struct sk_buff *skb;
+
+	if (!ar->wmi.ops->gen_set_arp_ns_offload)
+		return -EOPNOTSUPP;
+
+	skb = ar->wmi.ops->gen_set_arp_ns_offload(ar, vdev_id, arg);
+	if (IS_ERR(skb))
+		return PTR_ERR(skb);
+
+	return ath10k_wmi_cmd_send(ar, skb,
+				   ar->wmi.cmd->set_arp_ns_offload_cmdid);
 }
 
 static inline int

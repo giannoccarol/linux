@@ -5,6 +5,7 @@
  * Copyright (c) 2018-2019, The Linux Foundation. All rights reserved.
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
+#include <net/addrconf.h>
 #include "core.h"
 #include "debug.h"
 #include "mac.h"
@@ -3863,6 +3864,92 @@ ath10k_wmi_tlv_op_gen_wow_del_pattern(struct ath10k *ar, u32 vdev_id,
 	return skb;
 }
 
+/* An empty argument turns the offloads off */
+static struct sk_buff *
+ath10k_wmi_tlv_op_gen_set_arp_ns_offload(struct ath10k *ar, u32 vdev_id,
+					 const struct wmi_arp_ns_offload_arg *arg)
+{
+	struct wmi_tlv_set_arp_ns_offload_cmd *cmd;
+	struct wmi_tlv_arp_offload_tuple *arp;
+	struct wmi_tlv_ns_offload_tuple *ns;
+	struct wmi_tlv *tlv;
+	struct sk_buff *skb;
+	size_t len;
+	void *ptr;
+	int i;
+
+	len = sizeof(*tlv) + sizeof(*cmd) +
+	      sizeof(*tlv) + WMI_MAX_NS_OFFLOADS * (sizeof(*tlv) + sizeof(*ns)) +
+	      sizeof(*tlv) + WMI_MAX_ARP_OFFLOADS * (sizeof(*tlv) + sizeof(*arp)) +
+	      sizeof(*tlv);
+	skb = ath10k_wmi_alloc_skb(ar, len);
+	if (!skb)
+		return ERR_PTR(-ENOMEM);
+
+	ptr = skb->data;
+
+	tlv = ptr;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_SET_ARP_NS_OFFLOAD_CMD);
+	tlv->len = __cpu_to_le16(sizeof(*cmd));
+	cmd = (void *)tlv->value;
+	cmd->vdev_id = __cpu_to_le32(vdev_id);
+	ptr += sizeof(*tlv) + sizeof(*cmd);
+
+	tlv = ptr;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
+	tlv->len = __cpu_to_le16(WMI_MAX_NS_OFFLOADS *
+				 (sizeof(*tlv) + sizeof(*ns)));
+	ptr += sizeof(*tlv);
+
+	for (i = 0; i < WMI_MAX_NS_OFFLOADS; i++) {
+		tlv = ptr;
+		tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_NS_OFFLOAD_TUPLE);
+		tlv->len = __cpu_to_le16(sizeof(*ns));
+		ns = (void *)tlv->value;
+
+		if (i < arg->ipv6_count) {
+			ns->flags = __cpu_to_le32(WMI_TLV_NS_OFFLOAD_FLAG_VALID |
+						  WMI_TLV_NS_OFFLOAD_FLAG_MAC_VALID);
+			ns->target_ipaddr[0] = arg->ipv6_addr[i];
+			addrconf_addr_solict_mult(&arg->ipv6_addr[i],
+						  &ns->solicitation_ipaddr);
+			ether_addr_copy(ns->target_mac.addr, arg->mac_addr);
+		}
+
+		ptr += sizeof(*tlv) + sizeof(*ns);
+	}
+
+	tlv = ptr;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
+	tlv->len = __cpu_to_le16(WMI_MAX_ARP_OFFLOADS *
+				 (sizeof(*tlv) + sizeof(*arp)));
+	ptr += sizeof(*tlv);
+
+	for (i = 0; i < WMI_MAX_ARP_OFFLOADS; i++) {
+		tlv = ptr;
+		tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_ARP_OFFLOAD_TUPLE);
+		tlv->len = __cpu_to_le16(sizeof(*arp));
+		arp = (void *)tlv->value;
+
+		if (i < arg->ipv4_count) {
+			arp->flags = __cpu_to_le32(WMI_TLV_ARP_OFFLOAD_FLAG_VALID);
+			memcpy(arp->target_ipaddr, &arg->ipv4_addr[i],
+			       sizeof(arp->target_ipaddr));
+		}
+
+		ptr += sizeof(*tlv) + sizeof(*arp);
+	}
+
+	/* no extended ns tuples */
+	tlv = ptr;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
+	tlv->len = 0;
+
+	ath10k_dbg(ar, ATH10K_DBG_WMI, "wmi tlv set arp ns offload vdev_id %d ipv4 %d ipv6 %d\n",
+		   vdev_id, arg->ipv4_count, arg->ipv6_count);
+	return skb;
+}
+
 /* Request FW to start PNO operation */
 static struct sk_buff *
 ath10k_wmi_tlv_op_gen_config_pno_start(struct ath10k *ar,
@@ -4606,6 +4693,7 @@ static const struct wmi_ops wmi_tlv_ops = {
 	.gen_wow_host_wakeup_ind = ath10k_wmi_tlv_gen_wow_host_wakeup_ind,
 	.gen_wow_add_pattern = ath10k_wmi_tlv_op_gen_wow_add_pattern,
 	.gen_wow_del_pattern = ath10k_wmi_tlv_op_gen_wow_del_pattern,
+	.gen_set_arp_ns_offload = ath10k_wmi_tlv_op_gen_set_arp_ns_offload,
 	.gen_wow_config_pno = ath10k_wmi_tlv_op_gen_config_pno,
 	.gen_update_fw_tdls_state = ath10k_wmi_tlv_op_gen_update_fw_tdls_state,
 	.gen_tdls_peer_update = ath10k_wmi_tlv_op_gen_tdls_peer_update,

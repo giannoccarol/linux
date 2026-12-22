@@ -7,6 +7,8 @@
 
 #include "mac.h"
 
+#include <net/addrconf.h>
+#include <net/if_inet6.h>
 #include <net/mac80211.h>
 #include "hif.h"
 #include "core.h"
@@ -448,6 +450,75 @@ static int ath10k_wow_nlo_cleanup(struct ath10k *ar)
 	return 0;
 }
 
+/* Addresses of the station, the global ones first */
+static int ath10k_wow_get_ipv6_addrs(struct ath10k_vif *arvif,
+				     struct in6_addr *addrs, int max)
+{
+	struct wireless_dev *wdev = ieee80211_vif_to_wdev(arvif->vif);
+	struct inet6_ifaddr *ifa;
+	struct inet6_dev *idev;
+	int n = 0, pass;
+
+	if (!IS_ENABLED(CONFIG_IPV6) || !wdev || !wdev->netdev)
+		return 0;
+
+	rcu_read_lock();
+	idev = __in6_dev_get(wdev->netdev);
+	if (!idev)
+		goto out;
+
+	read_lock_bh(&idev->lock);
+	for (pass = 0; pass < 2; pass++) {
+		list_for_each_entry(ifa, &idev->addr_list, if_list) {
+			bool ll = ipv6_addr_type(&ifa->addr) & IPV6_ADDR_LINKLOCAL;
+
+			if (n == max)
+				break;
+			if (ll != (pass == 1) || ifa->flags & IFA_F_DADFAILED)
+				continue;
+			addrs[n++] = ifa->addr;
+		}
+	}
+	read_unlock_bh(&idev->lock);
+out:
+	rcu_read_unlock();
+	return n;
+}
+
+/* Let the target answer to ARP requests and to neighbour solicitations while
+ * the host sleeps. This is an optimization: carry on without it on errors.
+ */
+static void ath10k_wow_arp_ns_offload(struct ath10k *ar, bool enable)
+{
+	struct in6_addr ipv6_addr[WMI_MAX_NS_OFFLOADS];
+	struct wmi_arp_ns_offload_arg arg;
+	struct ath10k_vif *arvif;
+	int ret;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (arvif->vdev_type != WMI_VDEV_TYPE_STA || !arvif->is_up)
+			continue;
+
+		memset(&arg, 0, sizeof(arg));
+		if (enable) {
+			arg.mac_addr = arvif->vif->addr;
+			arg.ipv4_addr = arvif->vif->cfg.arp_addr_list;
+			arg.ipv4_count = min(arvif->vif->cfg.arp_addr_cnt,
+					     IEEE80211_BSS_ARP_ADDR_LIST_LEN);
+			arg.ipv6_addr = ipv6_addr;
+			arg.ipv6_count = ath10k_wow_get_ipv6_addrs(arvif, ipv6_addr,
+								   ARRAY_SIZE(ipv6_addr));
+		}
+
+		ret = ath10k_wmi_set_arp_ns_offload(ar, arvif->vdev_id, &arg);
+		if (ret && ret != -EOPNOTSUPP)
+			ath10k_warn(ar, "failed to set arp ns offload on vdev %i: %d\n",
+				    arvif->vdev_id, ret);
+	}
+}
+
 static int ath10k_wow_enable(struct ath10k *ar)
 {
 	int ret;
@@ -529,6 +600,8 @@ int ath10k_wow_op_suspend(struct ieee80211_hw *hw,
 		goto cleanup;
 	}
 
+	ath10k_wow_arp_ns_offload(ar, true);
+
 	ath10k_mac_wait_tx_complete(ar);
 
 	ret = ath10k_wow_enable(ar);
@@ -549,6 +622,7 @@ wakeup:
 	ath10k_wow_wakeup(ar);
 
 cleanup:
+	ath10k_wow_arp_ns_offload(ar, false);
 	ath10k_wow_cleanup(ar);
 
 exit:
@@ -590,6 +664,8 @@ int ath10k_wow_op_resume(struct ieee80211_hw *hw)
 	ret = ath10k_wow_wakeup(ar);
 	if (ret)
 		ath10k_warn(ar, "failed to wakeup from wow: %d\n", ret);
+
+	ath10k_wow_arp_ns_offload(ar, false);
 
 	ret = ath10k_wow_nlo_cleanup(ar);
 	if (ret)

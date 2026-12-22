@@ -1052,3 +1052,180 @@
 		};
 	};
 };
+
+/*
+ * Board limits of the 3.10 build, on the thermistor next to the SoC: the
+ * Cortex-A57 cluster goes down to 1440, 1248 and 960 MHz at 50, 54 and 58 C, the
+ * Cortex-A53 cluster to 1248 and 960 MHz at 56 and 60 C, the GPU to 510, 390 and
+ * 305 MHz at 52, 56 and 60 C. That build also parked three Cortex-A57 cores by
+ * 60 C: here the cluster goes down to 633 MHz instead. Android shuts the phone
+ * down at 68 C, the kernel does it at 72 C.
+ */
+/ {
+	msm_therm_sensor: thermal-sensor-msm {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8994_vadc VADC_LR_MUX4_PU1_AMUX_THM1>;
+		io-channel-names = "sensor-channel";
+	};
+
+	emmc_therm_sensor: thermal-sensor-emmc {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8994_vadc VADC_LR_MUX5_PU1_AMUX_THM2>;
+		io-channel-names = "sensor-channel";
+	};
+
+	pa_therm0_sensor: thermal-sensor-pa-0 {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8994_vadc VADC_LR_MUX6_PU1_AMUX_THM3>;
+		io-channel-names = "sensor-channel";
+	};
+
+	thermal-zones {
+		msm-therm {
+			polling-delay-passive = <1000>;
+			polling-delay = <1000>;
+			thermal-sensors = <&msm_therm_sensor>;
+
+			trips {
+				msm_therm_alert0: trip-point0 {
+					temperature = <50000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				msm_therm_alert1: trip-point1 {
+					temperature = <52000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				msm_therm_alert2: trip-point2 {
+					temperature = <54000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				msm_therm_alert3: trip-point3 {
+					temperature = <56000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				msm_therm_alert4: trip-point4 {
+					temperature = <58000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				msm_therm_alert5: trip-point5 {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				msm-therm-crit {
+					temperature = <72000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&msm_therm_alert0>;
+					cooling-device = <&cpu4 5 5>,
+						 <&cpu5 5 5>,
+						 <&cpu6 5 5>,
+						 <&cpu7 5 5>;
+				};
+
+				map1 {
+					trip = <&msm_therm_alert1>;
+					cooling-device = <&gpu 1 1>;
+				};
+
+				map2 {
+					trip = <&msm_therm_alert2>;
+					cooling-device = <&cpu4 7 7>,
+						 <&cpu5 7 7>,
+						 <&cpu6 7 7>,
+						 <&cpu7 7 7>;
+				};
+
+				map3 {
+					trip = <&msm_therm_alert3>;
+					cooling-device = <&cpu0 3 3>,
+						 <&cpu1 3 3>,
+						 <&cpu2 3 3>,
+						 <&cpu3 3 3>;
+				};
+
+				map4 {
+					trip = <&msm_therm_alert3>;
+					cooling-device = <&gpu 3 3>;
+				};
+
+				map5 {
+					trip = <&msm_therm_alert4>;
+					cooling-device = <&cpu4 8 8>,
+						 <&cpu5 8 8>,
+						 <&cpu6 8 8>,
+						 <&cpu7 8 8>;
+				};
+
+				map6 {
+					trip = <&msm_therm_alert5>;
+					cooling-device = <&cpu4 11 11>,
+						 <&cpu5 11 11>,
+						 <&cpu6 11 11>,
+						 <&cpu7 11 11>;
+				};
+
+				map7 {
+					trip = <&msm_therm_alert5>;
+					cooling-device = <&cpu0 4 4>,
+						 <&cpu1 4 4>,
+						 <&cpu2 4 4>,
+						 <&cpu3 4 4>;
+				};
+
+				map8 {
+					trip = <&msm_therm_alert5>;
+					cooling-device = <&gpu 4 4>;
+				};
+			};
+		};
+
+		emmc-therm {
+			polling-delay-passive = <1000>;
+			polling-delay = <1000>;
+			thermal-sensors = <&emmc_therm_sensor>;
+
+			trips {
+				emmc-therm-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		pa-therm0 {
+			polling-delay-passive = <1000>;
+			polling-delay = <1000>;
+			thermal-sensors = <&pa_therm0_sensor>;
+
+			trips {
+				pa-therm0-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+	};
+};

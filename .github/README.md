@@ -7,8 +7,8 @@ Lumia 950 XL, MSM8994. It is a fork of
 documentation is in [README](../README).
 
 Work in progress: Android boots on it with display, touch, GPU, Wi-Fi, CPU
-scaling, audio, sensors, vibration, charging, hardware video decoding, NFC and
-the microSD card. The modem starts and the GPS hears satellites. System suspend
+scaling, audio, sensors, vibration, charging, hardware video decoding and
+encoding, double tap to wake, NFC and the microSD card. The modem starts and the GPS hears satellites. System suspend
 works, but the Wi-Fi drops while the phone sleeps. It needs
 `CONFIG_PCIEPORTBUS=y`: without the port driver the resume hangs on the PCIe
 controller. Cameras, USB host and video out are missing.
@@ -26,11 +26,11 @@ the Lumia and its device tree unless a line says otherwise.
 | CPU and GPU | `3adce9717b4` `93bb09ad66a` `a678c65665e` `694919f702d` `7ded1b5ad72` `66c0c898f95` `d118ba90edf` | frequencies per speed bin, idle states, power figures, GPU levels, interconnect of the clusters | CPR, cpufreq, CCI and cold rail drivers of davigamer987 |
 | Audio | `67f4bbc7900` `8ea4247c0a8` `2c7a766fd07` `8ae49051577` | ADSP power, WCD9330 with its microphones, audio pool | codec and machine drivers of davigamer987 and Android4Lumia950 |
 | Charging and battery | `38b650e9c3d` `7a2a1d09381` `73ba4fc798c` | USB-C current from the UC120, temperature limits, battery gauge ready in 0.25 s instead of 20 | UC120, charger and gauge drivers of Android4Lumia950 |
-| Display | `ddb3f7bc8a3` `d0d32bd1f8c` `4c0864582cc` `e3e207fb196` `8cc57f7bedd` `2810c369427` | brightness range, link speed, end of a frame, low power mode for the always-on display | panel driver of sonic011gamer |
+| Display | `ddb3f7bc8a3` `d0d32bd1f8c` `4c0864582cc` `e3e207fb196` `8cc57f7bedd` `2810c369427` `d06f66859e3` | brightness range, link speed, end of a frame, low power mode for the always-on display, 50 ms less to switch the display on | panel driver of sonic011gamer |
 | Sensors and vibration | `22f29935a1c` `dcc0949ee42` | power of the sensors, drive and brake of the motor | haptics driver of davigamer987 |
 | NFC | `1032dec49b8` `50d38a11948` | `/dev/pn54x` for the PN547 | the interface is the one of the NXP `nq-nci` and `pn54x` drivers |
-| Touch | `8e4509753b9` `19fb7faa288` | double tap to wake | gesture support of davigamer987 |
-| Modem, video codec | `1ee1aa27b13` `9b1fdd28447` | device tree nodes | drivers of davigamer987 and EpicLPer |
+| Touch | `8e4509753b9` `19fb7faa288` `a297474acb9` `cb4569bcf92` `6f93c1c1c8f` `4c9fa11cc4e` | double tap to wake, also with the always-on display; threshold and time between the taps of the 3.10 kernel | gesture support of davigamer987 |
+| Modem, video codec | `1ee1aa27b13` `9b1fdd28447` `f75ab863513` | device tree nodes, H.264 encoder without long-term frames | drivers of davigamer987 and EpicLPer |
 | Temperatures | `0f1987d03f3` | board thermistors and limits | thresholds of the 3.10 build |
 | Camera flash | `4138a99624c` `ea9df5ebe24` | driver of the rear flash, used as a torch so far | registers from the 3.10 driver of hraj9258 |
 | Build | `b49d79aeb63` | CAMSS selects `VIDEOBUF2_VMALLOC` | |

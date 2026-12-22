@@ -8,6 +8,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
@@ -19,8 +20,10 @@
 #include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/power_supply.h>
+#include <linux/regulator/consumer.h>
 #include <linux/spi/spi.h>
 #include <linux/string.h>
+#include <linux/usb/role.h>
 #include <linux/usb/typec.h>
 #include <linux/workqueue.h>
 
@@ -57,6 +60,7 @@
 #define UC120_REG4_D0			0x06
 #define UC120_REG5_D0			0x88
 #define UC120_REG5_PWR_SRC		BIT(0)
+#define UC120_REG5_DFP			BIT(2)
 #define UC120_REG5_VCONN		BIT(5)
 #define UC120_REG5_VBUS			BIT(6)
 #define UC120_REG5_READBACK		GENMASK(4, 3)
@@ -66,6 +70,7 @@
 #define UC120_FW_NAME			"lattice/ice5lp_2k_cal.bin"
 #define UC120_SPI_RETRIES		3
 #define UC120_CC_DEBOUNCE_MS		150
+#define UC120_VCONN_ON_MS		100
 
 struct uc120 {
 	struct spi_device *spi;
@@ -76,6 +81,11 @@ struct uc120 {
 	struct gpio_desc *orient_gpio;
 	struct power_supply *usb_psy;
 	const char *usb_psy_name;
+	struct regulator *vbus;
+	struct regulator *vconn;
+	struct usb_role_switch *role_sw;
+	bool vbus_on;
+	bool vconn_on;
 	u8 last_state;
 	u8 last_cur;
 	u8 last_reverse;
@@ -270,6 +280,20 @@ static int uc120_set_vconn(struct uc120 *uc, bool enable)
 	return ret;
 }
 
+static int uc120_set_dfp(struct uc120 *uc, bool dfp)
+{
+	u8 val = dfp ? (uc->reg5 | UC120_REG5_DFP) :
+		       (uc->reg5 & ~UC120_REG5_DFP);
+	int ret;
+
+	if (val == uc->reg5)
+		return 0;
+	ret = uc120_write8(uc, UC120_REG_5, val);
+	if (!ret)
+		uc->reg5 = val;
+	return ret;
+}
+
 static int uc120_set_pwr_src(struct uc120 *uc, bool source)
 {
 	u8 val = source ? (uc->reg5 | UC120_REG5_PWR_SRC) :
@@ -282,6 +306,56 @@ static int uc120_set_pwr_src(struct uc120 *uc, bool source)
 	if (!ret)
 		uc->reg5 = val;
 	return ret;
+}
+
+static void uc120_supply(struct uc120 *uc, struct regulator *reg, bool *state,
+			 bool on)
+{
+	int ret;
+
+	if (!reg || *state == on)
+		return;
+	ret = on ? regulator_enable(reg) : regulator_disable(reg);
+	if (ret) {
+		dev_err(&uc->spi->dev, "%s supply %s failed: %d\n",
+			reg == uc->vbus ? "VBUS" : "VCONN", on ? "on" : "off",
+			ret);
+		return;
+	}
+	*state = on;
+}
+
+static void uc120_set_data_role(struct uc120 *uc, enum typec_data_role role)
+{
+	int ret;
+
+	ret = usb_role_switch_set_role(uc->role_sw, role == TYPEC_HOST ?
+				       USB_ROLE_HOST : USB_ROLE_DEVICE);
+	if (ret)
+		dev_err(&uc->spi->dev, "USB role switch failed: %d\n", ret);
+	if (uc->port)
+		typec_set_data_role(uc->port, role);
+}
+
+/* A sink is attached: VCONN first, then VBUS with the host role */
+static void uc120_source_on(struct uc120 *uc)
+{
+	uc120_supply(uc, uc->vconn, &uc->vconn_on, true);
+	uc120_set_vconn(uc, true);
+	uc120_set_pwr_src(uc, true);
+	if (uc->vbus && !uc->vbus_on)
+		msleep(UC120_VCONN_ON_MS);
+	uc120_supply(uc, uc->vbus, &uc->vbus_on, true);
+	uc120_set_dfp(uc, true);
+}
+
+static void uc120_source_off(struct uc120 *uc)
+{
+	uc120_supply(uc, uc->vbus, &uc->vbus_on, false);
+	uc120_set_vconn(uc, false);
+	uc120_supply(uc, uc->vconn, &uc->vconn_on, false);
+	uc120_set_pwr_src(uc, false);
+	uc120_set_dfp(uc, false);
 }
 
 static void uc120_unregister_partner(struct uc120 *uc)
@@ -322,7 +396,6 @@ static void uc120_apply_state(struct uc120 *uc, u8 state, u8 cur, bool reverse)
 		uc120_unregister_partner(uc);
 		if (uc->port) {
 			typec_set_pwr_role(uc->port, TYPEC_SINK);
-			typec_set_data_role(uc->port, TYPEC_DEVICE);
 			typec_set_pwr_opmode(uc->port, TYPEC_PWR_MODE_USB);
 			typec_set_orientation(uc->port, TYPEC_ORIENTATION_NONE);
 		}
@@ -330,8 +403,8 @@ static void uc120_apply_state(struct uc120 *uc, u8 state, u8 cur, bool reverse)
 		uc120_pd_enable(uc, false);
 		uc120_set_charger_icl(uc, 0);
 		uc120_reg4_unk1(uc, true);
-		uc120_set_vconn(uc, false);
-		uc120_set_pwr_src(uc, false);
+		uc120_source_off(uc);
+		uc120_set_data_role(uc, TYPEC_DEVICE);
 		return;
 	case UC120_STATE_UFP:
 	case UC120_STATE_PWR_ACC:
@@ -351,9 +424,13 @@ static void uc120_apply_state(struct uc120 *uc, u8 state, u8 cur, bool reverse)
 		return;
 	}
 
-	if (dfp || state == UC120_STATE_PWR_ACC) {
+	if (dfp) {
+		uc120_source_on(uc);
+	} else if (state == UC120_STATE_PWR_ACC) {
 		uc120_set_vconn(uc, true);
 		uc120_set_pwr_src(uc, true);
+	} else {
+		uc120_source_off(uc);
 	}
 
 	uc120_set_orientation(uc, reverse);
@@ -362,10 +439,10 @@ static void uc120_apply_state(struct uc120 *uc, u8 state, u8 cur, bool reverse)
 		uc120_register_partner(uc, acc);
 
 	if (uc->port) {
-		typec_set_pwr_role(uc->port, sink ? TYPEC_SINK : TYPEC_SOURCE);
-		typec_set_data_role(uc->port, sink ? TYPEC_DEVICE : TYPEC_HOST);
+		typec_set_pwr_role(uc->port, dfp ? TYPEC_SOURCE : TYPEC_SINK);
 		typec_set_pwr_opmode(uc->port, uc120_opmode(cur));
 	}
+	uc120_set_data_role(uc, dfp ? TYPEC_HOST : TYPEC_DEVICE);
 
 	uc120_reg4_unk1(uc, false);
 	if (sink) {
@@ -527,7 +604,8 @@ static void uc120_vbus_from_psy(struct uc120 *uc)
 		if (psy)
 			uc->usb_psy = psy;
 	}
-	if (!psy)
+	/* Our own VBUS is not a charger */
+	if (!psy || uc->vbus_on)
 		return;
 	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_PRESENT, &val))
 		return;
@@ -717,6 +795,27 @@ static int uc120_probe(struct spi_device *spi)
 
 	uc->pd_disable = fwnode_property_read_bool(connector, "pd-disable");
 
+	uc->vbus = devm_regulator_get_optional(dev, "vbus");
+	if (IS_ERR(uc->vbus)) {
+		ret = PTR_ERR(uc->vbus);
+		if (ret != -ENODEV)
+			goto err_put;
+		uc->vbus = NULL;
+	}
+	uc->vconn = devm_regulator_get_optional(dev, "vconn");
+	if (IS_ERR(uc->vconn)) {
+		ret = PTR_ERR(uc->vconn);
+		if (ret != -ENODEV)
+			goto err_put;
+		uc->vconn = NULL;
+	}
+	uc->role_sw = fwnode_usb_role_switch_get(connector);
+	if (IS_ERR(uc->role_sw)) {
+		ret = PTR_ERR(uc->role_sw);
+		uc->role_sw = NULL;
+		goto err_put;
+	}
+
 	ret = typec_get_fw_cap(&uc->cap, connector);
 	if (ret)
 		goto err_put;
@@ -774,8 +873,10 @@ static int uc120_probe(struct spi_device *spi)
 err_port:
 	cancel_delayed_work_sync(&uc->pd_en_work);
 	cancel_delayed_work_sync(&uc->vbus_off_work);
+	uc120_source_off(uc);
 	typec_unregister_port(uc->port);
 err_put:
+	usb_role_switch_put(uc->role_sw);
 	fwnode_handle_put(connector);
 	return ret;
 }
@@ -791,11 +892,42 @@ static void uc120_remove(struct spi_device *spi)
 	uc120_write8(uc, UC120_REG_4, uc->reg4);
 	uc120_set_charger_icl(uc, 0);
 	uc120_unregister_partner(uc);
+	uc120_source_off(uc);
 	mutex_unlock(&uc->lock);
+	usb_role_switch_put(uc->role_sw);
 	typec_unregister_port(uc->port);
 	if (uc->usb_psy)
 		power_supply_put(uc->usb_psy);
 }
+
+/*
+ * The interrupt is an edge: one that comes while the SPI controller sleeps
+ * could not be served and the line would stay low for good. Keep it off in
+ * system sleep and read the state again afterwards.
+ */
+static int uc120_suspend(struct device *dev)
+{
+	struct uc120 *uc = dev_get_drvdata(dev);
+
+	disable_irq(uc->spi->irq);
+	return 0;
+}
+
+static int uc120_resume(struct device *dev)
+{
+	struct uc120 *uc = dev_get_drvdata(dev);
+	int ret;
+
+	mutex_lock(&uc->lock);
+	ret = uc120_sync(uc, true);
+	mutex_unlock(&uc->lock);
+	if (ret)
+		dev_err(dev, "no CC state after sleep: %d\n", ret);
+	enable_irq(uc->spi->irq);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(uc120_pm_ops, uc120_suspend, uc120_resume);
 
 static const struct of_device_id uc120_of_match[] = {
 	{ .compatible = "lattice,uc120" },
@@ -809,6 +941,7 @@ static struct spi_driver uc120_driver = {
 	.driver = {
 		.name = "uc120",
 		.of_match_table = uc120_of_match,
+		.pm = pm_sleep_ptr(&uc120_pm_ops),
 	},
 };
 module_spi_driver(uc120_driver);

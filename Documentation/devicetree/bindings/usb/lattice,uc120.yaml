@@ -42,6 +42,12 @@ properties:
     description: SuperSpeed polarity (HD3SS460 AMSEL/SS_POL). High is
       reverse orientation (ACPI Register 7 polarity bit).
 
+  vbus-supply:
+    description: 5 V output on VBUS for an attached accessory.
+
+  vconn-supply:
+    description: 5 V supply of VCONN.
+
   connector:
     type: object
     $ref: /schemas/connector/usb-connector.yaml#

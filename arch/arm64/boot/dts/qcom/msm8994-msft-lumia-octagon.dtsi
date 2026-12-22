@@ -618,6 +618,8 @@
 		pinctrl-0 = <&uc120_int_default>;
 		usb-psy-name = "qcom-smbchg-usb";
 		orientation-gpios = <&pmi8994_gpios 8 GPIO_ACTIVE_HIGH>;
+		vbus-supply = <&otg_vbus>;
+		vconn-supply = <&vreg_bst_5p0>;
 
 		connector {
 			compatible = "usb-c-connector";
@@ -627,6 +629,12 @@
 			try-power-role = "sink";
 			data-role = "dual";
 			typec-power-opmode = "default";
+
+			port {
+				uc120_hs: endpoint {
+					remote-endpoint = <&usb3_role_switch>;
+				};
+			};
 		};
 	};
 };
@@ -744,6 +752,11 @@
 
 &pmi8994_smbchg {
 	status = "okay";
+
+	otg_vbus: otg-vbus {
+		regulator-name = "otg-vbus";
+		vin-supply = <&vreg_bst_5p0>;
+	};
 };
 
 &usb3 {
@@ -753,7 +766,8 @@
 	reg-names = "qscratch", "tcsr";
 
 	/* HS PHY tuning and PLL btune, as the 3.10 device tree sets them */
-	qcom,hsphy-init = <0xd191a4>;
+	qcom,hsphy-init = <0xd1d9a4>;
+	qcom,hsphy-init-host = <0xd191a4>;
 	qcom,set-pllbtune;
 
 	/* Reset the core and the HS PHY before setting them up, as the vendor glue does */
@@ -780,12 +794,21 @@
 };
 
 &usb3_dwc3 {
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
 	usb-psy-name = "qcom-smbchg-usb";
 	/*
 	 * The gadget cannot bring the link out of L1: replies stay queued
 	 * until the host sends something (adb is stuck offline).
 	 */
 	snps,usb2-gadget-lpm-disable;
+
+	port {
+		usb3_role_switch: endpoint {
+			remote-endpoint = <&uc120_hs>;
+		};
+	};
 };
 
 &pmi8994_gpios {
@@ -1123,6 +1146,7 @@
 
 		vdd_s1-supply = <&vph_pwr>;
 		vdd_bst_byp-supply = <&vph_pwr>;
+		vdd_bst-supply = <&vph_pwr>;
 
 		vreg_s1b_1p0: s1 {
 			regulator-min-microvolt = <1025000>;
@@ -1135,6 +1159,9 @@
 			regulator-min-microvolt = <3300000>;
 			regulator-max-microvolt = <3300000>;
 		};
+
+		/* 5 V for USB-C accessories: VBUS (through the charger) and VCONN */
+		vreg_bst_5p0: boost { };
 	};
 };
 

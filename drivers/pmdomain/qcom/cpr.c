@@ -761,6 +761,10 @@ static int cpr_set_performance_state(struct generic_pm_domain *domain,
 
 	guard(mutex)(&drv->lock);
 
+	/* The corners are set up once the CPU device has attached */
+	if (!drv->corners)
+		return -EAGAIN;
+
 	dev_dbg(drv->dev, "%s: setting perf state: %u (prev state: %u)\n",
 		__func__, state, cpr_get_cur_perf_state(drv));
 
@@ -1071,6 +1075,44 @@ static unsigned long cpr_get_opp_hz_for_req(struct dev_pm_opp *ref,
 	return 0;
 }
 
+/*
+ * qcom,opp-voltage-limits-microvolt = <floor ceiling>, both rounded inwards to
+ * the regulator step
+ */
+static void cpr_apply_corner_limits(struct cpr_drv *drv, int level,
+				    struct corner *corner)
+{
+	struct device_node *np;
+	struct dev_pm_opp *opp;
+	u32 lim[2];
+	int ret, step;
+
+	opp = dev_pm_opp_find_level_exact(&drv->pd.dev, level);
+	if (IS_ERR(opp))
+		return;
+	np = dev_pm_opp_get_of_node(opp);
+	dev_pm_opp_put(opp);
+	if (!np)
+		return;
+
+	ret = of_property_read_u32_array(np, "qcom,opp-voltage-limits-microvolt",
+					 lim, 2);
+	of_node_put(np);
+	if (ret)
+		return;
+
+	step = cpr_get_step_uV(drv);
+	if (step) {
+		lim[0] = roundup(lim[0], step);
+		lim[1] = rounddown(lim[1], step);
+	}
+
+	corner->max_uV = min_t(int, corner->max_uV, lim[1]);
+	corner->min_uV = min_t(int, lim[0], corner->max_uV);
+	corner->uV = clamp(corner->uV, corner->min_uV, corner->max_uV);
+	corner->last_uV = corner->uV;
+}
+
 static int cpr_corner_init(struct cpr_drv *drv)
 {
 	const struct cpr_desc *desc = drv->desc;
@@ -1213,6 +1255,8 @@ static int cpr_corner_init(struct cpr_drv *drv)
 			corner->max_uV = corner->uV;
 		else if (desc->reduce_to_fuse_uV && fuse->uV < corner->max_uV)
 			corner->max_uV = max(corner->min_uV, fuse->uV);
+
+		cpr_apply_corner_limits(drv, i + 1, corner);
 
 		dev_dbg(drv->dev, "corner %d: [%d %d %d] quot %d\n", i,
 			corner->min_uV, corner->uV, corner->max_uV,
@@ -1571,6 +1615,14 @@ static int cpr_pd_attach_dev(struct generic_pm_domain *domain,
 	 * additional initialization when further CPUs get attached.
 	 */
 	if (drv->attached_cpu_dev)
+		return 0;
+
+	/*
+	 * Other consumers, such as the CCI, only vote for a level. A CPU
+	 * may be attached through a virtual genpd device, which carries the
+	 * CPU's node.
+	 */
+	if (!dev->of_node || !of_node_is_type(dev->of_node, "cpu"))
 		return 0;
 
 	/*

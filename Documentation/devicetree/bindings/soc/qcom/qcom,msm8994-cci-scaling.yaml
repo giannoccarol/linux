@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/qcom/qcom,msm8994-cci-scaling.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm MSM8994 CCI clock scaling
+
+maintainers:
+  - Bjorn Andersson <andersson@kernel.org>
+
+description:
+  The CCI runs at the highest rate that the current frequencies of the CPU
+  clusters map to, and votes on the power domain of the rail it shares with
+  the Cortex-A53 cluster for the level its rate needs.
+
+properties:
+  compatible:
+    const: qcom,msm8994-cci-scaling
+
+  clocks:
+    maxItems: 1
+
+  power-domains:
+    maxItems: 1
+
+  qcom,cpus:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: A CPU of each cluster, whose frequency the CCI follows.
+    minItems: 1
+    maxItems: 2
+
+  qcom,cci-levels:
+    $ref: /schemas/types.yaml#/definitions/uint32-matrix
+    description: Pairs of CCI rate in kHz and power domain level.
+
+patternProperties:
+  "^qcom,cpu[0-9]+-cci-map$":
+    $ref: /schemas/types.yaml#/definitions/uint32-matrix
+    description:
+      Pairs of CPU frequency and CCI rate in kHz; a CPU frequency takes the
+      CCI rate of the first entry at or above it.
+
+required:
+  - compatible
+  - clocks
+  - power-domains
+  - qcom,cpus
+  - qcom,cci-levels
+
+additionalProperties: false

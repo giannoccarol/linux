@@ -1089,7 +1089,7 @@
 &pm8994_spmi_regulators {
 	/* VDD_APC0: Cortex-A53 cluster and CCI */
 	vdd_apc0: s8 {
-		regulator-min-microvolt = <1000000>;
+		regulator-min-microvolt = <620000>;
 		regulator-max-microvolt = <1180000>;
 		regulator-always-on;
 		regulator-boot-on;
@@ -1097,7 +1097,7 @@
 
 	/* VDD_APC1: Cortex-A57 cluster, S11 leads S9 and S10 */
 	vdd_apc1: s11 {
-		regulator-min-microvolt = <700000>;
+		regulator-min-microvolt = <620000>;
 		regulator-max-microvolt = <1225000>;
 		regulator-always-on;
 		regulator-boot-on;
@@ -1189,7 +1189,7 @@
 			trips {
 				cpu0_alert0: trip-point0 {
 					temperature = <85000>;
-					hysteresis = <5000>;
+					hysteresis = <30000>;
 					type = "passive";
 				};
 
@@ -1219,7 +1219,7 @@
 			trips {
 				cpu1_alert0: trip-point0 {
 					temperature = <85000>;
-					hysteresis = <5000>;
+					hysteresis = <30000>;
 					type = "passive";
 				};
 
@@ -1249,7 +1249,7 @@
 			trips {
 				cpu2_alert0: trip-point0 {
 					temperature = <85000>;
-					hysteresis = <5000>;
+					hysteresis = <30000>;
 					type = "passive";
 				};
 
@@ -1279,7 +1279,7 @@
 			trips {
 				cpu3_alert0: trip-point0 {
 					temperature = <85000>;
-					hysteresis = <5000>;
+					hysteresis = <30000>;
 					type = "passive";
 				};
 
@@ -1309,13 +1309,13 @@
 			trips {
 				cpu4_alert0: trip-point0 {
 					temperature = <85000>;
-					hysteresis = <5000>;
+					hysteresis = <30000>;
 					type = "passive";
 				};
 
 				cpu4_alert1: trip-point1 {
 					temperature = <95000>;
-					hysteresis = <5000>;
+					hysteresis = <10000>;
 					type = "passive";
 				};
 
@@ -1353,13 +1353,13 @@
 			trips {
 				cpu5_alert0: trip-point0 {
 					temperature = <85000>;
-					hysteresis = <5000>;
+					hysteresis = <30000>;
 					type = "passive";
 				};
 
 				cpu5_alert1: trip-point1 {
 					temperature = <95000>;
-					hysteresis = <5000>;
+					hysteresis = <10000>;
 					type = "passive";
 				};
 
@@ -1397,13 +1397,13 @@
 			trips {
 				cpu6_alert0: trip-point0 {
 					temperature = <85000>;
-					hysteresis = <5000>;
+					hysteresis = <30000>;
 					type = "passive";
 				};
 
 				cpu6_alert1: trip-point1 {
 					temperature = <95000>;
-					hysteresis = <5000>;
+					hysteresis = <10000>;
 					type = "passive";
 				};
 
@@ -1441,13 +1441,13 @@
 			trips {
 				cpu7_alert0: trip-point0 {
 					temperature = <85000>;
-					hysteresis = <5000>;
+					hysteresis = <30000>;
 					type = "passive";
 				};
 
 				cpu7_alert1: trip-point1 {
 					temperature = <95000>;
-					hysteresis = <5000>;
+					hysteresis = <10000>;
 					type = "passive";
 				};
 
@@ -1485,7 +1485,7 @@
 			trips {
 				popmem_alert0: trip-point0 {
 					temperature = <80000>;
-					hysteresis = <5000>;
+					hysteresis = <25000>;
 					type = "passive";
 				};
 
@@ -1515,7 +1515,7 @@
 			trips {
 				gpu_alert0: trip-point0 {
 					temperature = <85000>;
-					hysteresis = <5000>;
+					hysteresis = <30000>;
 					type = "passive";
 				};
 
@@ -2329,6 +2329,50 @@
 		io-channel-names = "sensor-channel";
 	};
 
+	/*
+	 * CCI rate for each cluster frequency (kHz), as the stock cci-cpufreq
+	 * tables, and the Cortex-A53 rail level each CCI rate needs
+	 */
+	cci-scaling {
+		compatible = "qcom,msm8994-cci-scaling";
+		clocks = <&cpucc 2>;
+		power-domains = <&apc0_cpr>;
+		qcom,cpus = <0 4>;
+		qcom,cpu0-cci-map = <384000 300000>, <460800 300000>,
+				    <672000 384000>, <768000 384000>,
+				    <864000 537600>, <960000 600000>,
+				    <1248000 729600>, <1344000 787200>,
+				    <1478400 787200>, <1555200 787200>;
+		qcom,cpu4-cci-map = <384000 300000>, <480000 300000>,
+				    <633600 384000>, <768000 537600>,
+				    <864000 600000>, <960000 600000>,
+				    <1248000 729600>, <1344000 729600>,
+				    <1440000 729600>, <1536000 787200>,
+				    <1632000 787200>, <1728000 787200>,
+				    <1766400 787200>;
+		qcom,cci-levels = <300000 3>, <384000 3>, <537600 5>,
+				  <600000 7>, <729600 8>, <787200 9>;
+	};
+
+	/*
+	 * Below 5 C on any tsens sensor, hold CX and GFX at nominal and MX at
+	 * SVS until all are above 10 C (stock vdd restriction).
+	 */
+	cold-rail-floor {
+		compatible = "qcom,cold-rail-floor";
+		power-domains = <&rpmpd MSM8994_VDDCX>,
+				<&rpmpd MSM8994_VDDMX>,
+				<&rpmpd MSM8994_VDDGFX>;
+		power-domain-names = "cx", "mx", "gfx";
+		qcom,floor-levels = <4 2 4>;
+		qcom,thermal-zones = "cpu0-thermal", "cpu1-thermal", "cpu2-thermal",
+				     "cpu3-thermal", "cpu4-thermal", "cpu5-thermal",
+				     "cpu6-thermal", "cpu7-thermal", "gpu-thermal",
+				     "popmem-thermal";
+		qcom,trigger-millicelsius = <5000>;
+		qcom,release-millicelsius = <10000>;
+	};
+
 	quiet_therm_sensor: thermal-sensor-quiet {
 		compatible = "generic-adc-thermal";
 		#thermal-sensor-cells = <0>;
@@ -2407,4 +2451,98 @@
 			};
 		};
 	};
+};
+
+/* Cortex-A53 voltage floor and ceiling per frequency */
+&apc0_cpr_opp1 {
+	qcom,opp-voltage-limits-microvolt = <655000 725000>;	/* 384 MHz */
+};
+
+&apc0_cpr_opp2 {
+	qcom,opp-voltage-limits-microvolt = <655000 725000>;	/* 460.8 MHz */
+};
+
+&apc0_cpr_opp3 {
+	qcom,opp-voltage-limits-microvolt = <750000 765000>;	/* 672 MHz */
+};
+
+&apc0_cpr_opp4 {
+	qcom,opp-voltage-limits-microvolt = <758000 795000>;	/* 768 MHz */
+};
+
+&apc0_cpr_opp5 {
+	qcom,opp-voltage-limits-microvolt = <774800 805000>;	/* 864 MHz */
+};
+
+&apc0_cpr_opp6 {
+	qcom,opp-voltage-limits-microvolt = <778000 815000>;	/* 960 MHz */
+};
+
+&apc0_cpr_opp7 {
+	qcom,opp-voltage-limits-microvolt = <870000 920000>;	/* 1248 MHz */
+};
+
+&apc0_cpr_opp8 {
+	qcom,opp-voltage-limits-microvolt = <915000 965000>;	/* 1344 MHz */
+};
+
+&apc0_cpr_opp9 {
+	qcom,opp-voltage-limits-microvolt = <925000 975000>;	/* 1478.4 MHz */
+};
+
+&apc0_cpr_opp10 {
+	qcom,opp-voltage-limits-microvolt = <978000 985000>;	/* 1555.2 MHz */
+};
+
+/* Cortex-A57 voltage floor and ceiling per frequency */
+&apc1_cpr_opp1 {
+	qcom,opp-voltage-limits-microvolt = <685000 725000>;	/* 384 MHz */
+};
+
+&apc1_cpr_opp2 {
+	qcom,opp-voltage-limits-microvolt = <685000 725000>;	/* 480 MHz */
+};
+
+&apc1_cpr_opp3 {
+	qcom,opp-voltage-limits-microvolt = <700000 735000>;	/* 633.6 MHz */
+};
+
+&apc1_cpr_opp4 {
+	qcom,opp-voltage-limits-microvolt = <725000 750000>;	/* 768 MHz */
+};
+
+&apc1_cpr_opp5 {
+	qcom,opp-voltage-limits-microvolt = <735000 760000>;	/* 864 MHz */
+};
+
+&apc1_cpr_opp6 {
+	qcom,opp-voltage-limits-microvolt = <745000 772000>;	/* 960 MHz */
+};
+
+&apc1_cpr_opp7 {
+	qcom,opp-voltage-limits-microvolt = <770000 840000>;	/* 1248 MHz */
+};
+
+&apc1_cpr_opp8 {
+	qcom,opp-voltage-limits-microvolt = <780000 860000>;	/* 1344 MHz */
+};
+
+&apc1_cpr_opp9 {
+	qcom,opp-voltage-limits-microvolt = <790000 880000>;	/* 1440 MHz */
+};
+
+&apc1_cpr_opp10 {
+	qcom,opp-voltage-limits-microvolt = <820000 915000>;	/* 1536 MHz */
+};
+
+&apc1_cpr_opp11 {
+	qcom,opp-voltage-limits-microvolt = <855000 925000>;	/* 1632 MHz */
+};
+
+&apc1_cpr_opp12 {
+	qcom,opp-voltage-limits-microvolt = <885000 945000>;	/* 1728 MHz */
+};
+
+&apc1_cpr_opp13 {
+	qcom,opp-voltage-limits-microvolt = <925000 955000>;	/* 1766.4 MHz */
 };

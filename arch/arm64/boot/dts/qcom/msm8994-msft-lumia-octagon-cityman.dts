@@ -1286,3 +1286,171 @@
 		qcom,release-millicelsius = <10000>;
 	};
 };
+
+/*
+ * Rear: "Carrera" module, Sony IMX230 on CSIPHY0 with its lanes crossed.
+ * Front: "Ducati" module, ST VS6955 on CSIPHY2. The clock lane of the PHY is
+ * always its lane 1.
+ */
+&camss {
+	vdda-supply = <&vreg_l2a_1p25>;
+	status = "okay";
+
+	ports {
+		port@0 {
+			reg = <0>;
+
+			csiphy0_ep: endpoint {
+				data-lanes = <3 2 4 0>;
+				remote-endpoint = <&imx230_ep>;
+			};
+		};
+
+		port@2 {
+			reg = <2>;
+
+			csiphy2_ep: endpoint {
+				data-lanes = <0 2>;
+				/* 45 to 105 work, the usual 131 does not */
+				qcom,hs-settle-ns = <75>;
+				remote-endpoint = <&vs6955_ep>;
+			};
+		};
+	};
+};
+
+&cci_i2c0 {
+	camera@10 {
+		compatible = "st,vs6955";
+		reg = <0x10>;
+
+		clocks = <&mmcc CAMSS_MCLK2_CLK>;
+		assigned-clocks = <&mmcc CAMSS_MCLK2_CLK>;
+		assigned-clock-rates = <9600000>;
+
+		reset-gpios = <&tlmm 104 GPIO_ACTIVE_LOW>;
+		standby-gpios = <&tlmm 105 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_front_default>;
+
+		vio-supply = <&vreg_lvs1a_1p8>;
+		vana-supply = <&vreg_l17a_2p7>;
+
+		orientation = <0>;	/* front */
+		rotation = <90>;
+
+		port {
+			vs6955_ep: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <249600000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
+&cci_i2c1 {
+	camera@10 {
+		compatible = "sony,imx230";
+		reg = <0x10>;
+
+		clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		assigned-clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		assigned-clock-rates = <9600000>;
+
+		reset-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_rear_default>;
+
+		vio-supply = <&vreg_lvs1a_1p8>;
+		vana-supply = <&vreg_l29a_2p8>;
+		vdig-supply = <&vreg_l25a_1p1>;
+
+		lens-focus = <&rear_lens>;
+		orientation = <1>;	/* back */
+		rotation = <270>;
+
+		port {
+			imx230_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <595200000>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+
+	rear_lens: lens@3e {
+		compatible = "msft,carrera-lens";
+		reg = <0x3e>;
+
+		clocks = <&mmcc CAMSS_MCLK0_CLK>;
+
+		vaf-supply = <&vreg_l23a_2p8>;
+		vana-supply = <&vreg_l29a_2p8>;
+		vio-supply = <&vreg_lvs1a_1p8>;
+	};
+};
+
+&cpp {
+	status = "okay";
+};
+
+/* The cameras have their own supplies, on only while they work */
+&vreg_l17a_2p7 {
+	/delete-property/ regulator-always-on;
+};
+
+&vreg_l23a_2p8 {
+	/delete-property/ regulator-always-on;
+};
+
+&vreg_l25a_1p1 {
+	/delete-property/ regulator-always-on;
+};
+
+&vreg_l29a_2p8 {
+	/delete-property/ regulator-always-on;
+};
+
+&tlmm {
+	cam_rear_default: cam-rear-default-state {
+		mclk-pins {
+			pins = "gpio13";
+			function = "cam_mclk0";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio92";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		/* The module works with its standby line low */
+		standby-pins {
+			pins = "gpio91";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	cam_front_default: cam-front-default-state {
+		mclk-pins {
+			pins = "gpio15";
+			function = "cam_mclk2";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		ctrl-pins {
+			pins = "gpio104", "gpio105";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};

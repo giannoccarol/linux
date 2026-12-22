@@ -165,10 +165,27 @@ static int dwc3_qcom_select_primary_port(struct dwc3_qcom *qcom)
 	return 0;
 }
 
-static void dwc3_qcom_qscratch_hs_phy_init(struct dwc3_qcom *qcom)
+/* Boards may tune the transmitter differently as a host */
+static void dwc3_qcom_hs_phy_write_params(struct dwc3_qcom *qcom, bool host)
 {
 	void __iomem *base = qcom->qscratch_base;
 	u32 init, reg;
+
+	if ((!host || device_property_read_u32(qcom->dev, "qcom,hsphy-init-host",
+					       &init)) &&
+	    device_property_read_u32(qcom->dev, "qcom,hsphy-init", &init))
+		return;
+
+	reg = readl(base + QSCRATCH_PARAMETER_OVERRIDE_X);
+	reg = (reg & ~0x03ffffff) | (init & 0x03ffffff);
+	writel(reg, base + QSCRATCH_PARAMETER_OVERRIDE_X);
+	readl(base + QSCRATCH_PARAMETER_OVERRIDE_X);
+}
+
+static void dwc3_qcom_qscratch_hs_phy_init(struct dwc3_qcom *qcom)
+{
+	void __iomem *base = qcom->qscratch_base;
+	u32 reg;
 
 	dwc3_qcom_setbits(base, QSCRATCH_HS_PHY_CTRL, USB2_UTMI_CLK_EN |
 			  CLAMP_MPM_DPSE_DMSE_EN_N | RETENABLEN);
@@ -189,12 +206,7 @@ static void dwc3_qcom_qscratch_hs_phy_init(struct dwc3_qcom *qcom)
 	writel(reg, base + QSCRATCH_HS_PHY_CTRL_COMMON);
 	readl(base + QSCRATCH_HS_PHY_CTRL_COMMON);
 
-	if (!device_property_read_u32(qcom->dev, "qcom,hsphy-init", &init)) {
-		reg = readl(base + QSCRATCH_PARAMETER_OVERRIDE_X);
-		reg = (reg & ~0x03ffffff) | (init & 0x03ffffff);
-		writel(reg, base + QSCRATCH_PARAMETER_OVERRIDE_X);
-		readl(base + QSCRATCH_PARAMETER_OVERRIDE_X);
-	}
+	dwc3_qcom_hs_phy_write_params(qcom, qcom->mode == USB_DR_MODE_HOST);
 
 	/* Keep the RAM clocks on when the core gates its own (vendor CGCTL) */
 	dwc3_qcom_setbits(base, 0x28, 0x18);
@@ -259,6 +271,24 @@ static int dwc3_qcom_host_notifier(struct notifier_block *nb,
 
 	return NOTIFY_DONE;
 }
+
+/* With a role switch: the core tells before it changes role */
+static void dwc3_qcom_pre_set_role(struct dwc3 *dwc, enum usb_role role)
+{
+	struct dwc3_qcom *qcom = dev_get_drvdata(dwc->dev->parent);
+	bool host = role == USB_ROLE_HOST;
+
+	qcom->mode = host ? USB_DR_MODE_HOST : USB_DR_MODE_PERIPHERAL;
+	/* No clocks now: resume sets the block up for the mode */
+	if (qcom->is_suspended)
+		return;
+	dwc3_qcom_hs_phy_write_params(qcom, host);
+	dwc3_qcom_vbus_override_enable(qcom, !host);
+}
+
+static const struct dwc3_glue_ops dwc3_qcom_glue_ops = {
+	.pre_set_role = dwc3_qcom_pre_set_role,
+};
 
 static int dwc3_qcom_register_extcon(struct dwc3_qcom *qcom)
 {
@@ -851,6 +881,7 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	struct device_node	*np = pdev->dev.of_node;
 	struct device		*dev = &pdev->dev;
 	struct dwc3_qcom	*qcom;
+	struct dwc3		*dwc;
 	int			ret, i;
 	bool			ignore_pipe_clk;
 	bool			wakeup_source;
@@ -934,6 +965,11 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	/* enable vbus override for device mode */
 	if (qcom->mode != USB_DR_MODE_HOST)
 		dwc3_qcom_vbus_override_enable(qcom, true);
+
+	/* FIXME: same layering violation as dwc3_qcom_is_host() */
+	dwc = platform_get_drvdata(qcom->dwc3);
+	if (qcom->qscratch_hs_phy && qcom->mode == USB_DR_MODE_OTG && dwc)
+		dwc->glue_ops = &dwc3_qcom_glue_ops;
 
 	/* register extcon to override sw_vbus on Vbus change later */
 	ret = dwc3_qcom_register_extcon(qcom);

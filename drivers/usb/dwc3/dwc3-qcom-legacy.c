@@ -528,7 +528,8 @@ static void dwc3_qcom_enable_interrupts(struct dwc3_qcom *qcom)
 		dwc3_qcom_enable_port_interrupts(&qcom->ports[i]);
 }
 
-static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
+static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup,
+			     bool system_sleep)
 {
 	u32 val;
 	int i, ret;
@@ -540,6 +541,16 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 		val = readl(qcom->qscratch_base + pwr_evnt_irq_stat_reg[i]);
 		if (!(val & PWR_EVNT_LPM_IN_L2_MASK))
 			dev_err(qcom->dev, "port-%d HS-PHY not in L2\n", i + 1);
+	}
+
+	/*
+	 * With a cable in, the MSM8994 HS PHY does not reach L2 and the core
+	 * keeps its AXI clock busy, so the clock never stops. Resume resets the
+	 * block and sets it up again anyway: hold it in reset until then.
+	 */
+	if (system_sleep && qcom->qscratch_hs_phy) {
+		reset_control_assert(qcom->resets);
+		usleep_range(1000, 1200);
 	}
 
 	for (i = qcom->num_clocks - 1; i >= 0; i--)
@@ -984,7 +995,7 @@ static int __maybe_unused dwc3_qcom_pm_suspend(struct device *dev)
 	bool wakeup = device_may_wakeup(dev);
 	int ret;
 
-	ret = dwc3_qcom_suspend(qcom, wakeup);
+	ret = dwc3_qcom_suspend(qcom, wakeup, true);
 	if (ret)
 		return ret;
 
@@ -1034,7 +1045,7 @@ static int __maybe_unused dwc3_qcom_runtime_suspend(struct device *dev)
 {
 	struct dwc3_qcom *qcom = dev_get_drvdata(dev);
 
-	return dwc3_qcom_suspend(qcom, true);
+	return dwc3_qcom_suspend(qcom, true, false);
 }
 
 static int __maybe_unused dwc3_qcom_runtime_resume(struct device *dev)

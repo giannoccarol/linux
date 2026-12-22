@@ -103,6 +103,11 @@
 	status = "okay";
 };
 
+/* The double tap gesture is armed while the panel is off */
+&touchscreen {
+	panel = <&panel>;
+};
+
 &mdss {
 	status = "okay";
 };
@@ -125,7 +130,7 @@
 	qcom,sync-dual-dsi;
 	qcom,master-dsi;
 
-	panel@0 {
+	panel: panel@0 {
 		compatible = "samsung,ams567dj06";
 		reg = <0>;
 

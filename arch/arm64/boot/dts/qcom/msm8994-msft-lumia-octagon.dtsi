@@ -400,7 +400,7 @@
 &blsp1_i2c1 {
 	status = "okay";
 
-	rmi4-i2c-dev@4b {
+	touchscreen: rmi4-i2c-dev@4b {
 		compatible = "syna,rmi4-i2c";
 		reg = <0x4b>;
 		#address-cells = <1>;

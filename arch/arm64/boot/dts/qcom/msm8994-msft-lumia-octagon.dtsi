@@ -1296,3 +1296,9 @@
 		input-enable;
 	};
 };
+
+&venus {
+	memory-region = <&venus_mem>;
+	firmware-name = "venus.mbn";
+	status = "okay";
+};

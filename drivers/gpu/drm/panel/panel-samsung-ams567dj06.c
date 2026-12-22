@@ -310,6 +310,8 @@ ams567dj06_create_backlight(struct ams567dj06 *ctx)
 	struct device *dev = &ctx->dsi[0]->dev;
 	const struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
+		/* as the vendor build uses it: no curve on top of the level */
+		.scale = BACKLIGHT_SCALE_LINEAR,
 		.brightness = 128,
 		.max_brightness = 255,
 	};

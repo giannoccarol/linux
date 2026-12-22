@@ -32,7 +32,7 @@
 #include "msm_gem.h"
 #include "phy/dsi_phy.h"
 
-#define DSI_RESET_TOGGLE_DELAY_MS 20
+#define DSI_RESET_TOGGLE_DELAY_US 1000
 
 static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc_config *dsc);
 
@@ -1159,7 +1159,8 @@ static void dsi_sw_reset(struct msm_dsi_host *msm_host)
 
 	/* dsi controller can only be reset while clocks are running */
 	dsi_write(msm_host, REG_DSI_RESET, 1);
-	msleep(DSI_RESET_TOGGLE_DELAY_MS); /* make sure reset happen */
+	/* make sure reset happen */
+	usleep_range(DSI_RESET_TOGGLE_DELAY_US, DSI_RESET_TOGGLE_DELAY_US + 100);
 	dsi_write(msm_host, REG_DSI_RESET, 0);
 	wmb(); /* controller out of reset */
 

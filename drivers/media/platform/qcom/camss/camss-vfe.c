@@ -21,6 +21,7 @@
 #include <media/media-entity.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-event.h>
+#include <media/v4l2-rect.h>
 #include <media/v4l2-subdev.h>
 
 #include "camss-vfe.h"
@@ -1779,6 +1780,51 @@ static int vfe_get_selection(struct v4l2_subdev *sd,
 		default:
 			return -EINVAL;
 		}
+
+	return 0;
+}
+
+/*
+ * vfe_zoom - Change the part of the frame that fills the images of a line
+ * @line: VFE line
+ * @width: width to scale the frame to
+ * @height: height to scale the frame to
+ * @left: left edge of the images in the scaled frame
+ * @top: top edge of the images in the scaled frame
+ *
+ * The images keep their size, so this also works on a running line, whose
+ * scaler and crop change together with the next register update.
+ *
+ * Return -EINVAL when the images would not fit, or zero
+ */
+int vfe_zoom(struct vfe_line *line, u32 width, u32 height, u32 left, u32 top)
+{
+	struct vfe_device *vfe = to_vfe(line);
+	struct v4l2_rect compose = { .width = width, .height = height };
+	struct v4l2_rect crop = line->crop;
+	unsigned long flags;
+
+	vfe_try_compose(line, NULL, &compose, V4L2_SUBDEV_FORMAT_ACTIVE);
+	/* Chroma is subsampled */
+	if (compose.width != width || compose.height != height ||
+	    ((left | top) & 1) ||
+	    left + crop.width > width || top + crop.height > height)
+		return -EINVAL;
+
+	crop.left = left;
+	crop.top = top;
+	if (v4l2_rect_equal(&compose, &line->compose) &&
+	    v4l2_rect_equal(&crop, &line->crop))
+		return 0;
+
+	spin_lock_irqsave(&vfe->output_lock, flags);
+	line->compose = compose;
+	line->crop = crop;
+	if (line->output.state > VFE_OUTPUT_RESERVED) {
+		vfe->ops_gen1->set_scale_cfg(vfe, line);
+		vfe->ops_gen1->set_crop_cfg(vfe, line);
+	}
+	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
 	return 0;
 }

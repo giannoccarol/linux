@@ -100,6 +100,9 @@ static int vfe_disable_output(struct vfe_line *line)
 			dev_err(vfe->camss->dev, "VFE reg update timeout\n");
 	}
 
+	if (line->id == VFE_LINE_PIX && vfe->ops_gen1->isp_stop)
+		vfe->ops_gen1->isp_stop(vfe);
+
 	spin_lock_irqsave(&vfe->output_lock, flags);
 
 	if (line->id == VFE_LINE_PIX_VIEW) {
@@ -266,6 +269,9 @@ static int vfe_enable_output(struct vfe_line *line)
 		if (frame_skip > VFE_FRAME_DROP_VAL - 1)
 			frame_skip = VFE_FRAME_DROP_VAL - 1;
 	}
+
+	if (line->id == VFE_LINE_PIX && vfe->ops_gen1->isp_start)
+		vfe->ops_gen1->isp_start(vfe);
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 

@@ -87,6 +87,7 @@ struct vfe46_isp_buffer {
 	struct vb2_v4l2_buffer vb;
 	struct list_head list;
 	dma_addr_t addr;	/* statistics buffers */
+	u32 output, image;	/* parameters: the image they are for, 0 = none */
 };
 
 struct vfe46_stats {
@@ -114,7 +115,13 @@ struct vfe46_isp {
 	struct list_head pending;
 	struct work_struct work;
 	bool active;
+	u32 started[CAMSS_VFE46_OUTPUT_NUM];	/* images, as of the last SOF */
 	struct vfe46_stats stats;
+};
+
+static const enum vfe_line_id vfe46_isp_lines[CAMSS_VFE46_OUTPUT_NUM] = {
+	[CAMSS_VFE46_OUTPUT_ENC] = VFE_LINE_PIX,
+	[CAMSS_VFE46_OUTPUT_VIEW] = VFE_LINE_PIX_VIEW,
 };
 
 /*
@@ -158,10 +165,12 @@ static bool vfe46_isp_mask_ok(u32 off, u32 mask)
 	return vfe46_isp_window_ok(off, 1);
 }
 
-/* Check a record stream without touching the hardware */
-static int vfe46_isp_validate(const u8 *buf, size_t len)
+/* Check a record stream without touching the hardware, and find its image */
+static int vfe46_isp_validate(struct vfe46_isp_buffer *isp_buf, const u8 *buf, size_t len)
 {
 	size_t pos = 0;
+
+	isp_buf->image = 0;
 
 	while (pos < len) {
 		const struct camss_vfe46_record *r = (const void *)(buf + pos);
@@ -189,6 +198,17 @@ static int vfe46_isp_validate(const u8 *buf, size_t len)
 			    (r->type == CAMSS_VFE46_REC_DMI64 && count & 1))
 				return -EINVAL;
 			break;
+		case CAMSS_VFE46_REC_IMAGE:
+			if (count != 2 || r->data[0] >= CAMSS_VFE46_OUTPUT_NUM)
+				return -EINVAL;
+			isp_buf->output = r->data[0];
+			isp_buf->image = r->data[1];
+			break;
+		case CAMSS_VFE46_REC_ZOOM:
+			if (count != 5 || r->data[0] >= CAMSS_VFE46_OUTPUT_NUM ||
+			    (r->data[1] | r->data[2] | r->data[3] | r->data[4]) > U16_MAX)
+				return -EINVAL;
+			break;
 		default:
 			return -EINVAL;
 		}
@@ -198,10 +218,24 @@ static int vfe46_isp_validate(const u8 *buf, size_t len)
 	return 0;
 }
 
+static void vfe46_isp_zoom(struct vfe_device *vfe, const u32 *data)
+{
+	enum vfe_line_id id = vfe46_isp_lines[data[0]];
+
+	if (id < vfe->res->line_num &&
+	    !vfe_zoom(&vfe->line[id], data[1], data[2], data[3], data[4]))
+		return;
+
+	dev_warn_ratelimited(vfe->camss->dev,
+			     "VFE%u output %u can't zoom to %ux%u from %u,%u\n",
+			     vfe->id, data[0], data[1], data[2], data[3], data[4]);
+}
+
 /* Program a validated record stream. Called with hw_lock held. */
 static void vfe46_isp_apply(struct vfe_device *vfe, const u8 *buf, size_t len)
 {
 	u32 cgc[VFE_0_CGC_OVERRIDE_BLOCK_GROUPS];
+	unsigned long flags;
 	size_t pos = 0;
 	int g;
 
@@ -222,9 +256,15 @@ static void vfe46_isp_apply(struct vfe_device *vfe, const u8 *buf, size_t len)
 				writel_relaxed(r->data[i], vfe->base + r->off + 4 * i);
 			break;
 		case CAMSS_VFE46_REC_MASK:
+			/* Outputs that start or stop change other bits of some */
+			spin_lock_irqsave(&vfe->output_lock, flags);
 			v = readl_relaxed(vfe->base + r->off);
 			v = (v & ~r->data[0]) | (r->data[1] & r->data[0]);
 			writel_relaxed(v, vfe->base + r->off);
+			spin_unlock_irqrestore(&vfe->output_lock, flags);
+			break;
+		case CAMSS_VFE46_REC_ZOOM:
+			vfe46_isp_zoom(vfe, r->data);
 			break;
 		case CAMSS_VFE46_REC_DMI32:
 		case CAMSS_VFE46_REC_DMI64:
@@ -256,16 +296,21 @@ static void vfe46_isp_apply(struct vfe_device *vfe, const u8 *buf, size_t len)
 		writel_relaxed(cgc[g], vfe->base + VFE_0_CGC_OVERRIDE(g));
 }
 
-static struct vfe46_isp_buffer *vfe46_isp_next(struct vfe46_isp *isp, bool need_active)
+/*
+ * The next parameters, if it is their turn: the frame that is running takes
+ * the image before the one they are for.
+ */
+static struct vfe46_isp_buffer *vfe46_isp_next(struct vfe46_isp *isp)
 {
-	struct vfe46_isp_buffer *buf = NULL;
+	struct vfe46_isp_buffer *buf;
 	unsigned long flags;
 
 	spin_lock_irqsave(&isp->qlock, flags);
-	if ((!need_active || isp->active) && !list_empty(&isp->pending)) {
-		buf = list_first_entry(&isp->pending, struct vfe46_isp_buffer, list);
+	buf = list_first_entry_or_null(&isp->pending, struct vfe46_isp_buffer, list);
+	if (buf && buf->image && buf->image - 1 > isp->started[buf->output])
+		buf = NULL;
+	if (buf)
 		list_del(&buf->list);
-	}
 	spin_unlock_irqrestore(&isp->qlock, flags);
 	return buf;
 }
@@ -296,13 +341,59 @@ static void vfe46_isp_work(struct work_struct *work)
 	bool applied = false;
 
 	mutex_lock(&isp->hw_lock);
-	while ((buf = vfe46_isp_next(isp, true))) {
+	while (READ_ONCE(isp->active) && (buf = vfe46_isp_next(isp))) {
 		vfe46_isp_consume(isp, buf);
 		applied = true;
 	}
 	if (applied && isp->active)
 		vfe46_isp_latch(vfe);
 	mutex_unlock(&isp->hw_lock);
+}
+
+static void vfe46_stats_frame_start(struct vfe46_isp *isp);
+
+/*
+ * A frame has started, and the interrupt has been handled up to the images of
+ * the one before: count the images each output has got to with this one, and
+ * apply the parameters of the next.
+ */
+void vfe46_isp_frame_start(struct vfe_device *vfe)
+{
+	struct vfe46_isp *isp = vfe->isp;
+	u32 started[CAMSS_VFE46_OUTPUT_NUM] = {};
+	unsigned int i;
+	bool pending;
+
+	if (!isp)
+		return;
+
+	vfe46_stats_frame_start(isp);
+
+	spin_lock(&vfe->output_lock);
+	for (i = 0; i < CAMSS_VFE46_OUTPUT_NUM; i++) {
+		struct vfe_output *output;
+		unsigned int slot;
+
+		if (vfe46_isp_lines[i] >= vfe->res->line_num)
+			continue;
+
+		output = &vfe->line[vfe46_isp_lines[i]].output;
+		if (output->state != VFE_OUTPUT_SINGLE &&
+		    output->state != VFE_OUTPUT_CONTINUOUS)
+			continue;
+
+		slot = vfe->ops_gen1->wm_get_ping_pong_status(vfe, output->wm_idx[0]);
+		started[i] = output->sequence + !!output->buf[slot];
+	}
+	spin_unlock(&vfe->output_lock);
+
+	spin_lock(&isp->qlock);
+	memcpy(isp->started, started, sizeof(started));
+	pending = isp->active && !list_empty(&isp->pending);
+	spin_unlock(&isp->qlock);
+
+	if (pending)
+		queue_work(system_highpri_wq, &isp->work);
 }
 
 /* Statistics */
@@ -375,8 +466,10 @@ static void vfe46_stats_hw_start(struct vfe46_isp *isp)
 
 	writel_relaxed(readl_relaxed(vfe->base + VFE_0_MODULE_STATS_EN) | en,
 		       vfe->base + VFE_0_MODULE_STATS_EN);
+	spin_lock(&vfe->output_lock);
 	writel_relaxed(readl_relaxed(vfe->base + VFE_0_IRQ_MASK_0) | irq,
 		       vfe->base + VFE_0_IRQ_MASK_0);
+	spin_unlock(&vfe->output_lock);
 	st->hw_on = true;
 	spin_unlock_irqrestore(&st->lock, flags);
 }
@@ -399,8 +492,10 @@ static void vfe46_stats_hw_stop(struct vfe46_isp *isp)
 		en |= BIT(vfe46_stats_hw[t].en_bit);
 		irq |= VFE_0_IRQ_MASK_0_STATS(t);
 	}
+	spin_lock(&vfe->output_lock);
 	writel_relaxed(readl_relaxed(vfe->base + VFE_0_IRQ_MASK_0) & ~irq,
 		       vfe->base + VFE_0_IRQ_MASK_0);
+	spin_unlock(&vfe->output_lock);
 	writel_relaxed(readl_relaxed(vfe->base + VFE_0_MODULE_STATS_EN) & ~en,
 		       vfe->base + VFE_0_MODULE_STATS_EN);
 	for (i = 0; i < 2; i++) {
@@ -413,6 +508,27 @@ static void vfe46_stats_hw_stop(struct vfe46_isp *isp)
 	vfe46_stats_program_slot(isp, 1);
 	st->hw_on = false;
 	spin_unlock_irqrestore(&st->lock, flags);
+}
+
+/*
+ * A frame that was cut short leaves some types of its slot finished. The
+ * engines fill it again from here on: forget those, or the frame would count
+ * as complete before all of its types are.
+ */
+static void vfe46_stats_frame_start(struct vfe46_isp *isp)
+{
+	struct vfe46_stats *st = &isp->stats;
+	unsigned long types = VFE46_STATS_ENABLED;
+	unsigned int t;
+	u32 pp;
+
+	spin_lock(&st->lock);
+	if (st->hw_on) {
+		pp = readl_relaxed(isp->vfe->base + VFE_0_BUS_PING_PONG_STATUS);
+		for_each_set_bit(t, &types, CAMSS_VFE46_STATS_NUM)
+			st->done[(pp >> vfe46_stats_hw[t].pp_bit) & 1] &= ~BIT(t);
+	}
+	spin_unlock(&st->lock);
 }
 
 void vfe46_isp_stats_irq(struct vfe_device *vfe, u32 status0)
@@ -489,7 +605,10 @@ void vfe46_isp_start(struct vfe_device *vfe)
 		return;
 
 	mutex_lock(&isp->hw_lock);
-	while ((buf = vfe46_isp_next(isp, false)))
+	spin_lock_irqsave(&isp->qlock, flags);
+	memset(isp->started, 0, sizeof(isp->started));
+	spin_unlock_irqrestore(&isp->qlock, flags);
+	while ((buf = vfe46_isp_next(isp)))
 		vfe46_isp_consume(isp, buf);
 	spin_lock_irqsave(&isp->qlock, flags);
 	isp->active = true;
@@ -529,6 +648,8 @@ static int vfe46_isp_queue_setup(struct vb2_queue *q, unsigned int *nbuffers,
 
 static int vfe46_isp_buf_prepare(struct vb2_buffer *vb)
 {
+	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+	struct vfe46_isp_buffer *buf = container_of(vbuf, struct vfe46_isp_buffer, vb);
 	const struct camss_vfe46_params *p = vb2_plane_vaddr(vb, 0);
 	size_t used = vb2_get_plane_payload(vb, 0);
 
@@ -536,7 +657,7 @@ static int vfe46_isp_buf_prepare(struct vb2_buffer *vb)
 	    p->data_size > used - sizeof(*p))
 		return -EINVAL;
 
-	return vfe46_isp_validate(p->data, p->data_size);
+	return vfe46_isp_validate(buf, p->data, p->data_size);
 }
 
 static void vfe46_isp_buf_queue(struct vb2_buffer *vb)
@@ -559,10 +680,16 @@ static void vfe46_isp_buf_queue(struct vb2_buffer *vb)
 static void vfe46_isp_stop_streaming(struct vb2_queue *q)
 {
 	struct vfe46_isp *isp = vb2_get_drv_priv(q);
-	struct vfe46_isp_buffer *buf;
+	struct vfe46_isp_buffer *buf, *next;
+	unsigned long flags;
+	LIST_HEAD(pending);
 
+	spin_lock_irqsave(&isp->qlock, flags);
+	list_splice_init(&isp->pending, &pending);
+	spin_unlock_irqrestore(&isp->qlock, flags);
 	cancel_work_sync(&isp->work);
-	while ((buf = vfe46_isp_next(isp, false)))
+
+	list_for_each_entry_safe(buf, next, &pending, list)
 		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
 }
 

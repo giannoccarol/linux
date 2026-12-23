@@ -40,6 +40,12 @@ struct vfe_hw_ops_gen1 {
 	void (*set_ds)(struct vfe_device *vfe);
 	void (*set_module_cfg)(struct vfe_device *vfe, u8 enable);
 	/*
+	 * Optional: around the PIX line running, the image processor. Called
+	 * without the output lock, they may sleep.
+	 */
+	void (*isp_start)(struct vfe_device *vfe);
+	void (*isp_stop)(struct vfe_device *vfe);
+	/*
 	 * Optional: program (or tear down) a PIX_VIEW output path, its scaler,
 	 * crop, clamp, bus crossbar and composite IRQ, leaving everything the
 	 * PIX line shares with it alone

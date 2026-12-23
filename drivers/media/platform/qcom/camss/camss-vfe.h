@@ -244,6 +244,8 @@ int vfe_reserve_wm(struct vfe_device *vfe, enum vfe_line_id line_id);
  */
 int vfe_reset(struct vfe_device *vfe);
 
+int vfe_zoom(struct vfe_line *line, u32 width, u32 height, u32 left, u32 top);
+
 /*
  * vfe_disable - Disable streaming on VFE line
  * @line: VFE line

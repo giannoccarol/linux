@@ -1151,6 +1151,13 @@ static void vfe_set_camif_cmd(struct vfe_device *vfe, u8 enable)
 	writel_relaxed(cmd, vfe->base + VFE_0_CAMIF_CMD);
 }
 
+/* The processing blocks only take Bayer input */
+static void vfe_isp_start(struct vfe_device *vfe)
+{
+	if (vfe_pix_is_bayer(vfe))
+		vfe46_isp_start(vfe);
+}
+
 static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
 {
 	u32 val_lens = VFE_0_MODULE_LENS_EN_DEMUX |
@@ -1166,9 +1173,7 @@ static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
 			 * in the same register) come with the ISP parameters.
 			 */
 			vfe_reg_set(vfe, VFE_0_MODULE_ZOOM_EN, val_zoom);
-			vfe46_isp_start(vfe);
 		} else {
-			vfe46_isp_stop(vfe);
 			writel_relaxed(0, vfe->base + VFE_0_MODULE_LENS_EN);
 			writel_relaxed(0, vfe->base + VFE_0_MODULE_STATS_EN);
 			writel_relaxed(0, vfe->base + VFE_0_MODULE_COLOR_EN);
@@ -1272,6 +1277,10 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 	if (value0 & GENMASK(23, 15))
 		vfe46_isp_stats_irq(vfe, value0);
 
+	/* Last, with the images of the frame before counted */
+	if (value0 & VFE_0_IRQ_STATUS_0_CAMIF_SOF)
+		vfe46_isp_frame_start(vfe);
+
 	return IRQ_HANDLED;
 }
 
@@ -1315,6 +1324,8 @@ static const struct vfe_hw_ops_gen1 vfe_ops_gen1_4_6 = {
 	.set_demux_cfg = vfe_set_demux_cfg,
 	.set_ds = vfe_set_ds,
 	.set_module_cfg = vfe_set_module_cfg,
+	.isp_start = vfe_isp_start,
+	.isp_stop = vfe46_isp_stop,
 	.set_pix_view_cfg = vfe_set_pix_view_cfg,
 	.set_qos = vfe_set_qos,
 	.set_rdi_cid = vfe_set_rdi_cid,

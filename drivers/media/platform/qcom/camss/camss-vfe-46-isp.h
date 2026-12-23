@@ -17,5 +17,6 @@ void vfe46_isp_unregister(struct vfe_device *vfe);
 void vfe46_isp_start(struct vfe_device *vfe);
 void vfe46_isp_stop(struct vfe_device *vfe);
 void vfe46_isp_stats_irq(struct vfe_device *vfe, u32 status0);
+void vfe46_isp_frame_start(struct vfe_device *vfe);
 
 #endif /* QC_MSM_CAMSS_VFE_46_ISP_H */

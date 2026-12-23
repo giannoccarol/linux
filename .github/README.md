@@ -11,8 +11,9 @@ scaling, audio, sensors, vibration, charging, hardware video decoding and
 encoding, double tap to wake, NFC, the microSD card and the two cameras. The
 modem starts and the GPS gets a fix. System suspend works and the Wi-Fi stays
 connected meanwhile. It needs `CONFIG_PCIEPORTBUS=y`: without the port driver
-the resume hangs on the PCIe controller. The Type-C port can be a USB host, not
-tried with a device yet. Video out and the iris camera are missing.
+the resume hangs on the PCIe controller. The Type-C port can be a USB host and
+has the DisplayPort alternate mode: the picture reaches the bridge, no dock or
+monitor tried yet. The iris camera is missing.
 
 ## Changes of this branch
 
@@ -23,7 +24,7 @@ the Lumia and its device tree unless a line says otherwise.
 |---|---|---|---|
 | Logs, watchdog, restart | `5eeebd1b344` `33411177729` `90b529d3478` `20e569d4d7d` `5ef2318798e` | ramoops where the 3.10 kernel looks for it, watchdog on from the start and off in suspend, restart reason for the LK | layout of the Android4Lumia950 kernel |
 | USB | `72831be739f` `1c321c1d8d5` `0f01d29e44f` | high-speed PHY setup, no LPM as a gadget, block held in reset in suspend | PHY support and node layout of davigamer987's OnePlus 2 |
-| Wi-Fi | `344ffffeb32` `d71e08b5516` | QCA6174A on PCIe1, pulse of the PCIe core reset | sequencing of davigamer987's OnePlus 2; the reset was found by EpicLPer (Stefan Kern) in [`octagon-next`](https://github.com/EpicLPer/linux/tree/octagon-next) (`7bedb9e31385`, `003190c3e356`), from the ACPI tables of the phone |
+| Wi-Fi | `344ffffeb32` `d71e08b5516` `e3d9c1d6cad` | QCA6174A on PCIe1, pulse of the PCIe core reset, address of the phone given by userspace | sequencing of davigamer987's OnePlus 2; the reset was found by EpicLPer (Stefan Kern) in [`octagon-next`](https://github.com/EpicLPer/linux/tree/octagon-next) (`7bedb9e31385`, `003190c3e356`), from the ACPI tables of the phone |
 | CPU and GPU | `3adce9717b4` `93bb09ad66a` `a678c65665e` `694919f702d` `7ded1b5ad72` `66c0c898f95` `d118ba90edf` | frequencies per speed bin, idle states, power figures, GPU levels, interconnect of the clusters | CPR, cpufreq, CCI and cold rail drivers of davigamer987 |
 | Cost of a CPU frequency change | `69731e9d66f` `659f0059a8a` `2bdd6ef37e8` | requests to the RPM only when a bandwidth changes, bandwidth of the CPUs voted only while awake, `down_rate_limit_us` in schedutil | the vote while awake is the one of the 3.10 kernel; the name and the idea of the limit are those of the schedutil of the Android kernels (Steve Muckle, Linaro and Google) |
 | Supply of the multimedia blocks | `7d8a94c1aa5` | VDD_CX voted with the clocks of the display, cameras and video codec | levels of the 3.10 clock driver |
@@ -38,7 +39,8 @@ the Lumia and its device tree unless a line says otherwise.
 | Camera flash | `4138a99624c` `ea9df5ebe24` | driver of the rear flash, used as a torch so far | registers from the 3.10 driver of hraj9258 |
 | Wi-Fi in suspend | `59ce65e2285` `68c13d5438f` `d460c171f63` `1dcdd0bc62b` `13be794738a` | no monitor interface for multicast frames, which made the firmware refuse to suspend; ARP and NS answered by the chip; wake up on traffic for the phone | the ARP and NS offload follows the one of ath11k |
 | USB host | `33ec2b7e847` `5ad7436d91d` `b4c542ccf3b` `aca5453a5df` `ff835953044` | 5 V boost of the PMI8994, OTG of the charger, VBUS and PHY for the role, source role of the UC120 | charger and UC120 drivers of Android4Lumia950 |
-| Cameras | `da012c087ae` `b93d79b5b52` `ad68a5f28ce` `037ab3fe104` `3b9f0e0a8e0` `9c45823c5ad` `5d1d212340c` | drivers of the IMX230, the VS6955 and the lens; CPP buffers in one mapping | CAMSS, image processor and CPP drivers of davigamer987; register tables of the IMX230 and lens protocol from the 3.10 work of hraj9258, with Rohm's `bu63165.c` as a model |
+| Video out | `376805decc2` `3a34af91d7d` `d81935be8b9` `8cf579126ad` `2cc55b4bd29` `a095171e8df` | HDMI PHY of MSM8994, the ANX7816/7818 behind the Type-C port, USB Power Delivery with the DisplayPort alternate mode in the UC120 driver, lane switch | PHY sequences of the Qualcomm 3.10 kernel; order of the link training, video and audio from the SlimPort driver of Analogix in the kernel of the LG G4 ([android_kernel_lge_msm8992](https://github.com/LineageOS/android_kernel_lge_msm8992), `d25caae7761f`); registers and roles of the UC120 from the WOA-Project drivers below; the USB PD part follows the one we wrote for the 3.10 kernel |
+| Cameras | `da012c087ae` `b93d79b5b52` `ad68a5f28ce` `037ab3fe104` `3b9f0e0a8e0` `9c45823c5ad` `5d1d212340c` `5eb1cf52729` `4619a42fdbc` | drivers of the IMX230, the VS6955 and the lens; CPP buffers in one mapping; raw frames next to the processed ones; settings of the image processor applied to the image they are for | CAMSS, image processor and CPP drivers of davigamer987; register tables of the IMX230 and lens protocol from the 3.10 work of hraj9258, with Rohm's `bu63165.c` as a model |
 | Build | `b49d79aeb63` | CAMSS selects `VIDEOBUF2_VMALLOC` | |
 
 ## Credits
@@ -66,8 +68,13 @@ Almost everything here is the work of others. The commits keep their authors.
   other contributors of those device trees.
 - **WOA-Project** (imbushuo, Gustave Monce, Googulator and contributors):
   [Lumia950XLPkg](https://github.com/WOA-Project/Lumia950XLPkg) and its ACPI
-  tables, and [Ice5Lp2k](https://github.com/WOA-Project/Ice5Lp2k), the driver
-  the UC120 one is based on.
+  tables, [Ice5Lp2k](https://github.com/WOA-Project/Ice5Lp2k), the driver the
+  UC120 one is based on, and [LumiaUSBC](https://github.com/WOA-Project/LumiaUSBC)
+  (Googulator), where the start of the FPGA and the GPIOs of the lane switch come
+  from. LumiaWoA's TypeCMux for the same switch.
+- **Analogix** and **LG**: the SlimPort driver for the ANX7816, reference for the
+  bridge. **Enric Balletbo i Serra**, Google and Analogix: the `anx78xx` bridge
+  driver it is written on.
 - **Dmitry Baryshkov**: Qualcomm SMMU v1 and MSM IOMMU series.
 - **Stephan Gerhold** and **Vincent Knecht** (msm8916-mainline): q6voice.
 - **Yassine Oudjana** and **Alejandro Tafalla**: SMBCHG charger driver.

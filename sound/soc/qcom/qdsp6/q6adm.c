@@ -34,6 +34,11 @@
 #define ADM_CMD_ADD_TOPOLOGIES		0x00010335
 #define ADSP_MEMORY_MAP_SHMEM8_4K_POOL	3
 
+/* Capture through the voice processing (echo and noise), at 16 kHz only */
+#define VPM_TX_SM_ECNS_COPP_TOPOLOGY	0x00010f71
+#define VPM_TX_DM_FLUENCE_COPP_TOPOLOGY	0x00010f72
+#define VPM_TX_DM_RFECNS_COPP_TOPOLOGY	0x00010f86
+
 /* Calibration and topology definitions go to the DSP through this buffer */
 #define ADM_CAL_BUF_SIZE		SZ_64K
 
@@ -445,6 +450,11 @@ struct q6copp *q6adm_open(struct device *dev, int port_id, int path, int rate,
 		dev_err(dev, "Invalid port_id %d\n", port_id);
 		return ERR_PTR(-EINVAL);
 	}
+
+	if (topology == VPM_TX_SM_ECNS_COPP_TOPOLOGY ||
+	    topology == VPM_TX_DM_FLUENCE_COPP_TOPOLOGY ||
+	    topology == VPM_TX_DM_RFECNS_COPP_TOPOLOGY)
+		rate = 16000;
 
 	copp = q6adm_find_matching_copp(adm, port_id, topology, perf_mode,
 				      rate, channel_mode, bit_width, app_type);

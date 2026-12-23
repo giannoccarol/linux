@@ -9,6 +9,7 @@
 #include <dt-bindings/clock/qcom,rpmcc.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interconnect/qcom,msm8994.h>
+#include <dt-bindings/interconnect/qcom,rpm-icc.h>
 #include <dt-bindings/power/qcom-rpmpd.h>
 #include <dt-bindings/soc/qcom,apr.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
@@ -1000,8 +1001,10 @@
 			required-opps = <&rpmpd_opp_svs_soc>;
 			operating-points-v2 = <&gpu_opp_table>;
 
-			interconnects = <&bimc BIMC_MAS_GRAPHICS_3D &bimc BIMC_SLV_EBI_CH0>,
-					<&ovirt OCMEM_MAS_GFX3D &ovirt OCMEM_SLV_OCMEM_GFX>;
+			interconnects = <&bimc BIMC_MAS_GRAPHICS_3D RPM_ALWAYS_TAG
+					 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>,
+					<&ovirt OCMEM_MAS_GFX3D RPM_ALWAYS_TAG
+					 &ovirt OCMEM_SLV_OCMEM_GFX RPM_ALWAYS_TAG>;
 
 			interconnect-names = "gfx-mem", "ocmem";
 
@@ -1089,7 +1092,8 @@
 					<&rpmpd MSM8994_VDDCX>;
 			power-domain-names = "venus", "vcodec0", "vcodec1", "vcodec2", "cx";
 			operating-points-v2 = <&venus_opp_table>;
-			interconnects = <&mmssnoc MNOC_MAS_VIDEO_P0 &bimc BIMC_SLV_EBI_CH0>;
+			interconnects = <&mmssnoc MNOC_MAS_VIDEO_P0 RPM_ALWAYS_TAG
+					 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>;
 			interconnect-names = "video-mem";
 			iommus = <&venus_iommu 0>;
 			sram = <&venus_sram>;
@@ -1207,7 +1211,8 @@
 			/* axi_clk_src runs at 466.8 MHz with any multimedia block on */
 			required-opps = <&rpmpd_opp_super_turbo>;
 			iommus = <&cpp_iommu 0>;
-			interconnects = <&mmssnoc MNOC_MAS_CPP &bimc BIMC_SLV_EBI_CH0>;
+			interconnects = <&mmssnoc MNOC_MAS_CPP RPM_ALWAYS_TAG
+					 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>;
 			firmware-name = "qcom/msm8994/cpp_firmware_v1_8_0.fw";
 			status = "disabled";
 		};
@@ -1367,7 +1372,8 @@
 				      "csi_vfe1",
 				      "vfe_ahb",
 				      "vfe_axi";
-			interconnects = <&mmssnoc MNOC_MAS_VFE &bimc BIMC_SLV_EBI_CH0>;
+			interconnects = <&mmssnoc MNOC_MAS_VFE RPM_ALWAYS_TAG
+					 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>;
 			interconnect-names = "vfe-mem";
 			iommus = <&vfe_iommu 0>;
 			status = "disabled";
@@ -1434,30 +1440,30 @@
 		bimc: interconnect@fc380000 {
 			reg = <0xfc380000 0x80000>;
 			compatible = "qcom,msm8994-bimc";
-			#interconnect-cells = <1>;
+			#interconnect-cells = <2>;
 		};
 
 		snoc: interconnect@fc460000 {
 			reg = <0xfc460000 0x4000>;
 			compatible = "qcom,msm8994-snoc";
-			#interconnect-cells = <1>;
+			#interconnect-cells = <2>;
 		};
 
 		pnoc: interconnect@fc468000 {
 			reg = <0xfc468000 0x2400>;
 			compatible = "qcom,msm8994-pnoc";
-			#interconnect-cells = <1>;
+			#interconnect-cells = <2>;
 		};
 
 		ovirt: interconnect-ovirt {
 			compatible = "qcom,msm8994-ovirt";
-			#interconnect-cells = <1>;
+			#interconnect-cells = <2>;
 		};
 
 		mmssnoc: interconnect@fc478000 {
 			reg = <0xfc478000 0x4000>;
 			compatible = "qcom,msm8994-mnoc";
-			#interconnect-cells = <1>;
+			#interconnect-cells = <2>;
 			clocks = <&mmcc MMSS_S0_AXI_CLK>;
 			clock-names = "bus";
 		};
@@ -1465,7 +1471,7 @@
 		cnoc: interconnect@fc480000 {
 			reg = <0xfc480000 0x4000>;
 			compatible = "qcom,msm8994-cnoc";
-			#interconnect-cells = <1>;
+			#interconnect-cells = <2>;
 		};
 
 		tsens: thermal-sensor@fc4a9000 {
@@ -1863,8 +1869,10 @@
 			interrupt-names = "ipa";
 			clocks = <&rpmcc RPM_SMD_IPA_CLK>;
 			clock-names = "core";
-			interconnects = <&snoc SNOC_MAS_IPA &bimc BIMC_SLV_EBI_CH0>,
-					<&snoc SNOC_MAS_IPA &snoc SNOC_SLV_OCIMEM>;
+			interconnects = <&snoc SNOC_MAS_IPA RPM_ALWAYS_TAG
+					 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>,
+					<&snoc SNOC_MAS_IPA RPM_ALWAYS_TAG
+					 &snoc SNOC_SLV_OCIMEM RPM_ALWAYS_TAG>;
 			interconnect-names = "memory",
 					     "imem";
 			dmas = <&ipa_bam 2>, <&ipa_bam 3>, <&ipa_bam 4>, <&ipa_bam 5>;
@@ -2261,8 +2269,10 @@
 					      "core",
 					      "vsync";
 
-				interconnects = <&mmssnoc MNOC_MAS_MDP_PORT0 &bimc BIMC_SLV_EBI_CH0>,
-						<&mmssnoc MNOC_MAS_MDP_PORT1 &bimc BIMC_SLV_EBI_CH0>;
+				interconnects = <&mmssnoc MNOC_MAS_MDP_PORT0 RPM_ALWAYS_TAG
+						 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>,
+						<&mmssnoc MNOC_MAS_MDP_PORT1 RPM_ALWAYS_TAG
+						 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>;
 				interconnect-names = "mdp0-mem", "mdp1-mem";
 
 				iommus = <&mdp_iommu 0>;

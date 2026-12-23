@@ -26,6 +26,7 @@
 #include <sound/tlv.h>
 #include "../qcom/qdsp6/q6afe.h"
 #include "wcd9330.h"
+#include "wcd9330-mbhc.h"
 
 #define WCD9330_RATES		(SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 | \
 				 SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_48000 | \
@@ -90,12 +91,14 @@ struct wcd9330_codec {
 	struct gpio_desc *reset_gpio;
 	struct clk *mclk;
 	struct snd_soc_component *component;
-	struct snd_soc_jack *hs_jack;
 	bool registered;
 	int irq;
-	bool insert_inverted;
+	/* The clocks and the headset detection, which runs on them */
+	struct mutex lock;
 	int clk_mclk_users;
 	int bg_users;
+	bool rco;
+	struct wcd9330_mbhc mbhc;
 	int rx_bias_users;
 	int cp_users;
 	u8 clsh_state;
@@ -225,7 +228,21 @@ static int wcd9330_enable_bg(struct wcd9330_codec *wcd, bool enable)
 	return 0;
 }
 
-static int wcd9330_enable_mclk(struct wcd9330_codec *wcd, bool enable)
+static void wcd9330_disable_clock_block(struct wcd9330_codec *wcd)
+{
+	struct regmap *rm = wcd->regmap;
+
+	/* 3.10 wcd9xxx_disable_clock_block TOMTOM */
+	regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN2, 0x04, 0x00);
+	usleep_range(50, 55);
+	regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN2, 0x02, 0x02);
+	regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN1, 0x40, 0x40);
+	regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN1, 0x40, 0x00);
+	regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN1, 0x01, 0x00);
+	usleep_range(50, 55);
+}
+
+int wcd9330_enable_mclk_locked(struct wcd9330_codec *wcd, bool enable)
 {
 	struct regmap *rm = wcd->regmap;
 	int ret;
@@ -239,6 +256,17 @@ static int wcd9330_enable_mclk(struct wcd9330_codec *wcd, bool enable)
 			return ret;
 		}
 		wcd9330_enable_bg(wcd, true);
+		if (wcd->rco) {
+			/* 3.10 wcd9xxx_resmgr_get_clk_block: from the oscillator */
+			wcd9330_mbhc_clock_changing(&wcd->mbhc);
+			regmap_update_bits(rm, TOMTOM_A_BIAS_CENTRAL_BG_CTL,
+					   0x40, 0x00);
+			regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN1, 0x01, 0x01);
+			usleep_range(1000, 1200);
+			regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN1, 0x08, 0x00);
+			wcd9330_mbhc_clock_changed(&wcd->mbhc);
+			return 0;
+		}
 		/* 3.10 wcd9xxx_enable_clock_block MCLK */
 		regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN1, 0x01, 0x01);
 		usleep_range(1000, 1200);
@@ -247,19 +275,93 @@ static int wcd9330_enable_mclk(struct wcd9330_codec *wcd, bool enable)
 		regmap_update_bits(rm, TOMTOM_A_CDC_CLK_MCLK_CTL, 0x01, 0x01);
 		usleep_range(50, 55);
 	} else if (wcd->clk_mclk_users > 0 && --wcd->clk_mclk_users == 0) {
-		/* 3.10 wcd9xxx_disable_clock_block TOMTOM */
-		regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN2, 0x04, 0x00);
-		usleep_range(50, 55);
-		regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN2, 0x02, 0x02);
-		regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN1, 0x40, 0x40);
-		regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN1, 0x40, 0x00);
-		regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN1, 0x01, 0x00);
-		usleep_range(50, 55);
+		if (wcd->rco) {
+			/* 3.10 wcd9xxx_resmgr_put_clk_block: back to it */
+			wcd9330_mbhc_clock_changing(&wcd->mbhc);
+			regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN1, 0x08, 0x08);
+			regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN1, 0x01, 0x00);
+			wcd9330_mbhc_clock_changed(&wcd->mbhc);
+		} else {
+			wcd9330_disable_clock_block(wcd);
+		}
 		wcd9330_enable_bg(wcd, false);
 		clk_disable_unprepare(wcd->mclk);
 	}
 
 	return 0;
+}
+
+static int wcd9330_enable_mclk(struct wcd9330_codec *wcd, bool enable)
+{
+	int ret;
+
+	mutex_lock(&wcd->lock);
+	ret = wcd9330_enable_mclk_locked(wcd, enable);
+	mutex_unlock(&wcd->lock);
+	return ret;
+}
+
+/*
+ * The oscillator of the codec, at the rate of the MCLK and tuned on it: the
+ * codec goes on with it when nobody needs the MCLK. 3.10 wcd9xxx-resmgr.c,
+ * WCD9XXX_CFG_CAL_RCO.
+ */
+int wcd9330_enable_rco(struct wcd9330_codec *wcd, bool enable)
+{
+	struct regmap *rm = wcd->regmap;
+	unsigned int out0 = 0, out1 = 0, result = 0x10;
+	int ret, tries;
+
+	if (enable == wcd->rco)
+		return 0;
+
+	if (!enable) {
+		wcd->rco = false;
+		if (wcd->mbhc.offline) {
+			/* The codec is reset when the bus comes back */
+			wcd->bg_users--;
+			return 0;
+		}
+		if (!wcd->clk_mclk_users)
+			wcd9330_disable_clock_block(wcd);
+		regmap_update_bits(rm, TOMTOM_A_CLK_BUFF_EN1, 0x08, 0x00);
+		regmap_update_bits(rm, TOMTOM_A_RCO_CTRL, 0x80, 0x00);
+		regmap_update_bits(rm, TOMTOM_A_BIAS_OSC_BG_CTL, 0x01, 0x00);
+		wcd9330_enable_bg(wcd, false);
+		return 0;
+	}
+
+	ret = wcd9330_enable_mclk_locked(wcd, true);
+	if (ret)
+		return ret;
+	wcd9330_enable_bg(wcd, true);
+
+	regmap_update_bits(rm, TOMTOM_A_BIAS_OSC_BG_CTL, 0x01, 0x01);
+	usleep_range(1000, 1100);
+	regmap_update_bits(rm, TOMTOM_A_RCO_CTRL, 0x18, 0x10);
+	/* The starting point comes from the fuses */
+	regmap_read(rm, TOMTOM_A_QFUSE_DATA_OUT0, &out0);
+	regmap_read(rm, TOMTOM_A_QFUSE_DATA_OUT1, &out1);
+	regmap_update_bits(rm, TOMTOM_A_RCO_CTRL, 0x60,
+			   out0 & 0x04 ? 0x00 : 0x20);
+	regmap_update_bits(rm, TOMTOM_A_RCO_CTRL, 0x80, 0x80);
+	for (tries = 0; tries < 6 && (result & 0x10); tries++) {
+		regmap_update_bits(rm, TOMTOM_A_RCO_CALIBRATION_CTRL1, 0x80, 0x80);
+		regmap_update_bits(rm, TOMTOM_A_RCO_CALIBRATION_CTRL1, 0x80, 0x00);
+		usleep_range(5000 + 1000 * tries, 5100 + 1000 * tries);
+		ret = regmap_read(rm, TOMTOM_A_RCO_CALIBRATION_RESULT1, &result);
+		if (ret)
+			break;
+	}
+	dev_dbg(wcd->dev, "oscillator: fuses %02x %02x, result %02x after %d\n",
+		out0, out1, result, tries);
+
+	wcd->rco = true;
+	/* On to it, unless there is another user of the MCLK */
+	wcd9330_enable_mclk_locked(wcd, false);
+	if (ret)
+		wcd9330_enable_rco(wcd, false);
+	return ret;
 }
 
 static int wcd9330_codec_enable_mclk(struct snd_soc_dapm_widget *w,
@@ -829,12 +931,14 @@ static int wcd9330_hph_pa_event(struct snd_soc_dapm_widget *w,
 				struct snd_kcontrol *kcontrol, int event)
 {
 	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct wcd9330_codec *wcd = snd_soc_component_get_drvdata(comp);
 	u8 req = (w->shift == 5) ? WCD9330_CLSH_HPHL : WCD9330_CLSH_HPHR;
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
 		/* the amplifiers only ramp up with samples flowing */
 		msleep(TOMTOM_HPH_PA_PRE_MS);
+		wcd9330_mbhc_event(&wcd->mbhc, WCD9330_HPH_STARTING);
 		break;
 	case SND_SOC_DAPM_POST_PMU:
 		usleep_range(TOMTOM_HPH_PA_SETTLE_US,
@@ -844,6 +948,9 @@ static int wcd9330_hph_pa_event(struct snd_soc_dapm_widget *w,
 	case SND_SOC_DAPM_PRE_PMD:
 		usleep_range(TOMTOM_HPH_PA_SETTLE_US,
 			     TOMTOM_HPH_PA_SETTLE_US + 1000);
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		wcd9330_mbhc_event(&wcd->mbhc, WCD9330_HPH_STOPPED);
 		break;
 	}
 	return 0;
@@ -1155,13 +1262,17 @@ static int wcd9330_codec_enable_ldo_h(struct snd_soc_dapm_widget *w,
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
+		mutex_lock(&wcd->lock);
 		wcd9330_enable_bg(wcd, true);
+		mutex_unlock(&wcd->lock);
 		break;
 	case SND_SOC_DAPM_POST_PMU:
 		usleep_range(1000, 1100);
 		break;
 	case SND_SOC_DAPM_POST_PMD:
+		mutex_lock(&wcd->lock);
 		wcd9330_enable_bg(wcd, false);
+		mutex_unlock(&wcd->lock);
 		break;
 	}
 	return 0;
@@ -1172,6 +1283,42 @@ static int wcd9330_codec_enable_micbias(struct snd_soc_dapm_widget *w,
 {
 	if (event == SND_SOC_DAPM_POST_PMU)
 		usleep_range(5000, 5100);
+	return 0;
+}
+
+/* The second bias is that of the headset, which the detection uses too */
+static int wcd9330_codec_enable_micbias2(struct snd_soc_dapm_widget *w,
+					 struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct wcd9330_codec *wcd = snd_soc_component_get_drvdata(comp);
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		wcd9330_mbhc_event(&wcd->mbhc, WCD9330_BIAS_STARTING);
+		break;
+	case SND_SOC_DAPM_POST_PMU:
+		usleep_range(5000, 5100);
+		wcd9330_mbhc_event(&wcd->mbhc, WCD9330_BIAS_STARTED);
+		break;
+	case SND_SOC_DAPM_PRE_PMD:
+		wcd9330_mbhc_event(&wcd->mbhc, WCD9330_BIAS_STOPPING);
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		wcd9330_mbhc_event(&wcd->mbhc, WCD9330_BIAS_STOPPED);
+		break;
+	}
+	return 0;
+}
+
+static int wcd9330_codec_enable_cfilt2(struct snd_soc_dapm_widget *w,
+				       struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct wcd9330_codec *wcd = snd_soc_component_get_drvdata(comp);
+
+	wcd9330_mbhc_event(&wcd->mbhc, event == SND_SOC_DAPM_PRE_PMU ?
+			   WCD9330_FILTER_STARTING : WCD9330_FILTER_STOPPED);
 	return 0;
 }
 
@@ -1495,11 +1642,11 @@ static const struct snd_soc_dapm_widget wcd9330_dapm_widgets[] = {
 	SND_SOC_DAPM_PGA_E("HPHL", TOMTOM_A_RX_HPH_CNP_EN, 5, 0, NULL, 0,
 			   wcd9330_hph_pa_event,
 			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
-			   SND_SOC_DAPM_PRE_PMD),
+			   SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_PGA_E("HPHR", TOMTOM_A_RX_HPH_CNP_EN, 4, 0, NULL, 0,
 			   wcd9330_hph_pa_event,
 			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
-			   SND_SOC_DAPM_PRE_PMD),
+			   SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_OUTPUT("HEADPHONE"),
 
 	SND_SOC_DAPM_MIXER_E("DAC1", TOMTOM_A_RX_EAR_EN, 6, 0, dac1_switch,
@@ -1529,12 +1676,16 @@ static const struct snd_soc_dapm_widget wcd9330_dapm_widgets[] = {
 			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
 			    SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_SUPPLY("CFILT1", TOMTOM_A_MICB_CFILT_1_CTL, 7, 0, NULL, 0),
-	SND_SOC_DAPM_SUPPLY("CFILT2", TOMTOM_A_MICB_CFILT_2_CTL, 7, 0, NULL, 0),
+	SND_SOC_DAPM_SUPPLY("CFILT2", TOMTOM_A_MICB_CFILT_2_CTL, 7, 0,
+			    wcd9330_codec_enable_cfilt2,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_SUPPLY("CFILT3", TOMTOM_A_MICB_CFILT_3_CTL, 7, 0, NULL, 0),
 	SND_SOC_DAPM_SUPPLY("MIC BIAS1", TOMTOM_A_MICB_1_CTL, 7, 0,
 			    wcd9330_codec_enable_micbias, SND_SOC_DAPM_POST_PMU),
 	SND_SOC_DAPM_SUPPLY("MIC BIAS2", TOMTOM_A_MICB_2_CTL, 7, 0,
-			    wcd9330_codec_enable_micbias, SND_SOC_DAPM_POST_PMU),
+			    wcd9330_codec_enable_micbias2,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
+			    SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_SUPPLY("MIC BIAS3", TOMTOM_A_MICB_3_CTL, 7, 0,
 			    wcd9330_codec_enable_micbias, SND_SOC_DAPM_POST_PMU),
 	SND_SOC_DAPM_ADC_E("ADC2", NULL, TOMTOM_A_TX_2_GAIN, 7, 0,
@@ -2229,110 +2380,14 @@ static struct snd_soc_dai_driver wcd9330_dai[] = {
 	},
 };
 
-/*
- * 3.10 wcd9xxx_insert_detect_setup. gpio_level_insert = 0 on this
- * board (qcom,mbhc-insert-detect-inverted): write 0x6C, not 0x68.
- */
-static void wcd9330_insert_detect_setup(struct wcd9330_codec *wcd, bool ins)
-{
-	u8 val = wcd->insert_inverted ? 0x6c : 0x68;
-
-	regmap_update_bits(wcd->regmap, TOMTOM_A_MBHC_INSERT_DETECT, 0x01, 0);
-	if (ins)
-		val |= BIT(1);
-	regmap_write(wcd->regmap, TOMTOM_A_MBHC_INSERT_DETECT, val);
-	regmap_update_bits(wcd->regmap, TOMTOM_A_MBHC_INSERT_DETECT, 0x01, 0x01);
-}
-
-/*
- * 3.10 tomtom_mbhc_ins_rem_status: removed iff bit 4 of
- * INSERT_DET_STATUS is clear. Generic wcd9xxx_swch_level_remove
- * uses bit 2 — that is not tomtom.
- */
-static bool wcd9330_jack_removed(struct wcd9330_codec *wcd)
-{
-	unsigned int status;
-
-	regmap_read(wcd->regmap, TOMTOM_A_MBHC_INSERT_DET_STATUS, &status);
-	return !(status & BIT(4));
-}
-
-static void wcd9330_mbhc_gnd(struct wcd9330_codec *wcd, bool enable)
-{
-	u8 v = enable ? 0x01 : 0x00;
-
-	/* 3.10 init_and_calibrate / swch_irq_handler */
-	regmap_update_bits(wcd->regmap, TOMTOM_A_MICB_2_CTL, 0x01, v);
-	regmap_update_bits(wcd->regmap, TOMTOM_A_MBHC_HPH, 0x01, v);
-}
-
-static void wcd9330_jack_sync(struct wcd9330_codec *wcd)
-{
-	unsigned int det = 0, st0 = 0, st2 = 0;
-	bool removed = wcd9330_jack_removed(wcd);
-
-	regmap_read(wcd->regmap, TOMTOM_A_MBHC_INSERT_DET_STATUS, &det);
-	regmap_read(wcd->regmap, TOMTOM_A_INTR_STATUS0, &st0);
-	regmap_read(wcd->regmap, TOMTOM_A_INTR_STATUS2, &st2);
-	dev_info(wcd->dev,
-		 "MBHC %s det=0x%x st0=0x%x st2=0x%x\n",
-		 removed ? "out" : "in", det, st0, st2);
-
-	wcd9330_mbhc_gnd(wcd, removed);
-	if (wcd->hs_jack)
-		snd_soc_jack_report(wcd->hs_jack,
-				    removed ? 0 : SND_JACK_HEADPHONE,
-				    SND_JACK_HEADPHONE);
-	wcd9330_insert_detect_setup(wcd, removed);
-}
-
 static irqreturn_t wcd9330_irq(int irq, void *data)
 {
 	struct wcd9330_codec *wcd = data;
-	unsigned int status2 = 0;
 
-	if (wcd9330_enable_mclk(wcd, true))
-		return IRQ_NONE;
-
-	/* 3.10 SWCH_IRQ_DEBOUNCE_TIME_US */
-	usleep_range(TOMTOM_SWCH_DEBOUNCE_US, TOMTOM_SWCH_DEBOUNCE_US + 1000);
-
-	regmap_read(wcd->regmap, TOMTOM_A_INTR_STATUS2, &status2);
-	wcd9330_jack_sync(wcd);
-	regmap_write(wcd->regmap, TOMTOM_A_INTR_CLEAR2,
-		     BIT(TOMTOM_IRQ_MBHC_JACK_SWITCH % 8) | status2);
-	regmap_update_bits(wcd->regmap, TOMTOM_A_INTR_MODE, 0x02, 0x02);
-	wcd9330_enable_mclk(wcd, false);
+	/* Without the bus there is no way to clear it: not again at once */
+	if (!wcd9330_mbhc_irq(&wcd->mbhc))
+		usleep_range(5000, 6000);
 	return IRQ_HANDLED;
-}
-
-static int wcd9330_mbhc_start(struct wcd9330_codec *wcd)
-{
-	int ret;
-
-	ret = wcd9330_enable_mclk(wcd, true);
-	if (ret)
-		return ret;
-
-	/*
-	 * 3.10 wcd9xxx_setup_jack_detect_irq for insert_detect:
-	 * HPHL_10K_SW is OCP_CTL bit 1. init_reg mask 0xe1 does
-	 * not touch that bit; POR leaves it off.
-	 */
-	regmap_update_bits(wcd->regmap, TOMTOM_A_RX_HPH_OCP_CTL, BIT(1),
-			   BIT(1));
-	wcd9330_mbhc_gnd(wcd, true);
-	wcd9330_insert_detect_setup(wcd, true);
-	/* 3.10 irq_init masks every bit, then request_irq unmasks JACK_SWITCH */
-	regmap_write(wcd->regmap, TOMTOM_A_INTR_MASK0, 0xff);
-	regmap_write(wcd->regmap, TOMTOM_A_INTR_MASK1, 0xff);
-	regmap_write(wcd->regmap, TOMTOM_A_INTR_MASK2, 0xff);
-	regmap_write(wcd->regmap, TOMTOM_A_INTR_MASK3, 0xff);
-	regmap_update_bits(wcd->regmap, TOMTOM_A_INTR_MASK2,
-			   BIT(TOMTOM_IRQ_MBHC_JACK_SWITCH % 8), 0);
-	wcd9330_jack_sync(wcd);
-	wcd9330_enable_mclk(wcd, false);
-	return 0;
 }
 
 static int wcd9330_set_jack(struct snd_soc_component *component,
@@ -2340,10 +2395,11 @@ static int wcd9330_set_jack(struct snd_soc_component *component,
 {
 	struct wcd9330_codec *wcd = snd_soc_component_get_drvdata(component);
 
-	wcd->hs_jack = jack;
-	if (!jack)
+	if (!jack) {
+		wcd9330_mbhc_stop(&wcd->mbhc);
 		return 0;
-	return wcd9330_mbhc_start(wcd);
+	}
+	return wcd9330_mbhc_start(&wcd->mbhc, jack);
 }
 
 static void wcd9330_codec_init_reg(struct snd_soc_component *comp)
@@ -2633,11 +2689,7 @@ static void wcd9330_codec_remove(struct snd_soc_component *component)
 {
 	struct wcd9330_codec *wcd = snd_soc_component_get_drvdata(component);
 
-	if (wcd->irq > 0)
-		disable_irq(wcd->irq);
-	wcd->hs_jack = NULL;
-	if (wcd->irq > 0)
-		enable_irq(wcd->irq);
+	wcd9330_mbhc_stop(&wcd->mbhc);
 }
 
 static const struct snd_soc_component_driver wcd9330_component_drv = {
@@ -2677,7 +2729,7 @@ static int wcd9330_parse_dt(struct wcd9330_codec *wcd)
 	if (ret)
 		return dev_err_probe(dev, ret, "static supplies\n");
 
-	wcd->insert_inverted = of_property_read_bool(dev->of_node,
+	wcd->mbhc.insert_inverted = of_property_read_bool(dev->of_node,
 					"qcom,mbhc-insert-detect-inverted");
 	wcd->hph_class_ab = of_property_read_bool(dev->of_node,
 						  "qcom,hph-class-ab");
@@ -2689,6 +2741,13 @@ static int wcd9330_parse_dt(struct wcd9330_codec *wcd)
 					 &wcd->micbias_uv[i]))
 			wcd->micbias_uv[i] = 1800000;
 	}
+
+	wcd->mbhc.dev = dev;
+	wcd->mbhc.wcd = wcd;
+	wcd->mbhc.lock = &wcd->lock;
+	wcd->mbhc.irq = wcd->irq;
+	wcd->mbhc.bias_mv = wcd->micbias_uv[1] / 1000;
+	wcd9330_mbhc_init(&wcd->mbhc);
 	return 0;
 }
 
@@ -2764,6 +2823,9 @@ static int wcd9330_slim_probe(struct slim_device *sdev)
 
 	wcd->dev = dev;
 	dev_set_drvdata(dev, wcd);
+	ret = devm_mutex_init(dev, &wcd->lock);
+	if (ret)
+		return ret;
 
 	ret = wcd9330_parse_dt(wcd);
 	if (ret)
@@ -2786,6 +2848,7 @@ static int wcd9330_slim_status(struct slim_device *sdev,
 	bool first = !wcd->regmap;
 	int ret;
 
+	wcd->mbhc.offline = status != SLIM_DEVICE_STATUS_UP;
 	if (status != SLIM_DEVICE_STATUS_UP) {
 		if (wcd->registered) {
 			snd_soc_unregister_component(dev);
@@ -2819,6 +2882,7 @@ static int wcd9330_slim_status(struct slim_device *sdev,
 			wcd->regmap = NULL;
 			return ret;
 		}
+		wcd->mbhc.regmap = wcd->regmap;
 
 		wcd->if_regmap = devm_regmap_init(&wcd->slim_ifc_dev->dev,
 						  &wcd9330_slim_bus,
@@ -2839,6 +2903,8 @@ static int wcd9330_slim_status(struct slim_device *sdev,
 						"wcd9330", wcd);
 		if (ret)
 			return dev_err_probe(dev, ret, "cdc-int\n");
+		/* A headset wakes the phone, and so do its buttons */
+		enable_irq_wake(wcd->irq);
 	}
 
 	ret = snd_soc_register_component(dev, &wcd9330_component_drv,
@@ -2862,9 +2928,32 @@ static const struct slim_device_id wcd9330_slim_id[] = {
 };
 MODULE_DEVICE_TABLE(slim, wcd9330_slim_id);
 
+/* The interrupt still wakes the phone, but waits for the bus */
+static int wcd9330_suspend(struct device *dev)
+{
+	struct wcd9330_codec *wcd = dev_get_drvdata(dev);
+
+	if (wcd->regmap && wcd->irq > 0)
+		disable_irq(wcd->irq);
+	return 0;
+}
+
+static int wcd9330_resume(struct device *dev)
+{
+	struct wcd9330_codec *wcd = dev_get_drvdata(dev);
+
+	wcd->mbhc.resumed = jiffies;
+	if (wcd->regmap && wcd->irq > 0)
+		enable_irq(wcd->irq);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(wcd9330_pm_ops, wcd9330_suspend, wcd9330_resume);
+
 static struct slim_driver wcd9330_slim_driver = {
 	.driver = {
 		.name = "wcd9330-slim",
+		.pm = pm_sleep_ptr(&wcd9330_pm_ops),
 	},
 	.probe = wcd9330_slim_probe,
 	.remove = wcd9330_slim_remove,

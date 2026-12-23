@@ -13,6 +13,8 @@ description: |
   The Lattice UC120 is an iCE5LP2K FPGA factory-programmed as the USB-C
   Configuration Channel PHY on Microsoft MSM8992/MSM8994 Octagon (Lumia
   950 / 950 XL). Communication is a proprietary register protocol over SPI.
+  It attaches to sources and sinks by itself and sends and receives the USB
+  Power Delivery messages of the driver.
 
 properties:
   compatible:
@@ -39,8 +41,17 @@ properties:
 
   orientation-gpios:
     maxItems: 1
-    description: SuperSpeed polarity (HD3SS460 AMSEL/SS_POL). High is
+    description: SuperSpeed polarity (HD3SS460 POL). High is
       reverse orientation (ACPI Register 7 polarity bit).
+
+  amsel-gpios:
+    maxItems: 1
+    description: Alternate mode of the SuperSpeed switch (HD3SS460 AMSEL).
+      High is USB alone, low is DisplayPort.
+
+  enable-gpios:
+    maxItems: 1
+    description: Enable of the SuperSpeed switch (HD3SS460 EN).
 
   vbus-supply:
     description: 5 V output on VBUS for an attached accessory.
@@ -57,9 +68,6 @@ properties:
       compatible:
         const: usb-c-connector
 
-    required:
-      - pd-disable
-
 required:
   - compatible
   - reg
@@ -72,6 +80,7 @@ examples:
   - |
     #include <dt-bindings/gpio/gpio.h>
     #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/usb/pd.h>
 
     spi {
         #address-cells = <1>;
@@ -85,6 +94,8 @@ examples:
             interrupts = <95 IRQ_TYPE_EDGE_FALLING>;
             usb-psy-name = "qcom-smbchg-usb";
             orientation-gpios = <&pmi_gpios 8 GPIO_ACTIVE_HIGH>;
+            amsel-gpios = <&pmi_gpios 9 GPIO_ACTIVE_HIGH>;
+            enable-gpios = <&pmi_gpios 10 GPIO_ACTIVE_HIGH>;
 
             connector {
                 compatible = "usb-c-connector";
@@ -93,7 +104,39 @@ examples:
                 try-power-role = "sink";
                 data-role = "dual";
                 typec-power-opmode = "default";
-                pd-disable;
+                source-pdos = <PDO_FIXED(5000, 900, PDO_FIXED_DUAL_ROLE |
+                                                    PDO_FIXED_USB_COMM |
+                                                    PDO_FIXED_DATA_SWAP)>;
+                sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
+                                                   PDO_FIXED_USB_COMM |
+                                                   PDO_FIXED_DATA_SWAP)>;
+                op-sink-microwatt = <2500000>;
+
+                altmodes {
+                    displayport {
+                        svid = /bits/ 16 <0xff01>;
+                        vdo = <0x00001446>;
+                    };
+                };
+
+                ports {
+                    #address-cells = <1>;
+                    #size-cells = <0>;
+
+                    port@0 {
+                        reg = <0>;
+                        typec_hs: endpoint {
+                            remote-endpoint = <&usb_role_switch>;
+                        };
+                    };
+
+                    port@1 {
+                        reg = <1>;
+                        typec_ss: endpoint {
+                            remote-endpoint = <&dp_bridge_out>;
+                        };
+                    };
+                };
             };
         };
     };

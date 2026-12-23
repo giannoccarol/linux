@@ -3,6 +3,7 @@
 
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/tas2552.h>
+#include <linux/input-event-codes.h>
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -34,6 +35,16 @@ static struct snd_soc_jack_pin msm8994_jack_pins[] = {
 		.pin = "Headphone Jack",
 		.mask = SND_JACK_HEADPHONE,
 	},
+};
+
+/* The buttons of a headset, from the one that pulls the contact down most */
+static const struct {
+	int type, key;
+} msm8994_jack_keys[] = {
+	{ SND_JACK_BTN_0, KEY_MEDIA },
+	{ SND_JACK_BTN_1, KEY_VOICECOMMAND },
+	{ SND_JACK_BTN_2, KEY_VOLUMEUP },
+	{ SND_JACK_BTN_3, KEY_VOLUMEDOWN },
 };
 
 static int msm8994_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
@@ -176,16 +187,24 @@ static int msm8994_init(struct snd_soc_pcm_runtime *rtd)
 	 * only attaches LPI_MI2S / TX_CODEC_DMA, not SLIMBUS_0_RX.
 	 */
 	if (cpu_dai->id == SLIMBUS_0_RX) {
-		int rval;
+		int i, rval;
 
 		if (!priv->jack_setup) {
-			rval = snd_soc_card_jack_new_pins(card, "Headphone Jack",
-							  SND_JACK_HEADPHONE,
+			rval = snd_soc_card_jack_new_pins(card, "Headset Jack",
+							  SND_JACK_HEADSET |
+							  SND_JACK_BTN_0 |
+							  SND_JACK_BTN_1 |
+							  SND_JACK_BTN_2 |
+							  SND_JACK_BTN_3,
 							  &priv->jack,
 							  msm8994_jack_pins,
 							  ARRAY_SIZE(msm8994_jack_pins));
 			if (rval < 0)
 				return rval;
+			for (i = 0; i < ARRAY_SIZE(msm8994_jack_keys); i++)
+				snd_jack_set_key(priv->jack.jack,
+						 msm8994_jack_keys[i].type,
+						 msm8994_jack_keys[i].key);
 			priv->jack_setup = true;
 		}
 

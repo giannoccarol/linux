@@ -418,6 +418,7 @@
 		syna,startup-delay-ms = <60>;
 		/* 30, the firmware value, misses most double taps */
 		syna,gesture-wakeup-threshold = <10>;
+		syna,no-unblank-reset;
 
 		pinctrl-names = "default";
 		pinctrl-0 = <&touch_pins>;

@@ -79,6 +79,7 @@ struct f12_data {
 	unsigned long gestures;	/* enabled gestures, BIT(id) */
 	u16 f51_data;		/* custom F51 data: swipe direction */
 	struct gpio_desc *reset_gpio;
+	bool no_unblank_reset;	/* the controller runs on while the panel is off */
 	struct drm_panel_follower panel_follower;
 	struct work_struct reset_work;
 
@@ -744,6 +745,15 @@ static int rmi_f12_panel_preparing(struct drm_panel_follower *follower)
 	error = rmi_f12_update_gesture_mode(f12->sensor.fn);
 
 	/*
+	 * A reset makes the controller calibrate again, and a finger that is
+	 * already on the glass then becomes part of the baseline: the touch
+	 * does not answer until the firmware notices. Where the panel does
+	 * not need the reset, only use it if the gesture mode did not end.
+	 */
+	if (f12->no_unblank_reset && !error)
+		return 0;
+
+	/*
 	 * Match stock synaptics_ts_resume() (FB_EARLY_EVENT_BLANK):
 	 * leave gesture mode and pulse the touch reset line BEFORE the
 	 * in-cell panel resets and powers on.
@@ -1066,6 +1076,8 @@ static int rmi_f12_probe(struct rmi_function *fn)
 					 &f12->gesture_threshold);
 		device_property_read_u32(xdev, "syna,double-tap-time-ms",
 					 &f12->double_tap_ms);
+		f12->no_unblank_reset =
+			device_property_read_bool(xdev, "syna,no-unblank-reset");
 		rmi_f12_find_f51(fn, f12);
 
 		ret = devm_device_add_group(&fn->dev, &rmi_f12_gesture_group);

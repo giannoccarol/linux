@@ -63,6 +63,12 @@ properties:
       Wakeup threshold of Function 1 while the controller only reports wakeup
       gestures, in place of the one used with the display on.
 
+  syna,no-unblank-reset:
+    type: boolean
+    description:
+      The controller keeps its state while the display is off and does not have
+      to be reset when the display turns on again.
+
   syna,startup-delay-ms:
     description:
       Delay to wait after powering on the device.

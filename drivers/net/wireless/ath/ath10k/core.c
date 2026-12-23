@@ -9,6 +9,7 @@
 #include <linux/export.h>
 #include <linux/module.h>
 #include <linux/firmware.h>
+#include <linux/hex.h>
 #include <linux/of.h>
 #include <linux/property.h>
 #include <linux/dmi.h>
@@ -37,6 +38,7 @@ static unsigned int ath10k_cryptmode_param;
 static bool uart_print;
 static bool skip_otp;
 static bool fw_diag_log;
+static char ath10k_mac_addr_param[ETH_ALEN * 3];
 
 /* frame mode values are mapped as per enum ath10k_hw_txrx_mode */
 unsigned int ath10k_frame_mode = ATH10K_HW_TXRX_NATIVE_WIFI;
@@ -50,6 +52,8 @@ module_param_named(cryptmode, ath10k_cryptmode_param, uint, 0644);
 module_param(uart_print, bool, 0644);
 module_param(skip_otp, bool, 0644);
 module_param(fw_diag_log, bool, 0644);
+module_param_string(mac_addr, ath10k_mac_addr_param,
+		    sizeof(ath10k_mac_addr_param), 0600);
 module_param_named(frame_mode, ath10k_frame_mode, uint, 0644);
 module_param_named(coredump_mask, ath10k_coredump_mask, ulong, 0444);
 
@@ -61,6 +65,7 @@ MODULE_PARM_DESC(frame_mode,
 		 "Datapath frame mode (0: raw, 1: native wifi (default), 2: ethernet)");
 MODULE_PARM_DESC(coredump_mask, "Bitfield of what to include in firmware crash file");
 MODULE_PARM_DESC(fw_diag_log, "Diag based fw log debugging");
+MODULE_PARM_DESC(mac_addr, "Permanent address of the next device to probe, when neither the device tree nor ACPI has one");
 
 static const struct ath10k_hw_params ath10k_hw_params_list[] = {
 	{
@@ -3449,7 +3454,10 @@ static int ath10k_core_probe_fw(struct ath10k *ar)
 		ath10k_debug_print_board_info(ar);
 	}
 
-	device_get_mac_address(ar->dev, ar->mac_addr);
+	if (device_get_mac_address(ar->dev, ar->mac_addr) &&
+	    ath10k_mac_addr_param[0] &&
+	    !mac_pton(ath10k_mac_addr_param, ar->mac_addr))
+		ath10k_warn(ar, "ignoring the malformed mac_addr parameter\n");
 
 	ret = ath10k_core_init_firmware_features(ar);
 	if (ret) {

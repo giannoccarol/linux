@@ -243,6 +243,10 @@
 /* Audio Interface Control Register 6 */
 #define SP_AUD_INTERFACE_CTRL6_REG	0x69
 
+/* On-chip Microcontroller Control Register 3 */
+#define SP_OCM_CTRL3_REG		0x96
+#define SP_OCM_RST			BIT(7)
+
 /* Firmware Version Register */
 #define SP_FW_VER_REG			0xb7
 

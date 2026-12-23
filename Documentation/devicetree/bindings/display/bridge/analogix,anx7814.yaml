@@ -24,6 +24,13 @@ properties:
     maxItems: 1
     description: I2C address of the device.
 
+  clocks:
+    maxItems: 1
+    description: The reference clock of the chip, 27 MHz without it.
+
+  clock-names:
+    const: xtal
+
   interrupts:
     maxItems: 1
     description: Should contain the INTP interrupt.
@@ -43,6 +50,12 @@ properties:
 
   dvdd10-supply:
     description: Regulator for 1.0V digital core power.
+
+  mode-switch:
+    $ref: /schemas/types.yaml#/definitions/flag
+    description:
+      The output goes to a Type-C port, whose controller tells about the
+      hot plug detect of the DisplayPort alternate mode.
 
   ports:
     $ref: /schemas/graph.yaml#/properties/ports

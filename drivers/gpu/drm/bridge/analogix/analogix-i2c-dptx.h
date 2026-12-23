@@ -154,6 +154,7 @@
 
 /* DP Debug Register 1 */
 #define SP_DP_DEBUG1_REG		0xb0
+#define SP_FORCE_HPD			BIT(7)
 #define SP_DEBUG_PLL_LOCK		BIT(4)
 #define SP_POLLING_EN			BIT(1)
 
@@ -191,6 +192,8 @@
 
 /* DP Downspread Control Register 1 */
 #define SP_DP_DOWNSPREAD_CTRL1_REG	0xd0
+#define SP_SSC_EN			BIT(6)
+#define SP_SSC_DEPTH_4000PPM		0x08
 
 /* DP M Value Calculation Control Register */
 #define SP_DP_M_CALCULATION_CTRL_REG	0xd9

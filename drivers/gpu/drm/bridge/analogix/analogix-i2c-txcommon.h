@@ -182,6 +182,7 @@
 
 /* Analog Debug Register 2 */
 #define SP_ANALOG_DEBUG2_REG		0xdd
+#define SP_ANALOG_DEBUG2_DEFAULT	BIT(7)
 #define SP_FORCE_SW_OFF_BYPASS		0x20
 #define SP_XTAL_FRQ			0x1c
 #  define SP_XTAL_FRQ_19M2		(0x00 << 2)

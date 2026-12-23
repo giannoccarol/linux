@@ -1337,7 +1337,7 @@
 		vana-supply = <&vreg_l17a_2p7>;
 
 		orientation = <0>;	/* front */
-		rotation = <90>;
+		rotation = <270>;
 
 		port {
 			vs6955_ep: endpoint {
@@ -1368,7 +1368,7 @@
 
 		lens-focus = <&rear_lens>;
 		orientation = <1>;	/* back */
-		rotation = <270>;
+		rotation = <90>;
 
 		port {
 			imx230_ep: endpoint {

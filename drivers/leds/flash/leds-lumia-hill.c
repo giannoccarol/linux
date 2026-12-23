@@ -8,6 +8,7 @@
  */
 
 #include <linux/cleanup.h>
+#include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/led-class-flash.h>
@@ -15,6 +16,7 @@
 #include <linux/mutex.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 #define HILL_REG_ID		0x00
 #define HILL_REG_CURRENT(n)	(0x02 + (n))	/* three channels */
@@ -35,20 +37,26 @@
 
 #define HILL_ENABLE_STANDBY	0x03
 #define HILL_ENABLE_TORCH	0x06
-#define HILL_ENABLE_FLASH	0x07
 
-/* The code of the safety timer is five bits: (ms - 4) / 4 + 1 */
-#define HILL_TIMEOUT_STEP_US	4000
-#define HILL_TIMEOUT_MAX_US	124000
-#define HILL_TIMEOUT_DEFAULT_US	100000
+/*
+ * The controller also has a flash mode of its own, brighter but for 124 ms at
+ * most. A picture needs light for as long as the sensor exposes and reads all
+ * of its rows: like the 3.10 kernel, light it with the highest level of the
+ * steady light, which ends by itself should nobody turn it off.
+ */
+#define HILL_TIMEOUT_STEP_US	10000
+#define HILL_TIMEOUT_MAX_US	1500000
+#define HILL_TIMEOUT_DEFAULT_US	500000
 
 struct hill {
 	struct led_classdev_flash flash;
 	struct regmap *regmap;
-	struct regulator *vio;	/* pull-ups of the bus */
-	struct mutex lock;	/* one light mode at a time */
+	struct regulator *vio;		/* pull-ups of the bus */
+	struct mutex lock;		/* one light at a time */
+	struct delayed_work timeout;	/* the end of a strobe */
 	bool powered;
-	bool torch;
+	bool strobe;
+	u32 torch;			/* level of the steady light */
 };
 
 static struct hill *to_hill(struct led_classdev_flash *flash)
@@ -73,7 +81,7 @@ static int hill_power(struct hill *hill, bool on)
 }
 
 /* The enable register goes last: no light with an old current */
-static int hill_light(struct hill *hill, u32 level, u8 timer, u8 enable)
+static int hill_light(struct hill *hill, u32 level)
 {
 	struct reg_sequence seq[] = {
 		{ HILL_REG_CURRENT(0), HILL_CURRENT(level) },
@@ -81,8 +89,8 @@ static int hill_light(struct hill *hill, u32 level, u8 timer, u8 enable)
 		{ HILL_REG_CURRENT(2), HILL_CURRENT(level) },
 		{ HILL_REG_MODE, HILL_MODE_NORMAL },
 		{ HILL_REG_DROOP, 0 },
-		{ HILL_REG_TIMER, timer },
-		{ HILL_REG_ENABLE, enable },
+		{ HILL_REG_TIMER, 0 },
+		{ HILL_REG_ENABLE, HILL_ENABLE_TORCH },
 	};
 	int ret;
 
@@ -112,68 +120,82 @@ static int hill_dark(struct hill *hill)
 	return hill_power(hill, false);
 }
 
+/* The light of a picture goes first, then back to the steady one */
+static int hill_update(struct hill *hill)
+{
+	u32 level = hill->strobe ? hill->flash.brightness.val : hill->torch;
+
+	return level ? hill_light(hill, level) : hill_dark(hill);
+}
+
 static int hill_torch_set(struct led_classdev *cdev, enum led_brightness level)
 {
 	struct hill *hill = to_hill(lcdev_to_flcdev(cdev));
-	int ret;
 
 	guard(mutex)(&hill->lock);
 
-	if (level)
-		ret = hill_light(hill, level, 0, HILL_ENABLE_TORCH);
-	else
-		ret = hill_dark(hill);
-	if (!ret)
-		hill->torch = level;
+	hill->torch = level;
 
-	return ret;
+	return hill->strobe ? 0 : hill_update(hill);
 }
 
 static int hill_flash_brightness_set(struct led_classdev_flash *flash, u32 level)
 {
-	/* Kept in flash->brightness.val, used by the next strobe */
-	return 0;
+	struct hill *hill = to_hill(flash);
+
+	guard(mutex)(&hill->lock);
+
+	return hill->strobe ? hill_update(hill) : 0;
 }
 
 static int hill_timeout_set(struct led_classdev_flash *flash, u32 timeout)
 {
+	/* Kept in flash->timeout.val, for the next strobe */
 	return 0;
 }
 
+static void hill_timeout(struct work_struct *work)
+{
+	struct hill *hill = container_of(to_delayed_work(work), struct hill, timeout);
+
+	guard(mutex)(&hill->lock);
+
+	/* Strobed again while this waited for the lock */
+	if (delayed_work_pending(&hill->timeout))
+		return;
+
+	hill->strobe = false;
+	hill_update(hill);
+}
+
+/* A strobe during another one goes on from there */
 static int hill_strobe_set(struct led_classdev_flash *flash, bool state)
 {
 	struct hill *hill = to_hill(flash);
 
 	guard(mutex)(&hill->lock);
 
-	if (hill->torch)
-		return -EBUSY;
-	if (!state)
-		return hill_dark(hill);
+	if (state)
+		mod_delayed_work(system_percpu_wq, &hill->timeout,
+				 usecs_to_jiffies(flash->timeout.val));
+	else if (hill->strobe)
+		cancel_delayed_work(&hill->timeout);
+	else
+		return 0;
 
-	return hill_light(hill, flash->brightness.val,
-			  flash->timeout.val / HILL_TIMEOUT_STEP_US,
-			  HILL_ENABLE_FLASH);
+	hill->strobe = state;
+
+	return hill_update(hill);
 }
 
 static int hill_strobe_get(struct led_classdev_flash *flash, bool *state)
 {
 	struct hill *hill = to_hill(flash);
-	unsigned int val;
-	int ret;
 
 	guard(mutex)(&hill->lock);
 
-	*state = false;
-	if (!hill->powered)
-		return 0;
+	*state = hill->strobe;
 
-	/* Back to standby by itself when the safety timer expires */
-	ret = regmap_read(hill->regmap, HILL_REG_ENABLE, &val);
-	if (ret)
-		return ret;
-
-	*state = val == HILL_ENABLE_FLASH;
 	return 0;
 }
 
@@ -213,6 +235,8 @@ static int hill_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
+	i2c_set_clientdata(client, hill);
+
 	hill->regmap = devm_regmap_init_i2c(client, &hill_regmap_config);
 	if (IS_ERR(hill->regmap))
 		return dev_err_probe(dev, PTR_ERR(hill->regmap), "no regmap\n");
@@ -245,6 +269,9 @@ static int hill_probe(struct i2c_client *client)
 	ret = devm_add_action_or_reset(dev, hill_off, hill);
 	if (ret)
 		return ret;
+	ret = devm_delayed_work_autocancel(dev, &hill->timeout, hill_timeout);
+	if (ret)
+		return ret;
 
 	flash = &hill->flash;
 	flash->ops = &hill_flash_ops;
@@ -267,6 +294,16 @@ static int hill_probe(struct i2c_client *client)
 	return ret;
 }
 
+/* A torch stays on while the system sleeps, the light of a picture does not */
+static int hill_suspend(struct device *dev)
+{
+	struct hill *hill = dev_get_drvdata(dev);
+
+	return hill_strobe_set(&hill->flash, false);
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(hill_pm_ops, hill_suspend, NULL);
+
 static const struct of_device_id hill_of_match[] = {
 	{ .compatible = "microsoft,lumia-hill-flash" },
 	{ }
@@ -277,6 +314,7 @@ static struct i2c_driver hill_driver = {
 	.driver = {
 		.name = "lumia-hill-flash",
 		.of_match_table = hill_of_match,
+		.pm = pm_sleep_ptr(&hill_pm_ops),
 	},
 	.probe = hill_probe,
 };

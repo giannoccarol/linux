@@ -17,6 +17,7 @@
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/usb/pd.h>
 
 /*
  * Delete all generic (msm8994.dtsi) reserved
@@ -594,7 +595,42 @@
 		regulator-always-on; /* Turning off DDR power doesn't sound good. */
 	};
 
-	/* ANX7816 HDMI bridge (needs MDSS HDMI) */
+	/* The DisplayPort of the Type-C port, from the HDMI of the SoC */
+	anx7816: bridge@39 {
+		compatible = "analogix,anx7816";
+		reg = <0x39>;
+
+		clocks = <&rpmcc RPM_SMD_DIV_CLK3>;
+		clock-names = "xtal";
+
+		pd-gpios = <&pmi8994_gpios 6 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&pmi8994_gpios 7 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&anx7816_default>;
+		pinctrl-names = "default";
+
+		mode-switch;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				anx7816_in: endpoint {
+					remote-endpoint = <&hdmi_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				anx7816_out: endpoint {
+					remote-endpoint = <&uc120_ss>;
+				};
+			};
+		};
+	};
 };
 
 &blsp2_spi4 {
@@ -618,22 +654,58 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&uc120_int_default>;
 		usb-psy-name = "qcom-smbchg-usb";
+		/* A TI HD3SS460 switches the lanes */
 		orientation-gpios = <&pmi8994_gpios 8 GPIO_ACTIVE_HIGH>;
+		amsel-gpios = <&pmi8994_gpios 9 GPIO_ACTIVE_HIGH>;
+		enable-gpios = <&pmi8994_gpios 10 GPIO_ACTIVE_HIGH>;
 		vbus-supply = <&otg_vbus>;
 		vconn-supply = <&vreg_bst_5p0>;
 
 		connector {
 			compatible = "usb-c-connector";
 			label = "USB-C";
-			pd-disable;
 			power-role = "dual";
 			try-power-role = "sink";
 			data-role = "dual";
 			typec-power-opmode = "default";
+			source-pdos = <PDO_FIXED(5000, 900, PDO_FIXED_DUAL_ROLE |
+							    PDO_FIXED_SUSPEND |
+							    PDO_FIXED_USB_COMM |
+							    PDO_FIXED_DATA_SWAP)>;
+			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
+							   PDO_FIXED_USB_COMM |
+							   PDO_FIXED_DATA_SWAP)>;
+			op-sink-microwatt = <2500000>;
+			sink-vdos-v1 = <VDO_IDH(1, 1, IDH_PTYPE_PERIPH, 1, 0, 0, 0x045e)
+					VDO_CERT(0)
+					VDO_PRODUCT(0x0a00, 0)>;
 
-			port {
-				uc120_hs: endpoint {
-					remote-endpoint = <&usb3_role_switch>;
+			altmodes {
+				displayport {
+					svid = /bits/ 16 <0xff01>;
+					/* Source, on a receptacle, pins C and E */
+					vdo = <0x00001446>;
+				};
+			};
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					uc120_hs: endpoint {
+						remote-endpoint = <&usb3_role_switch>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+
+					uc120_ss: endpoint {
+						remote-endpoint = <&anx7816_out>;
+					};
 				};
 			};
 		};
@@ -649,6 +721,28 @@
 		enable-gpios = <&pm8994_gpios 19 GPIO_ACTIVE_HIGH>;
 		clocks = <&divclk4>;
 	};
+};
+
+&hdmi {
+	/* Without the keys of the QFPROM: the bridge on the board takes no HDCP */
+	reg = <0xfd9a8000 0x38c>;
+	reg-names = "core_physical";
+
+	core-vdda-supply = <&vreg_l12a_1p8>;
+	core-vcc-supply = <&vreg_s4a_1p8>;
+
+	status = "okay";
+};
+
+&hdmi_out {
+	remote-endpoint = <&anx7816_in>;
+};
+
+&hdmi_phy {
+	vddio-supply = <&vreg_l12a_1p8>;
+	vcca-supply = <&vreg_l28a_1p0>;
+
+	status = "okay";
 };
 
 &pm8994_gpios {
@@ -815,6 +909,15 @@
 &pmi8994_gpios {
 	pinctrl-0 = <&hd3ss460_amsel &hd3ss460_en>;
 	pinctrl-names = "default";
+
+	anx7816_default: anx7816-default-state {
+		pins = "gpio6", "gpio7";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <2>;	/* 1.8 V */
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_HIGH>;
+		drive-push-pull;
+		bias-disable;
+	};
 
 	/*
 	 * This device uses a TI HD3SS460 Type-C MUX

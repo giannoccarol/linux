@@ -1239,6 +1239,21 @@ static u32 csid_get_lane_assign(struct csiphy_lanes_cfg *lane_cfg, int num_lanes
 }
 
 /*
+ * csid_link_shares_output - Check a second source link may join an enabled one
+ * @linked: ISPIF line entity the source pad already feeds
+ * @entity: ISPIF line entity of the new link
+ *
+ * The CSID broadcasts what it receives to every ISPIF interface, so that one
+ * line can take the raw frames of the sensor while another feeds the PIX input
+ * of the VFE.
+ */
+static bool csid_link_shares_output(struct media_entity *linked,
+				    struct media_entity *entity)
+{
+	return linked != entity && linked->ops == entity->ops;
+}
+
+/*
  * csid_link_setup - Setup CSID connections
  * @entity: Pointer to media entity structure
  * @local: Pointer to local pad
@@ -1251,9 +1266,14 @@ static int csid_link_setup(struct media_entity *entity,
 			   const struct media_pad *local,
 			   const struct media_pad *remote, u32 flags)
 {
-	if (flags & MEDIA_LNK_FL_ENABLED)
-		if (media_pad_remote_pad_first(local))
+	if (flags & MEDIA_LNK_FL_ENABLED) {
+		struct media_pad *linked = media_pad_remote_pad_first(local);
+
+		if (linked && (local->flags & MEDIA_PAD_FL_SINK ||
+			       !csid_link_shares_output(linked->entity,
+							remote->entity)))
 			return -EBUSY;
+	}
 
 	if ((local->flags & MEDIA_PAD_FL_SINK) &&
 	    (flags & MEDIA_LNK_FL_ENABLED)) {

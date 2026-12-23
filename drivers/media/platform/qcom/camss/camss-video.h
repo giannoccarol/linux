@@ -52,6 +52,11 @@ struct camss_video {
 	 * stops that subdev, not the sources upstream of it.
 	 */
 	bool shares_source;
+	/*
+	 * First subdev found already streaming for another video node when
+	 * this one started. That node must start first and stop last.
+	 */
+	struct v4l2_subdev *shared;
 	const struct camss_format_info *formats;
 	unsigned int nformats;
 };

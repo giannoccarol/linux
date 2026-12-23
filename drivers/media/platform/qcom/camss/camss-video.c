@@ -294,6 +294,7 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (ret < 0)
 		goto error;
 
+	video->shared = NULL;
 	entity = &vdev->entity;
 	while (1) {
 		pad = &entity->pads[0];
@@ -306,6 +307,12 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 
 		entity = pad->entity;
 		subdev = media_entity_to_v4l2_subdev(entity);
+
+		/* From here up another video node of the CSID has started */
+		if (v4l2_subdev_is_streaming(subdev)) {
+			video->shared = subdev;
+			break;
+		}
 
 		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
 		if (ret < 0 && ret != -ENOIOCTLCMD)
@@ -347,6 +354,9 @@ static void video_stop_streaming(struct vb2_queue *q)
 
 		entity = pad->entity;
 		subdev = media_entity_to_v4l2_subdev(entity);
+
+		if (subdev == video->shared)
+			break;
 
 		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
 

@@ -2211,7 +2211,7 @@
 				 <&dsi0_phy 0>,
 				 <&dsi1_phy 1>,
 				 <&dsi1_phy 0>,
-				 <0>;
+				 <&hdmi_phy>;
 
 			assigned-clocks = <&mmcc MMPLL0_PLL>,
 					  <&mmcc MMPLL1_PLL>,
@@ -2292,6 +2292,13 @@
 						reg = <1>;
 						mdp5_intf2_out: endpoint {
 							remote-endpoint = <&dsi1_in>;
+						};
+					};
+
+					port@2 {
+						reg = <2>;
+						mdp5_intf3_out: endpoint {
+							remote-endpoint = <&hdmi_in>;
 						};
 					};
 				};
@@ -2433,6 +2440,69 @@
 				clocks = <&mmcc MDSS_AHB_CLK>,
 					 <&xo_board>;
 				clock-names = "iface", "ref";
+
+				status = "disabled";
+			};
+
+			hdmi: hdmi-tx@fd9a8000 {
+				compatible = "qcom,hdmi-tx-8994";
+				reg = <0xfd9a8000 0x38c>,
+				      <0xfc4b8000 0x6fff>;
+				reg-names = "core_physical",
+					    "qfprom_physical";
+
+				interrupt-parent = <&mdss>;
+				interrupts = <8>;
+
+				clocks = <&mmcc MDSS_MDP_CLK>,
+					 <&mmcc MDSS_AHB_CLK>,
+					 <&mmcc MDSS_HDMI_CLK>,
+					 <&mmcc MDSS_HDMI_AHB_CLK>,
+					 <&mmcc MDSS_EXTPCLK_CLK>;
+				clock-names = "mdp_core",
+					      "iface",
+					      "core",
+					      "alt_iface",
+					      "extp";
+
+				phys = <&hdmi_phy>;
+				#sound-dai-cells = <1>;
+
+				status = "disabled";
+
+				ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					port@0 {
+						reg = <0>;
+						hdmi_in: endpoint {
+							remote-endpoint = <&mdp5_intf3_out>;
+						};
+					};
+
+					port@1 {
+						reg = <1>;
+						hdmi_out: endpoint {
+						};
+					};
+				};
+			};
+
+			hdmi_phy: phy@fd9a8600 {
+				compatible = "qcom,hdmi-phy-8994";
+				reg = <0xfd9a8600 0xac4>,
+				      <0xfd9a9200 0x0cc>;
+				reg-names = "hdmi_pll",
+					    "hdmi_phy";
+
+				clocks = <&mmcc MDSS_AHB_CLK>,
+					 <&xo_board>;
+				clock-names = "iface",
+					      "xo";
+
+				#clock-cells = <0>;
+				#phy-cells = <0>;
 
 				status = "disabled";
 			};

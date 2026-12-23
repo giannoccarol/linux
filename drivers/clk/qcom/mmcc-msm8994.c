@@ -1020,7 +1020,7 @@ static struct clk_rcg2 extpclk_clk_src = {
 		.name = "extpclk_clk_src",
 		.parent_data = mmss_xo_hdmi,
 		.num_parents = ARRAY_SIZE(mmss_xo_hdmi),
-		.ops = &clk_rcg2_ops,
+		.ops = &clk_byte_ops,
 		.flags = CLK_SET_RATE_PARENT,
 	},
 };

@@ -1010,21 +1010,8 @@
 	};
 };
 
-&pmi8994_spmi_regulators {
-	vdd_gfx: s2 {
-		regulator-min-microvolt = <980000>;
-		regulator-max-microvolt = <980000>;
-	};
-};
-
-&mmcc {
-	vdd-gfx-supply = <&vdd_gfx>;
-};
-
-
 &ocmem {
 	compatible = "qcom,msm8994-ocmem";
-	vdd-gfx-supply = <&vdd_gfx>;
 };
 
 &rpm_requests {

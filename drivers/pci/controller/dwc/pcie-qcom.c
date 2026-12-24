@@ -745,6 +745,7 @@ static int qcom_pcie_init_msm8994(struct qcom_pcie *pcie)
 static int qcom_pcie_post_init_msm8994(struct qcom_pcie *pcie)
 {
 	qcom_pcie_set_slot_cap(pcie->pci);
+	pcie->pci->l1ss_support = true;
 
 	return 0;
 }

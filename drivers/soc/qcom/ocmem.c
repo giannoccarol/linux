@@ -12,9 +12,11 @@
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
 #include <linux/clk.h>
+#include <linux/interconnect.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -59,13 +61,18 @@ struct ocmem {
 	void __iomem *mmio;
 	struct clk *core_clk;
 	struct clk *iface_clk;
-	struct regulator *vdd_gfx;
+	struct icc_path *path;
 	unsigned int num_ports;
 	unsigned int num_macros;
 	bool interleaved;
 	struct ocmem_region *regions;
 	unsigned long active_allocations;
+	struct mutex lock;		/* The regions, and users */
+	unsigned int users;
 };
+
+/* As fast as it gets for as long as somebody uses it: no change under an access */
+#define OCMEM_PEAK_BW				U32_MAX
 
 #define OCMEM_MIN_ALIGN				SZ_64K
 #define OCMEM_MIN_ALLOC				SZ_64K
@@ -109,6 +116,54 @@ static inline void ocmem_write(struct ocmem *ocmem, u32 reg, u32 data)
 static inline u32 ocmem_read(struct ocmem *ocmem, u32 reg)
 {
 	return readl(ocmem->mmio + reg);
+}
+
+/*
+ * The clocks, for as long as somebody uses the memory. The clock of the memory
+ * takes the rail of the graphics along. Both belong to the RPM, which keeps the
+ * two sides of the registers in step: switch the rail behind its back, and the
+ * registers answer with old values and in the end not at all.
+ */
+static int ocmem_power_get(struct ocmem *ocmem)
+{
+	int ret;
+
+	if (ocmem->users++)
+		return 0;
+
+	ret = icc_set_bw(ocmem->path, 0, OCMEM_PEAK_BW);
+	if (ret)
+		goto err_users;
+
+	ret = clk_prepare_enable(ocmem->core_clk);
+	if (ret)
+		goto err_path;
+
+	ret = clk_prepare_enable(ocmem->iface_clk);
+	if (ret)
+		goto err_core_disable;
+
+	return 0;
+
+err_core_disable:
+	clk_disable_unprepare(ocmem->core_clk);
+err_path:
+	icc_set_bw(ocmem->path, 0, 0);
+err_users:
+	ocmem->users--;
+	dev_err(ocmem->dev, "could not power up: %d\n", ret);
+
+	return ret;
+}
+
+static void ocmem_power_put(struct ocmem *ocmem)
+{
+	if (--ocmem->users)
+		return;
+
+	clk_disable_unprepare(ocmem->iface_clk);
+	clk_disable_unprepare(ocmem->core_clk);
+	icc_set_bw(ocmem->path, 0, 0);
 }
 
 static void update_ocmem(struct ocmem *ocmem)
@@ -230,6 +285,8 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
 	if (test_and_set_bit_lock(BIT(client), &ocmem->active_allocations))
 		return ERR_PTR(-EBUSY);
 
+	guard(mutex)(&ocmem->lock);
+
 	struct ocmem_buf *buf __free(kfree) = kzalloc_obj(*buf);
 	if (!buf) {
 		ret = -ENOMEM;
@@ -242,19 +299,23 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
 	buf->addr = device_address(ocmem, client, buf->offset);
 	buf->len = size;
 
+	ret = ocmem_power_get(ocmem);
+	if (ret)
+		goto err_unlock;
+
 	if (qcom_scm_ocmem_lock_available()) {
 		if (qcom_scm_restore_sec_cfg_available()) {
 			ret = qcom_scm_restore_sec_cfg(QCOM_SCM_OCMEM_DEV_ID,
 						       0);
 			if (ret)
-				goto err_unlock;
+				goto err_power_put;
 		}
 		ret = qcom_scm_ocmem_lock(ocmem_tz_id(client),
 					  buf->offset, buf->len, WIDE_MODE);
 		if (ret) {
 			dev_err(ocmem->dev, "could not lock: %d\n", ret);
 			ret = -EINVAL;
-			goto err_unlock;
+			goto err_power_put;
 		}
 		update_range(ocmem, buf, CORE_ON, WIDE_MODE);
 	} else {
@@ -271,6 +332,8 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
 
 	return_ptr(buf);
 
+err_power_put:
+	ocmem_power_put(ocmem);
 err_unlock:
 	clear_bit_unlock(BIT(client), &ocmem->active_allocations);
 
@@ -285,8 +348,12 @@ void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
 	if (WARN_ON(client != OCMEM_GRAPHICS && client != OCMEM_VIDEO))
 		return;
 
-	update_range(ocmem, buf, CLK_OFF, MODE_DEFAULT);
+	guard(mutex)(&ocmem->lock);
 
+	/*
+	 * The secure firmware clears what it unlocks, and waits for that without
+	 * a time limit: the memory can go off only afterwards.
+	 */
 	if (qcom_scm_ocmem_lock_available()) {
 		int ret;
 
@@ -298,6 +365,10 @@ void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
 		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, 0x0);
 		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END, 0x0);
 	}
+
+	update_range(ocmem, buf, CLK_OFF, MODE_DEFAULT);
+
+	ocmem_power_put(ocmem);
 
 	kfree(buf);
 
@@ -332,58 +403,43 @@ static int ocmem_dev_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(ocmem->iface_clk),
 				     "Unable to get iface clock\n");
 
-	ocmem->vdd_gfx = devm_regulator_get_optional(dev, "vdd-gfx");
-	if (IS_ERR(ocmem->vdd_gfx)) {
-		if (PTR_ERR(ocmem->vdd_gfx) != -ENODEV)
-			return dev_err_probe(dev, PTR_ERR(ocmem->vdd_gfx),
-					     "Unable to get vdd-gfx\n");
-		ocmem->vdd_gfx = NULL;
-	}
-	if (ocmem->vdd_gfx) {
-		ret = regulator_enable(ocmem->vdd_gfx);
-		if (ret)
-			return dev_err_probe(dev, ret,
-					     "Failed to enable vdd-gfx\n");
-	}
+	ocmem->path = devm_of_icc_get(dev, NULL);
+	if (IS_ERR(ocmem->path))
+		return dev_err_probe(dev, PTR_ERR(ocmem->path),
+				     "Unable to get interconnect path\n");
+
+	/* On for good, for the boards that describe it: the RPM does the rest */
+	ret = devm_regulator_get_enable_optional(dev, "vdd-gfx");
+	if (ret && ret != -ENODEV)
+		return dev_err_probe(dev, ret, "Failed to enable vdd-gfx\n");
 
 	ocmem->mmio = devm_platform_ioremap_resource_byname(pdev, "ctrl");
-	if (IS_ERR(ocmem->mmio)) {
-		ret = PTR_ERR(ocmem->mmio);
-		dev_err_probe(&pdev->dev, ret,
-			      "Failed to ioremap ocmem_ctrl resource\n");
-		goto err_vdd_disable;
-	}
+	if (IS_ERR(ocmem->mmio))
+		return dev_err_probe(dev, PTR_ERR(ocmem->mmio),
+				     "Failed to ioremap ocmem_ctrl resource\n");
 
 	ocmem->memory = platform_get_resource_byname(pdev, IORESOURCE_MEM,
 						     "mem");
-	if (!ocmem->memory) {
-		dev_err(dev, "Could not get mem region\n");
-		ret = -ENXIO;
-		goto err_vdd_disable;
-	}
+	if (!ocmem->memory)
+		return dev_err_probe(dev, -ENXIO, "Could not get mem region\n");
+
+	ret = devm_mutex_init(dev, &ocmem->lock);
+	if (ret)
+		return ret;
 
 	/* The core clock is synchronous with graphics */
 	WARN_ON(clk_set_rate(ocmem->core_clk, 1000) < 0);
 
-	ret = clk_prepare_enable(ocmem->core_clk);
-	if (ret) {
-		dev_err_probe(ocmem->dev, ret, "Failed to enable core clock\n");
-		goto err_vdd_disable;
-	}
-
-	ret = clk_prepare_enable(ocmem->iface_clk);
-	if (ret) {
-		clk_disable_unprepare(ocmem->core_clk);
-		dev_err_probe(ocmem->dev, ret, "Failed to enable iface clock\n");
-		goto err_vdd_disable;
-	}
+	ret = ocmem_power_get(ocmem);
+	if (ret)
+		return ret;
 
 	if (qcom_scm_restore_sec_cfg_available()) {
 		dev_dbg(dev, "configuring scm\n");
 		ret = qcom_scm_restore_sec_cfg(QCOM_SCM_OCMEM_DEV_ID, 0);
 		if (ret) {
 			dev_err_probe(dev, ret, "Could not enable secure configuration\n");
-			goto err_clk_disable;
+			goto out_power_put;
 		}
 	}
 
@@ -409,7 +465,7 @@ static int ocmem_dev_probe(struct platform_device *pdev)
 				      sizeof(struct ocmem_region), GFP_KERNEL);
 	if (!ocmem->regions) {
 		ret = -ENOMEM;
-		goto err_clk_disable;
+		goto out_power_put;
 	}
 
 	for (i = 0; i < ocmem->config->num_regions; i++) {
@@ -417,7 +473,7 @@ static int ocmem_dev_probe(struct platform_device *pdev)
 
 		if (WARN_ON(num_banks > ARRAY_SIZE(region->macro_state))) {
 			ret = -EINVAL;
-			goto err_clk_disable;
+			goto out_power_put;
 		}
 
 		region->mode = MODE_DEFAULT;
@@ -438,25 +494,10 @@ static int ocmem_dev_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, ocmem);
 
-	return 0;
+out_power_put:
+	ocmem_power_put(ocmem);
 
-err_clk_disable:
-	clk_disable_unprepare(ocmem->core_clk);
-	clk_disable_unprepare(ocmem->iface_clk);
-err_vdd_disable:
-	if (ocmem->vdd_gfx)
-		regulator_disable(ocmem->vdd_gfx);
 	return ret;
-}
-
-static void ocmem_dev_remove(struct platform_device *pdev)
-{
-	struct ocmem *ocmem = platform_get_drvdata(pdev);
-
-	clk_disable_unprepare(ocmem->core_clk);
-	clk_disable_unprepare(ocmem->iface_clk);
-	if (ocmem->vdd_gfx)
-		regulator_disable(ocmem->vdd_gfx);
 }
 
 static const struct ocmem_config ocmem_8226_config = {
@@ -486,7 +527,6 @@ MODULE_DEVICE_TABLE(of, ocmem_of_match);
 
 static struct platform_driver ocmem_driver = {
 	.probe = ocmem_dev_probe,
-	.remove = ocmem_dev_remove,
 	.driver = {
 		.name = "ocmem",
 		.of_match_table = ocmem_of_match,

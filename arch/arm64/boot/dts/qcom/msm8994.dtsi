@@ -2618,9 +2618,11 @@
 			      <0xfec00000 0x200000>;
 			reg-names = "ctrl", "mem";
 			ranges = <0 0xfec00000 0x200000>;
-			clocks = <&rpmcc RPM_SMD_OCMEMGX_CLK>,
-				 <&mmcc OCMEMCX_OCMEMNOC_CLK>;
-			clock-names = "core", "iface";
+			clocks = <&mmcc OCMEMCX_OCMEMNOC_CLK>;
+			clock-names = "iface";
+			/* The clock of the memory itself comes from here */
+			interconnects = <&ovirt OCMEM_MAS_VIDEO_P0_OCMEM RPM_ACTIVE_TAG
+					 &ovirt OCMEM_SLV_OCMEM RPM_ACTIVE_TAG>;
 
 			#address-cells = <1>;
 			#size-cells = <1>;

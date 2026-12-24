@@ -3302,6 +3302,22 @@ static void genpd_dev_pm_detach(struct device *dev, bool power_off)
 		device_unregister(dev);
 }
 
+/*
+ * The default performance state is set when a device gets attached, before its
+ * driver is there to enable runtime PM: as for a device that is in use. One that
+ * turns out to be suspended does not need it until it is resumed.
+ */
+static void genpd_drop_suspended_pstate(struct device *dev)
+{
+	struct generic_pm_domain_data *gpd_data = dev_gpd_data(dev);
+	struct generic_pm_domain *genpd = dev_to_genpd(dev);
+
+	genpd_lock(genpd);
+	if (pm_runtime_suspended(dev) && gpd_data->performance_state)
+		gpd_data->rpm_pstate = genpd_drop_performance_state(dev);
+	genpd_unlock(genpd);
+}
+
 static void genpd_dev_pm_sync(struct device *dev)
 {
 	struct generic_pm_domain *pd;
@@ -3310,6 +3326,7 @@ static void genpd_dev_pm_sync(struct device *dev)
 	if (IS_ERR(pd))
 		return;
 
+	genpd_drop_suspended_pstate(dev);
 	genpd_queue_power_off_work(pd);
 }
 
@@ -3521,6 +3538,7 @@ struct device *genpd_dev_pm_attach_by_id(struct device *dev,
 	}
 
 	pm_runtime_enable(virt_dev);
+	genpd_drop_suspended_pstate(virt_dev);
 	genpd_queue_power_off_work(dev_to_genpd(virt_dev));
 
 	return virt_dev;

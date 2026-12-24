@@ -1221,7 +1221,8 @@ drm_atomic_helper_connector_hdmi_update(struct drm_connector *connector,
 
 	if (status == connector_status_connected) {
 		// TODO: also handle scramber, HDMI sink is now connected.
-		drm_connector_hdmi_audio_plugged_notify(connector, true);
+		if (!connector->hdmi_audio.follows_video)
+			drm_connector_hdmi_audio_plugged_notify(connector, true);
 		drm_connector_cec_phys_addr_set(connector);
 	}
 }

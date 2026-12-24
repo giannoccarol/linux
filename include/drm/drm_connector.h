@@ -2022,6 +2022,15 @@ struct drm_connector_hdmi_audio {
 	bool last_state;
 
 	/**
+	 * @follows_video:
+	 *
+	 * The sink only takes audio along with a picture: the driver reports it
+	 * with drm_connector_hdmi_audio_plugged_notify() when it enables and
+	 * disables the video, rather than the helpers on a hotplug.
+	 */
+	bool follows_video;
+
+	/**
 	 * @dai_port:
 	 *
 	 * The port in DT that is used for the Codec DAI.

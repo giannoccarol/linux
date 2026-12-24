@@ -27,6 +27,9 @@ int q6voice_set_cal(struct q6voice *v, const void *data, size_t size);
 int q6voice_set_rx_vol_step(struct q6voice *v, enum q6voice_path_type path,
 			    unsigned int step);
 int q6voice_get_rx_vol_step(struct q6voice *v);
+int q6voice_set_tx_mute(struct q6voice *v, enum q6voice_path_type path,
+			bool mute);
+bool q6voice_get_tx_mute(struct q6voice *v);
 
 /* Modem subscription whose voice session the next call attaches to */
 enum q6voice_subscription {

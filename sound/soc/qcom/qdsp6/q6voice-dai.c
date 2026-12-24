@@ -162,6 +162,31 @@ static int q6voice_vol_step_put(struct snd_kcontrol *kcontrol,
 	return ret ?: 1;
 }
 
+static int q6voice_tx_mute_get(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+
+	ucontrol->value.integer.value[0] = q6voice_get_tx_mute(v);
+	return 0;
+}
+
+static int q6voice_tx_mute_put(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+	bool mute = ucontrol->value.integer.value[0];
+	int ret;
+
+	if (mute == q6voice_get_tx_mute(v))
+		return 0;
+	ret = q6voice_set_tx_mute(v, Q6VOICE_PATH_VOICE, mute);
+
+	return ret ?: 1;
+}
+
 static const char * const q6voice_sub_texts[] = { "Primary", "Secondary" };
 static SOC_ENUM_SINGLE_EXT_DECL(q6voice_sub_enum, q6voice_sub_texts);
 
@@ -198,6 +223,8 @@ static const struct snd_kcontrol_new q6voice_controls[] = {
 	SOC_SINGLE_EXT("Voice Rx Volume Step", SND_SOC_NOPM, 0,
 		       Q6VOICE_DAI_VOL_STEP_MAX, 0,
 		       q6voice_vol_step_get, q6voice_vol_step_put),
+	SOC_SINGLE_EXT("Voice Tx Mute", SND_SOC_NOPM, 0, 1, 0,
+		       q6voice_tx_mute_get, q6voice_tx_mute_put),
 };
 
 static const struct snd_kcontrol_new voice_tx_mixer_controls[] = {

@@ -11,6 +11,9 @@
 #define VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION	0x00011140
 #define VSS_ISTREAM_CMD_REGISTER_CALIBRATION_DATA_V2	0x00011369
 #define VSS_ISTREAM_CMD_DEREGISTER_CALIBRATION_DATA	0x0001127A
+#define VSS_IVOLUME_CMD_MUTE_V2				0x0001138B
+
+#define VSS_IVOLUME_DIRECTION_TX	0
 
 struct vss_istream_cmd_create_passive_control_session_cmd {
 	struct apr_hdr hdr;
@@ -27,6 +30,14 @@ struct vss_istream_cmd_register_calibration_data_v2_cmd {
 	u32 cal_mem_size;
 	/* The table's columns, in the order the table has them */
 	u8 column_info[Q6VOICE_COL_INFO_MAX];
+} __packed;
+
+struct vss_ivolume_cmd_mute_v2_cmd {
+	struct apr_hdr hdr;
+
+	u16 direction;
+	u16 mute_flag;
+	u16 ramp_duration_ms;
 } __packed;
 
 /*
@@ -78,6 +89,21 @@ int q6cvs_deregister_cal(struct q6voice_session *cvs)
 	return q6voice_common_send(cvs, &cmd.hdr);
 }
 EXPORT_SYMBOL_GPL(q6cvs_deregister_cal);
+
+/* Silence what the other party hears, before the vocoder */
+int q6cvs_set_tx_mute(struct q6voice_session *cvs, bool mute, u16 ramp_ms)
+{
+	struct vss_ivolume_cmd_mute_v2_cmd cmd = {};
+
+	cmd.hdr.pkt_size = sizeof(cmd);
+	cmd.hdr.opcode = VSS_IVOLUME_CMD_MUTE_V2;
+	cmd.direction = VSS_IVOLUME_DIRECTION_TX;
+	cmd.mute_flag = mute;
+	cmd.ramp_duration_ms = ramp_ms;
+
+	return q6voice_common_send(cvs, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6cvs_set_tx_mute);
 
 static int q6cvs_probe(struct apr_device *adev)
 {

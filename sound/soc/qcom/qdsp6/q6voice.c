@@ -92,6 +92,8 @@ struct q6voice {
 	struct q6voice_cal *cal;
 	/* RX volume step, -1 until set */
 	int rx_vol_step;
+	/* The other party doesn't hear us */
+	bool tx_mute;
 	/* subscription of the next call (enum q6voice_subscription) */
 	int sub;
 };
@@ -107,6 +109,7 @@ static const char * const q6voice_session_names[Q6VOICE_SUB_COUNT] = {
 };
 
 #define Q6VOICE_VOL_RAMP_MS	20
+#define Q6VOICE_MUTE_RAMP_MS	20
 
 /*
  * Copy the call's tables into memory the DSP maps: the memory table in the
@@ -258,6 +261,13 @@ static struct q6voice_session *q6voice_cvp_create(struct q6voice_path *p,
 	return q6cvp_session_create(p->type, tx, rx, 0, 0);
 }
 
+static int q6voice_send_tx_mute(struct q6voice_path *p, u16 ramp_ms)
+{
+	struct q6voice_session *cvs = p->runtime->sessions[Q6VOICE_SERVICE_CVS];
+
+	return cvs ? q6cvs_set_tx_mute(cvs, p->v->tx_mute, ramp_ms) : -ENODEV;
+}
+
 static int q6voice_path_start(struct q6voice_path *p)
 {
 	struct device *dev = p->v->dev;
@@ -281,8 +291,8 @@ static int q6voice_path_start(struct q6voice_path *p)
 
 		guard(mutex)(&p->v->cal_lock);
 
-		/* the modem's stream, for its calibration */
-		if (p->v->cal && !p->runtime->sessions[Q6VOICE_SERVICE_CVS]) {
+		/* the modem's stream, for its calibration and the mute */
+		if (!p->runtime->sessions[Q6VOICE_SERVICE_CVS]) {
 			cvs = q6cvs_session_create(p->type,
 						   q6voice_session_names[READ_ONCE(p->v->sub)]);
 			if (IS_ERR(cvs))
@@ -311,6 +321,11 @@ static int q6voice_path_start(struct q6voice_path *p)
 		dev_err(dev, "failed to attach cvp to mvm: %d\n", ret);
 		goto attach_err;
 	}
+
+	/* Before the voice starts: a call that moves to another device muted */
+	ret = q6voice_send_tx_mute(p, 0);
+	if (ret && p->v->tx_mute)
+		dev_err(dev, "failed to mute the microphone: %d\n", ret);
 
 	ret = q6mvm_start(mvm, true);
 	if (ret) {
@@ -560,6 +575,36 @@ int q6voice_get_rx_vol_step(struct q6voice *v)
 	return v->rx_vol_step;
 }
 EXPORT_SYMBOL_GPL(q6voice_get_rx_vol_step);
+
+/**
+ * q6voice_set_tx_mute() - Mute or unmute the microphone
+ * @v: q6voice
+ * @path: voice path
+ * @mute: whether the other party hears silence
+ *
+ * Applies now during a call, and to the calls after it.
+ */
+int q6voice_set_tx_mute(struct q6voice *v, enum q6voice_path_type path,
+			bool mute)
+{
+	struct q6voice_path *p = &v->paths[path];
+	int ret = 0;
+
+	mutex_lock(&p->lock);
+	v->tx_mute = mute;
+	if (p->runtime && p->runtime->started == 3)
+		ret = q6voice_send_tx_mute(p, Q6VOICE_MUTE_RAMP_MS);
+	mutex_unlock(&p->lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6voice_set_tx_mute);
+
+bool q6voice_get_tx_mute(struct q6voice *v)
+{
+	return v->tx_mute;
+}
+EXPORT_SYMBOL_GPL(q6voice_get_tx_mute);
 
 /**
  * q6voice_set_subscription() - Choose the modem subscription of the next call

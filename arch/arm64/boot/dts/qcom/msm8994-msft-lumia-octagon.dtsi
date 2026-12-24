@@ -461,6 +461,15 @@
 				sound-dai = <&hdmi 0>;
 			};
 		};
+
+		/* Short buffers, next to MultiMedia1; last, for the PCM numbers */
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
 	};
 };
 
@@ -1382,6 +1391,11 @@
 
 &q6asmdai {
 	memory-region = <&audio_mem>;
+
+	dai@2 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
+		direction = <Q6ASM_DAI_RX>;
+	};
 };
 
 &q6voicedai {

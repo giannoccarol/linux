@@ -207,6 +207,12 @@ qcom_iommu_gr1_write(struct qcom_iommu_dev *qcom_iommu, unsigned int reg,
 	writel_relaxed(val, qcom_iommu->global_base + QCOM_IOMMU_GR1 + reg);
 }
 
+static bool qcom_iommu_is_msm8994_gpu(const struct device *dev)
+{
+	return dev && dev->of_node &&
+	       of_device_is_compatible(dev->of_node, "qcom,msm8994-gpu-iommu");
+}
+
 static void qcom_iommu_tlb_sync(void *cookie)
 {
 	struct qcom_iommu_domain *qcom_domain = cookie;
@@ -238,6 +244,40 @@ static void qcom_iommu_tlb_inv_context(void *cookie)
 	}
 
 	qcom_iommu_tlb_sync(cookie);
+}
+
+/*
+ * From this size on everything of the domain is invalidated, with one command
+ * for each context as the vendor kernel always does, rather than page by page:
+ * a full screen buffer has 3600 of them.
+ */
+#define QCOM_IOMMU_INV_ALL_SIZE		SZ_256K
+
+static void qcom_iommu_tlb_inv_all(struct qcom_iommu_domain *qcom_domain)
+{
+	struct iommu_fwspec *fwspec = qcom_domain->fwspec;
+	unsigned int i;
+
+	if (!qcom_iommu_is_msm8994_gpu(qcom_domain->iommu->dev)) {
+		qcom_iommu_tlb_inv_context(qcom_domain);
+		return;
+	}
+
+	/* Without its rails there is nothing to invalidate, nor to talk to */
+	if (!msm8994_oxili_pre_gpu_voted())
+		return;
+
+	/*
+	 * TLBIASID left stale 4K translations in a live L2.
+	 * Downstream CB_TLBIALL is 0x618. Context-local only —
+	 * do not write GR0 TLBIALLNSNH.
+	 */
+	for (i = 0; i < fwspec->num_ids; i++) {
+		struct qcom_iommu_ctx *ctx = to_ctx(qcom_domain, fwspec->ids[i]);
+
+		iommu_writel(ctx, ARM_SMMU_CB_S1_TLBIALL, 0);
+	}
+	qcom_iommu_tlb_sync(qcom_domain);
 }
 
 static void qcom_iommu_tlb_inv_range_nosync(unsigned long iova, size_t size,
@@ -281,12 +321,6 @@ static const struct iommu_flush_ops qcom_flush_ops = {
 	.tlb_flush_walk = qcom_iommu_tlb_flush_walk,
 	.tlb_add_page	= qcom_iommu_tlb_add_page,
 };
-
-static bool qcom_iommu_is_msm8994_gpu(const struct device *dev)
-{
-	return dev && dev->of_node &&
-	       of_device_is_compatible(dev->of_node, "qcom,msm8994-gpu-iommu");
-}
 
 static void qcom_iommu_storm_unmask(struct work_struct *work)
 {
@@ -533,6 +567,10 @@ static int qcom_iommu_init_domain(struct iommu_domain *domain,
 	if (qcom_iommu_is_msm8994_gpu(qcom_iommu->dev))
 		pgtbl_cfg.quirks |= IO_PGTABLE_QUIRK_ARM_NS;
 
+	/* Under pgtbl_lock, then qcom_iommu_iotlb_sync_map() */
+	if (fmt == ARM_V7S)
+		pgtbl_cfg.quirks |= IO_PGTABLE_QUIRK_SYNC_LATER;
+
 	qcom_domain->iommu = qcom_iommu;
 	qcom_domain->fwspec = fwspec;
 
@@ -756,6 +794,9 @@ static size_t qcom_iommu_unmap(struct iommu_domain *domain, unsigned long iova,
 			       size_t pgsize, size_t pgcount,
 			       struct iommu_iotlb_gather *gather)
 {
+	/* Tells the page table code not to invalidate page by page */
+	struct iommu_iotlb_gather queued = { .queued = true };
+	bool all = pgsize * pgcount >= QCOM_IOMMU_INV_ALL_SIZE;
 	size_t ret;
 	unsigned long flags;
 	struct qcom_iommu_domain *qcom_domain = to_qcom_iommu_domain(domain);
@@ -771,9 +812,13 @@ static size_t qcom_iommu_unmap(struct iommu_domain *domain, unsigned long iova,
 	 */
 	pm_runtime_get_sync(qcom_domain->iommu->dev);
 	spin_lock_irqsave(&qcom_domain->pgtbl_lock, flags);
-	ret = ops->unmap_pages(ops, iova, pgsize, pgcount, gather);
+	ret = ops->unmap_pages(ops, iova, pgsize, pgcount, all ? &queued : gather);
 	spin_unlock_irqrestore(&qcom_domain->pgtbl_lock, flags);
 	pm_runtime_put_sync(qcom_domain->iommu->dev);
+
+	/* For qcom_iommu_iotlb_sync() */
+	if (all && ret)
+		iommu_iotlb_gather_add_range(gather, iova, ret);
 
 	return ret;
 }
@@ -795,6 +840,15 @@ static void qcom_iommu_flush_iotlb_all(struct iommu_domain *domain)
 static void qcom_iommu_iotlb_sync(struct iommu_domain *domain,
 				  struct iommu_iotlb_gather *gather)
 {
+	struct qcom_iommu_domain *qcom_domain = to_qcom_iommu_domain(domain);
+
+	if (gather->end > gather->start && qcom_domain->pgtbl_ops) {
+		pm_runtime_get_sync(qcom_domain->iommu->dev);
+		qcom_iommu_tlb_inv_all(qcom_domain);
+		pm_runtime_put_sync(qcom_domain->iommu->dev);
+		return;
+	}
+
 	qcom_iommu_flush_iotlb_all(domain);
 }
 
@@ -802,7 +856,11 @@ static int qcom_iommu_iotlb_sync_map(struct iommu_domain *domain,
 				     unsigned long iova, size_t size)
 {
 	struct qcom_iommu_domain *qcom_domain = to_qcom_iommu_domain(domain);
-	struct io_pgtable *pgtable;
+	struct io_pgtable_ops *ops = qcom_domain->pgtbl_ops;
+
+	/* What qcom_iommu_map() left in the caches */
+	if (ops && ops->sync_map)
+		ops->sync_map(ops, iova, size);
 
 	/*
 	 * V7S map_pages never TLBIs. The MSM8994 GPU SMMU needs a
@@ -816,17 +874,21 @@ static int qcom_iommu_iotlb_sync_map(struct iommu_domain *domain,
 	 * The MDP SMMU keeps what it looked up before a mapping existed as
 	 * well: without an invalidation the display fetches a new buffer's
 	 * pages through stale entries (garbage in the last line, glitches
-	 * when buffers are reallocated).  Drop the range that was mapped,
-	 * page by page, and only while the SMMU is powered: a context-wide
-	 * invalidation hangs MDP at probe.
+	 * when buffers are reallocated).  Drop the range that was mapped, and
+	 * only while the SMMU is powered: a context-wide invalidation hangs
+	 * MDP at probe.
 	 */
 	if (of_device_is_compatible(qcom_domain->iommu->dev->of_node,
 				    "qcom,msm8994-mdp-iommu")) {
 		if (pm_runtime_get_if_active(qcom_domain->iommu->dev) <= 0)
 			return 0;
-		qcom_iommu_tlb_inv_range_nosync(iova, ALIGN(size, SZ_4K), SZ_4K,
-						true, qcom_domain);
-		qcom_iommu_tlb_sync(qcom_domain);
+		if (size >= QCOM_IOMMU_INV_ALL_SIZE) {
+			qcom_iommu_tlb_inv_all(qcom_domain);
+		} else {
+			qcom_iommu_tlb_inv_range_nosync(iova, ALIGN(size, SZ_4K),
+							SZ_4K, true, qcom_domain);
+			qcom_iommu_tlb_sync(qcom_domain);
+		}
 		pm_runtime_put(qcom_domain->iommu->dev);
 		return 0;
 	}
@@ -835,24 +897,8 @@ static int qcom_iommu_iotlb_sync_map(struct iommu_domain *domain,
 	    !msm8994_oxili_pre_gpu_voted())
 		return 0;
 
-	pgtable = container_of(qcom_domain->pgtbl_ops, struct io_pgtable, ops);
 	pm_runtime_get_sync(qcom_domain->iommu->dev);
-	/*
-	 * TLBIASID left stale 4K translations in a live L2.
-	 * Downstream CB_TLBIALL is 0x618. Context-local only —
-	 * do not write GR0 TLBIALLNSNH.
-	 */
-	{
-		struct iommu_fwspec *fwspec = qcom_domain->fwspec;
-		unsigned int i;
-
-		for (i = 0; i < fwspec->num_ids; i++) {
-			struct qcom_iommu_ctx *ctx = to_ctx(qcom_domain,
-							    fwspec->ids[i]);
-			iommu_writel(ctx, ARM_SMMU_CB_S1_TLBIALL, 0);
-		}
-		qcom_iommu_tlb_sync(pgtable->cookie);
-	}
+	qcom_iommu_tlb_inv_all(qcom_domain);
 	pm_runtime_put_sync(qcom_domain->iommu->dev);
 	return 0;
 }

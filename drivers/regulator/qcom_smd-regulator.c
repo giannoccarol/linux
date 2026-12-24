@@ -27,6 +27,10 @@ struct qcom_rpm_reg {
 	unsigned int enabled_updated:1;
 	unsigned int uv_updated:1;
 	unsigned int load_updated:1;
+
+	/* The RPM has requests for the time the CPUs sleep: on, or off */
+	unsigned int has_sleep_set:1;
+	unsigned int off_in_sleep:1;
 };
 
 struct rpm_regulator_req {
@@ -38,6 +42,35 @@ struct rpm_regulator_req {
 #define RPM_KEY_SWEN	0x6e657773 /* "swen" */
 #define RPM_KEY_UV	0x00007675 /* "uv" */
 #define RPM_KEY_MA	0x0000616d /* "ma" */
+
+/*
+ * The RPM uses the requests of the active set while the CPUs sleep as well,
+ * unless there are some in the sleep set. It takes those as they are and does
+ * not add what is missing there: all of them have to be sent. The consumers are
+ * suspended by then, and with no load the regulator goes to low power mode.
+ */
+static int rpm_reg_write_sleep(struct qcom_rpm_reg *vreg)
+{
+	struct rpm_regulator_req req[] = {
+		{
+			.key = cpu_to_le32(RPM_KEY_SWEN),
+			.nbytes = cpu_to_le32(sizeof(u32)),
+			.value = cpu_to_le32(vreg->is_enabled &&
+					     !vreg->off_in_sleep),
+		}, {
+			.key = cpu_to_le32(RPM_KEY_UV),
+			.nbytes = cpu_to_le32(sizeof(u32)),
+			.value = cpu_to_le32(vreg->uV),
+		}, {
+			.key = cpu_to_le32(RPM_KEY_MA),
+			.nbytes = cpu_to_le32(sizeof(u32)),
+			.value = 0,
+		},
+	};
+
+	return qcom_rpm_smd_write(smd_vreg_rpm, QCOM_SMD_RPM_SLEEP_STATE,
+				  vreg->type, vreg->id, req, sizeof(req));
+}
 
 static int rpm_reg_write_active(struct qcom_rpm_reg *vreg)
 {
@@ -76,6 +109,9 @@ static int rpm_reg_write_active(struct qcom_rpm_reg *vreg)
 		vreg->enabled_updated = 0;
 		vreg->uv_updated = 0;
 		vreg->load_updated = 0;
+
+		if (vreg->has_sleep_set)
+			ret = rpm_reg_write_sleep(vreg);
 	}
 
 	return ret;
@@ -159,6 +195,34 @@ static int rpm_reg_set_load(struct regulator_dev *rdev, int load_uA)
 	return ret;
 }
 
+static int rpm_reg_set_suspend(struct regulator_dev *rdev, bool off)
+{
+	struct qcom_rpm_reg *vreg = rdev_get_drvdata(rdev);
+
+	vreg->has_sleep_set = 1;
+	vreg->off_in_sleep = off;
+
+	/*
+	 * As long as nobody asks for anything, the RPM leaves the regulator as
+	 * the bootloader did. A request for the sleep set alone would switch it
+	 * off: that has to wait for the first one for the active set.
+	 */
+	if (!vreg->is_enabled)
+		return 0;
+
+	return rpm_reg_write_sleep(vreg);
+}
+
+static int rpm_reg_set_suspend_enable(struct regulator_dev *rdev)
+{
+	return rpm_reg_set_suspend(rdev, false);
+}
+
+static int rpm_reg_set_suspend_disable(struct regulator_dev *rdev)
+{
+	return rpm_reg_set_suspend(rdev, true);
+}
+
 static const struct regulator_ops rpm_smps_ldo_ops = {
 	.enable = rpm_reg_enable,
 	.disable = rpm_reg_disable,
@@ -169,6 +233,9 @@ static const struct regulator_ops rpm_smps_ldo_ops = {
 	.set_voltage = rpm_reg_set_voltage,
 
 	.set_load = rpm_reg_set_load,
+
+	.set_suspend_enable = rpm_reg_set_suspend_enable,
+	.set_suspend_disable = rpm_reg_set_suspend_disable,
 };
 
 static const struct regulator_ops rpm_smps_ldo_ops_fixed = {
@@ -180,6 +247,9 @@ static const struct regulator_ops rpm_smps_ldo_ops_fixed = {
 	.set_voltage = rpm_reg_set_voltage,
 
 	.set_load = rpm_reg_set_load,
+
+	.set_suspend_enable = rpm_reg_set_suspend_enable,
+	.set_suspend_disable = rpm_reg_set_suspend_disable,
 };
 
 static const struct regulator_ops rpm_switch_ops = {

@@ -21,11 +21,14 @@
 #define WCD9335_DEFAULT_MCLK_RATE	9600000
 #define MI2S_BCLK_RATE			1536000
 #define I2S_PCM_SEL_I2S		0
+#define I2S_PCM_SEL_PCM		1
 #define I2S_PCM_SEL_OFFSET	1
 
 struct msm8994_data {
 	void __iomem *quat_mux;
+	void __iomem *sec_mux;
 	struct snd_soc_jack jack;
+	struct snd_soc_jack hdmi_jack;
 	bool jack_setup;
 	unsigned int slim0_tx_channels;
 };
@@ -58,10 +61,23 @@ static int msm8994_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 
 	struct msm8994_data *priv = snd_soc_card_get_drvdata(rtd->card);
 
-	rate->min = rate->max = 48000;
-	/* capture: one microphone, or two for dual-mic processing */
-	channels->min = channels->max =
-		rtd->dai_link->id == SLIMBUS_0_TX ? priv->slim0_tx_channels : 2;
+	switch (rtd->dai_link->id) {
+	case SECONDARY_PCM_RX:
+	case SECONDARY_PCM_TX:
+		/* the voice of a Bluetooth headset (CVSD) */
+		rate->min = rate->max = 8000;
+		channels->min = channels->max = 1;
+		break;
+	case SLIMBUS_0_TX:
+		rate->min = rate->max = 48000;
+		/* one microphone, or two for dual-mic processing */
+		channels->min = channels->max = priv->slim0_tx_channels;
+		break;
+	default:
+		rate->min = rate->max = 48000;
+		channels->min = channels->max = 2;
+		break;
+	}
 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
 
 	return 0;
@@ -113,6 +129,16 @@ static int msm8994_startup(struct snd_pcm_substream *substream)
 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
 	struct msm8994_data *priv = snd_soc_card_get_drvdata(rtd->card);
 	int ret;
+
+	if (cpu_dai->id == SECONDARY_PCM_RX || cpu_dai->id == SECONDARY_PCM_TX) {
+		if (!priv || !priv->sec_mux) {
+			dev_err(rtd->card->dev, "missing lpaif_sec_mode_muxsel\n");
+			return -EINVAL;
+		}
+		/* The port sets its own clock, in the order it needs */
+		iowrite32(I2S_PCM_SEL_PCM << I2S_PCM_SEL_OFFSET, priv->sec_mux);
+		return 0;
+	}
 
 	if (cpu_dai->id != QUATERNARY_MI2S_RX)
 		return 0;
@@ -232,15 +258,33 @@ static int msm8994_init(struct snd_soc_pcm_runtime *rtd)
 	return 0;
 }
 
+static int msm8994_hdmi_init(struct snd_soc_pcm_runtime *rtd)
+{
+	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+	struct msm8994_data *priv = snd_soc_card_get_drvdata(rtd->card);
+	int ret;
+
+	ret = snd_soc_card_jack_new(rtd->card, "HDMI Jack", SND_JACK_AVOUT,
+				    &priv->hdmi_jack);
+	if (ret)
+		return ret;
+
+	ret = snd_soc_component_set_jack(codec_dai->component,
+					 &priv->hdmi_jack, NULL);
+
+	return ret == -ENOTSUPP ? 0 : ret;
+}
+
 /*
- * The jack belongs to the card instance and goes with it, as when the ADSP
- * restarts: make a new one when the card binds again.
+ * The jacks belong to the card instance and go with it, as when the ADSP
+ * restarts: make new ones when the card binds again.
  */
 static int msm8994_card_remove(struct snd_soc_card *card)
 {
 	struct msm8994_data *priv = snd_soc_card_get_drvdata(card);
 
 	priv->jack_setup = false;
+	priv->hdmi_jack.jack = NULL;
 
 	return 0;
 }
@@ -296,8 +340,15 @@ static void msm8994_add_be_ops(struct snd_soc_card *card)
 			 * power-up sequence: no power-down delay.
 			 */
 			link->ignore_pmdown_time = 1;
-			if (link->id != QUATERNARY_MI2S_RX)
+			switch (link->id) {
+			case SLIMBUS_0_RX:
+			case SLIMBUS_0_TX:
 				link->init = msm8994_init;
+				break;
+			case HDMI_RX:
+				link->init = msm8994_hdmi_init;
+				break;
+			}
 		}
 	}
 }
@@ -324,6 +375,14 @@ static int msm8994_platform_probe(struct platform_device *pdev)
 		priv->quat_mux = devm_ioremap_resource(dev, muxsel);
 		if (IS_ERR(priv->quat_mux))
 			return PTR_ERR(priv->quat_mux);
+	}
+
+	muxsel = platform_get_resource_byname(pdev, IORESOURCE_MEM,
+					      "lpaif_sec_mode_muxsel");
+	if (muxsel) {
+		priv->sec_mux = devm_ioremap_resource(dev, muxsel);
+		if (IS_ERR(priv->sec_mux))
+			return PTR_ERR(priv->sec_mux);
 	}
 
 	card->driver_name = "msm8994";

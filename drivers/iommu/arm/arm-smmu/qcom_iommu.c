@@ -1373,6 +1373,7 @@ static void qcom_iommu_device_remove(struct platform_device *pdev)
 static int __maybe_unused qcom_iommu_resume(struct device *dev)
 {
 	struct qcom_iommu_dev *qcom_iommu = dev_get_drvdata(dev);
+	bool is_mdp = of_device_is_compatible(dev->of_node, "qcom,msm8994-mdp-iommu");
 	unsigned int i;
 	int ret;
 
@@ -1424,8 +1425,16 @@ static int __maybe_unused qcom_iommu_resume(struct device *dev)
 		for (i = 0; i <= qcom_iommu->max_asid; i++) {
 			struct qcom_iommu_ctx *ctx = qcom_iommu->ctxs[i];
 
-			if (ctx && ctx->domain && !ctx->secured_ctx)
+			if (ctx && ctx->domain && !ctx->secured_ctx) {
 				qcom_iommu_program_ctx(qcom_iommu, ctx);
+				/*
+				 * While the panel shows a still picture the
+				 * power stays on, and the TLB with it: what
+				 * qcom_iommu_iotlb_sync_map() skipped then
+				 */
+				if (is_mdp)
+					qcom_iommu_tlb_inv_all(to_qcom_iommu_domain(ctx->domain));
+			}
 		}
 	}
 

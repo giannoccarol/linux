@@ -14,6 +14,7 @@ struct sugov_tunables {
 	struct gov_attr_set	attr_set;
 	unsigned int		rate_limit_us;
 	unsigned int		down_rate_limit_us;
+	unsigned int		idle_down_us;
 };
 
 struct sugov_policy {
@@ -26,6 +27,8 @@ struct sugov_policy {
 	u64			last_freq_update_time;
 	s64			freq_update_delay_ns;
 	s64			freq_down_delay_ns;
+	s64			idle_down_delay_ns;
+	struct hrtimer		idle_timer;
 	unsigned int		next_freq;
 	unsigned int		cached_raw_freq;
 
@@ -75,6 +78,26 @@ static void sugov_update_rate_limit_us(struct sugov_policy *sg_policy)
 		(s64)sg_policy->tunables->rate_limit_us * NSEC_PER_USEC;
 	sg_policy->freq_down_delay_ns =
 		(s64)sg_policy->tunables->down_rate_limit_us * NSEC_PER_USEC;
+	WRITE_ONCE(sg_policy->idle_down_delay_ns,
+		   (s64)sg_policy->tunables->idle_down_us * NSEC_PER_USEC);
+}
+
+/*
+ * Nothing updates the frequency of CPUs that are idle: they keep the last one
+ * they had, and with it the voltage of their rail and what they asked the
+ * interconnects for, for as long as they have nothing to do. Look again after
+ * a while. Called with the update lock held.
+ */
+static void sugov_arm_idle_timer(struct sugov_policy *sg_policy)
+{
+	s64 delay_ns = READ_ONCE(sg_policy->idle_down_delay_ns);
+
+	if (!delay_ns || sg_policy->policy->fast_switch_enabled ||
+	    hrtimer_is_queued(&sg_policy->idle_timer))
+		return;
+
+	hrtimer_start(&sg_policy->idle_timer, ns_to_ktime(delay_ns),
+		      HRTIMER_MODE_REL_HARD);
 }
 
 static bool sugov_should_update_freq(struct sugov_policy *sg_policy, u64 time)
@@ -156,6 +179,8 @@ static bool sugov_update_next_freq(struct sugov_policy *sg_policy, u64 time,
 
 	sg_policy->next_freq = next_freq;
 	sg_policy->last_freq_update_time = time;
+	if (next_freq > sg_policy->policy->min)
+		sugov_arm_idle_timer(sg_policy);
 
 	return true;
 }
@@ -166,6 +191,50 @@ static void sugov_deferred_update(struct sugov_policy *sg_policy)
 		sg_policy->work_in_progress = true;
 		irq_work_queue(&sg_policy->irq_work);
 	}
+}
+
+static enum hrtimer_restart sugov_idle_timer(struct hrtimer *timer)
+{
+	struct sugov_policy *sg_policy =
+			container_of(timer, struct sugov_policy, idle_timer);
+	struct cpufreq_policy *policy = sg_policy->policy;
+	s64 delay_ns = READ_ONCE(sg_policy->idle_down_delay_ns);
+	enum hrtimer_restart restart = HRTIMER_NORESTART;
+	unsigned int cpu, freq;
+	bool idle = true;
+	s64 idle_ns;
+	u64 last = 0;
+
+	raw_spin_lock(&sg_policy->update_lock);
+
+	/*
+	 * The very lowest: the steps that the energy model leaves out as not
+	 * worth it are so for work, and there is none.
+	 */
+	freq = policy->min;
+	if (!delay_ns || sg_policy->next_freq <= freq)
+		goto unlock;
+
+	for_each_cpu(cpu, policy->cpus) {
+		idle &= idle_cpu(cpu);
+		last = max(last, per_cpu(sugov_cpu, cpu).last_update);
+	}
+	idle_ns = sched_clock() - last;
+
+	if (idle && idle_ns >= delay_ns) {
+		sg_policy->next_freq = freq;
+		sg_policy->cached_raw_freq = 0;
+		sugov_deferred_update(sg_policy);
+	} else {
+		if (idle && idle_ns > 0)
+			delay_ns -= idle_ns;
+		hrtimer_forward_now(timer, ns_to_ktime(delay_ns));
+		restart = HRTIMER_RESTART;
+	}
+unlock:
+	raw_spin_unlock(&sg_policy->update_lock);
+
+	return restart;
 }
 
 /**
@@ -227,6 +296,15 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 
 	if (freq == sg_policy->cached_raw_freq && !sg_policy->need_freq_update)
 		return sg_policy->next_freq;
+
+	/*
+	 * At the minimum since the CPUs were idle: stay there for as long as it
+	 * is enough. Each short wakeup would bring back the lowest frequency that
+	 * the energy model finds worth it, only for the timer to undo that.
+	 */
+	if (freq <= policy->min && sg_policy->next_freq == policy->min &&
+	    !sg_policy->need_freq_update)
+		return policy->min;
 
 	sg_policy->cached_raw_freq = freq;
 	return cpufreq_driver_resolve_freq(policy, freq);
@@ -671,9 +749,46 @@ down_rate_limit_us_store(struct gov_attr_set *attr_set, const char *buf, size_t 
 
 static struct governor_attr down_rate_limit_us = __ATTR_RW(down_rate_limit_us);
 
+static ssize_t idle_down_us_show(struct gov_attr_set *attr_set, char *buf)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+
+	return sysfs_emit(buf, "%u\n", tunables->idle_down_us);
+}
+
+/*
+ * How long the CPUs of a policy have to be idle for their frequency to go down
+ * to the minimum, 0 for never.
+ */
+static ssize_t
+idle_down_us_store(struct gov_attr_set *attr_set, const char *buf, size_t count)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+	struct sugov_policy *sg_policy;
+	unsigned int idle_down_us;
+	unsigned long flags;
+
+	if (kstrtouint(buf, 10, &idle_down_us))
+		return -EINVAL;
+
+	tunables->idle_down_us = idle_down_us;
+
+	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook) {
+		sugov_update_rate_limit_us(sg_policy);
+		raw_spin_lock_irqsave(&sg_policy->update_lock, flags);
+		sugov_arm_idle_timer(sg_policy);
+		raw_spin_unlock_irqrestore(&sg_policy->update_lock, flags);
+	}
+
+	return count;
+}
+
+static struct governor_attr idle_down_us = __ATTR_RW(idle_down_us);
+
 static struct attribute *sugov_attrs[] = {
 	&rate_limit_us.attr,
 	&down_rate_limit_us.attr,
+	&idle_down_us.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(sugov);
@@ -705,6 +820,8 @@ static struct sugov_policy *sugov_policy_alloc(struct cpufreq_policy *policy)
 
 	sg_policy->policy = policy;
 	raw_spin_lock_init(&sg_policy->update_lock);
+	hrtimer_setup(&sg_policy->idle_timer, sugov_idle_timer, CLOCK_MONOTONIC,
+		      HRTIMER_MODE_REL_HARD);
 	return sg_policy;
 }
 
@@ -957,6 +1074,7 @@ static void sugov_stop(struct cpufreq_policy *policy)
 	synchronize_rcu();
 
 	if (!policy->fast_switch_enabled) {
+		hrtimer_cancel(&sg_policy->idle_timer);
 		irq_work_sync(&sg_policy->irq_work);
 		kthread_cancel_work_sync(&sg_policy->work);
 	}
@@ -965,11 +1083,17 @@ static void sugov_stop(struct cpufreq_policy *policy)
 static void sugov_limits(struct cpufreq_policy *policy)
 {
 	struct sugov_policy *sg_policy = policy->governor_data;
+	unsigned long flags;
 
 	if (!policy->fast_switch_enabled) {
 		mutex_lock(&sg_policy->work_lock);
 		cpufreq_policy_apply_limits(policy);
 		mutex_unlock(&sg_policy->work_lock);
+
+		/* The minimum may be lower now, and the CPUs idle */
+		raw_spin_lock_irqsave(&sg_policy->update_lock, flags);
+		sugov_arm_idle_timer(sg_policy);
+		raw_spin_unlock_irqrestore(&sg_policy->update_lock, flags);
 	}
 
 	/*

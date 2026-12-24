@@ -583,6 +583,8 @@
 
 		/* the chip asks for the clock with its own pin */
 		clocks = <&rpmcc RPM_SMD_BB_CLK2_PIN>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_clk_req_default &nfc_pwr_req_default>;
 
 		enable-gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
 		firmware-gpios = <&tlmm 94 GPIO_ACTIVE_HIGH>;
@@ -838,6 +840,23 @@
 		bias-disable;
 		input-disable;
 		output-low;
+	};
+
+	/* Requests of the NFC chip: the PMIC answers them on its own */
+	nfc_pwr_req_default: nfc-pwr-req-state {
+		pins = "gpio7";
+		function = PMIC_GPIO_FUNC_FUNC1;
+		power-source = <PM8994_GPIO_S4>;
+		bias-disable;
+		input-enable;
+	};
+
+	nfc_clk_req_default: nfc-clk-req-state {
+		pins = "gpio10";
+		function = PMIC_GPIO_FUNC_FUNC1;
+		power-source = <PM8994_GPIO_S4>;
+		bias-disable;
+		input-enable;
 	};
 
 	divclk4_pin_a: divclk4-state {

@@ -79,6 +79,9 @@ struct msm_drm_private {
 	/* Device without an IOMMU, for cache maintenance of GEM pages */
 	struct device *sync_dev;
 
+	/* Prepares and releases the buffers of windows */
+	struct workqueue_struct *gem_wq;
+
 	/* subordinate devices, if present: */
 	struct platform_device *gpu_pdev;
 

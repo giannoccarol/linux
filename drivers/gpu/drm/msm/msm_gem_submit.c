@@ -670,6 +670,9 @@ int msm_ioctl_gem_submit(struct drm_device *dev, void *data,
 	if (ret)
 		goto out;
 
+	for (i = 0; i < submit->nr_bos; i++)
+		msm_gem_populate(submit->bos[i].obj);
+
 	/* copy_*_user while holding a ww ticket upsets lockdep */
 	ret = submit_lock_objects(submit);
 	if (ret)

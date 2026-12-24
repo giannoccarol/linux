@@ -88,6 +88,9 @@ static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_op
 
 	msm_gem_shrinker_cleanup(ddev);
 
+	/* It uses the VMs of the GPU and of the display */
+	flush_workqueue(priv->gem_wq);
+
 	msm_rd_debugfs_cleanup(priv);
 
 	if (priv->kms)
@@ -149,6 +152,22 @@ static int msm_sync_dev_init(struct drm_device *ddev)
 	return drmm_add_action_or_reset(ddev, msm_sync_dev_put, d);
 }
 
+static void msm_gem_wq_destroy(struct drm_device *ddev, void *wq)
+{
+	destroy_workqueue(wq);
+}
+
+static int msm_gem_wq_init(struct drm_device *ddev)
+{
+	struct msm_drm_private *priv = ddev->dev_private;
+
+	priv->gem_wq = alloc_workqueue("msm_gem", WQ_UNBOUND, 0);
+	if (!priv->gem_wq)
+		return -ENOMEM;
+
+	return drmm_add_action_or_reset(ddev, msm_gem_wq_destroy, priv->gem_wq);
+}
+
 static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 			const struct component_ops *gpu_ops)
 {
@@ -196,6 +215,10 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 	dma_set_max_seg_size(dev, UINT_MAX);
 
 	ret = msm_sync_dev_init(ddev);
+	if (ret)
+		goto err_put_dev;
+
+	ret = msm_gem_wq_init(ddev);
 	if (ret)
 		goto err_put_dev;
 

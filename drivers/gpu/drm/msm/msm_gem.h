@@ -265,6 +265,15 @@ struct msm_gem_object {
 	 * last handle goes, see msm_gem_close().
 	 */
 	atomic_t handle_ref;
+
+	/** @put_seq: How many times @pages were given back */
+	unsigned int put_seq;
+
+	/** @prepare: Gets the pages of a window's buffer and maps them */
+	struct work_struct prepare;
+
+	/** @release: Tears the mappings of a window's buffer down */
+	struct work_struct release;
 };
 #define to_msm_bo(x) container_of(x, struct msm_gem_object, base)
 
@@ -289,6 +298,7 @@ int msm_gem_get_and_pin_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 void msm_gem_unpin_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm);
 void msm_gem_pin_obj_locked(struct drm_gem_object *obj);
 struct page **msm_gem_get_pages_locked(struct drm_gem_object *obj, unsigned madv);
+void msm_gem_populate(struct drm_gem_object *obj);
 struct page **msm_gem_pin_pages_locked(struct drm_gem_object *obj);
 void msm_gem_unpin_pages_locked(struct drm_gem_object *obj);
 int msm_gem_dumb_create(struct drm_file *file, struct drm_device *dev,

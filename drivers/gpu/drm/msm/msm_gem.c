@@ -50,6 +50,30 @@ static int msm_gem_open(struct drm_gem_object *obj, struct drm_file *file)
 
 static void put_iova_spaces(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 			    bool close, const char *reason);
+static void msm_gem_prepare_work(struct work_struct *work);
+
+/*
+ * The buffers of windows: big, and created and closed while something moves on
+ * the screen, by the threads which draw it. What takes long is done for them
+ * by priv->gem_wq.
+ */
+static bool is_window_buffer(struct drm_gem_object *obj)
+{
+	u32 flags = to_msm_bo(obj)->flags;
+
+	return (flags & MSM_BO_SCANOUT) && !(flags & MSM_BO_NO_SHARE) &&
+		obj->size >= SZ_1M;
+}
+
+/* Tear the mappings without users down later, see msm_gem_release_work() */
+static void msm_gem_release(struct drm_gem_object *obj)
+{
+	struct msm_drm_private *priv = obj->dev->dev_private;
+
+	drm_gem_object_get(obj);
+	if (!queue_work(priv->gem_wq, &to_msm_bo(obj)->release))
+		drm_gem_object_put(obj);
+}
 
 /*
  * Tear the object's mapping in the GPU's global VM down once no handle on
@@ -104,8 +128,12 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	 * context ever created a VM: the last closer of a shared buffer is
 	 * often one that never submitted (the allocator, the composer).
 	 */
-	if (last && priv->gpu && priv->gpu->vm)
-		put_global_vm_iova(obj, priv->gpu->vm);
+	if (last && priv->gpu && priv->gpu->vm) {
+		if (is_window_buffer(obj))
+			msm_gem_release(obj);
+		else
+			put_global_vm_iova(obj, priv->gpu->vm);
+	}
 
 	/*
 	 * If VM isn't created yet, nothing to cleanup.  And in fact calling
@@ -148,6 +176,19 @@ void msm_gem_vma_get(struct drm_gem_object *obj)
 	atomic_inc(&to_msm_bo(obj)->vma_ref);
 }
 
+static void put_kms_vm_iova(struct drm_gem_object *obj)
+{
+#ifdef CONFIG_DRM_MSM_KMS
+	struct msm_drm_private *priv = obj->dev->dev_private;
+	struct drm_exec exec;
+
+	msm_gem_lock_vm_and_obj(&exec, obj, priv->kms->vm);
+	if (!atomic_read(&to_msm_bo(obj)->vma_ref))
+		put_iova_spaces(obj, priv->kms->vm, true, "vma_put");
+	drm_exec_fini(&exec);     /* drop locks */
+#endif
+}
+
 void msm_gem_vma_put(struct drm_gem_object *obj)
 {
 	struct msm_drm_private *priv = obj->dev->dev_private;
@@ -158,13 +199,31 @@ void msm_gem_vma_put(struct drm_gem_object *obj)
 	if (!priv->kms)
 		return;
 
-#ifdef CONFIG_DRM_MSM_KMS
-	struct drm_exec exec;
+	if (is_window_buffer(obj))
+		msm_gem_release(obj);
+	else
+		put_kms_vm_iova(obj);
+}
 
-	msm_gem_lock_vm_and_obj(&exec, obj, priv->kms->vm);
-	put_iova_spaces(obj, priv->kms->vm, true, "vma_put");
-	drm_exec_fini(&exec);     /* drop locks */
-#endif
+/*
+ * To close the buffer of a window means to wait for the GPU and to take some
+ * thousands of pages out of two IOMMUs, then to free them. The counts are read
+ * again with the locks: whoever got the object meanwhile keeps the mapping and
+ * its own last put comes back here.
+ */
+static void msm_gem_release_work(struct work_struct *work)
+{
+	struct msm_gem_object *msm_obj = container_of(work, struct msm_gem_object, release);
+	struct drm_gem_object *obj = &msm_obj->base;
+	struct msm_drm_private *priv = obj->dev->dev_private;
+
+	if (priv->kms && !atomic_read(&msm_obj->vma_ref))
+		put_kms_vm_iova(obj);
+
+	if (priv->gpu && priv->gpu->vm && !atomic_read(&msm_obj->handle_ref))
+		put_global_vm_iova(obj, priv->gpu->vm);
+
+	drm_gem_object_put(obj);
 }
 
 /*
@@ -188,18 +247,25 @@ static struct device *sync_dev(struct msm_gem_object *msm_obj)
 	return priv->sync_dev ?: msm_obj->base.dev->dev;
 }
 
-static void sync_for_device(struct msm_gem_object *msm_obj)
+static void sync_for_device(struct msm_gem_object *msm_obj, struct sg_table *sgt)
 {
 	struct device *dev = sync_dev(msm_obj);
 
-	dma_map_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
+	dma_map_sgtable(dev, sgt, DMA_BIDIRECTIONAL, 0);
 }
 
-static void sync_for_cpu(struct msm_gem_object *msm_obj)
+/*
+ * Pages which are kept (for swap) must be read back as the GPU left them.
+ * Those which go away are written before they are read again, so there is
+ * nothing to invalidate: 3 ms for a full screen buffer on a Cortex-A53.
+ */
+static void sync_for_cpu(struct msm_gem_object *msm_obj, struct sg_table *sgt,
+			 bool keep)
 {
 	struct device *dev = sync_dev(msm_obj);
 
-	dma_unmap_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
+	dma_unmap_sgtable(dev, sgt, DMA_BIDIRECTIONAL,
+			  keep ? 0 : DMA_ATTR_SKIP_CPU_SYNC);
 }
 
 static void update_lru_active(struct drm_gem_object *obj)
@@ -245,6 +311,68 @@ static void update_lru(struct drm_gem_object *obj)
 	mutex_unlock(&dev->gem_lru_mutex);
 }
 
+/*
+ * Allocate the pages of the object and their table. Nothing but the size and
+ * the flags is looked at, so the object need not be locked.
+ */
+static struct page **alloc_pages_sgt(struct drm_gem_object *obj, struct sg_table **sgt)
+{
+	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+	struct drm_device *dev = obj->dev;
+	size_t npages = obj->size >> PAGE_SHIFT;
+	struct page **p;
+
+	p = drm_gem_get_pages(obj);
+	if (IS_ERR(p)) {
+		DRM_DEV_ERROR(dev->dev, "could not get pages: %ld\n",
+				PTR_ERR(p));
+		return p;
+	}
+
+	*sgt = drm_prime_pages_to_sg(dev, p, npages);
+	if (IS_ERR(*sgt)) {
+		DRM_DEV_ERROR(dev->dev, "failed to allocate sgt\n");
+		drm_gem_put_pages(obj, p, false, false);
+		return ERR_CAST(*sgt);
+	}
+
+	/* For non-cached buffers, ensure the new pages are clean
+	 * because display controller, GPU, etc. are not coherent:
+	 */
+	if (msm_obj->flags & MSM_BO_WC)
+		sync_for_device(msm_obj, *sgt);
+
+	return p;
+}
+
+static void free_pages_sgt(struct drm_gem_object *obj, struct page **p,
+			   struct sg_table *sgt, bool keep)
+{
+	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+
+	/* For non-cached buffers, see alloc_pages_sgt() */
+	if (msm_obj->flags & MSM_BO_WC)
+		sync_for_cpu(msm_obj, sgt, keep);
+
+	sg_free_table(sgt);
+	kfree(sgt);
+
+	drm_gem_put_pages(obj, p, keep, false);
+}
+
+static void set_pages(struct drm_gem_object *obj, struct page **p,
+		      struct sg_table *sgt)
+{
+	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+
+	update_device_mem(obj->dev->dev_private, obj->size);
+
+	msm_obj->sgt = sgt;
+	WRITE_ONCE(msm_obj->pages, p);
+
+	update_lru(obj);
+}
+
 static struct page **get_pages(struct drm_gem_object *obj)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
@@ -252,44 +380,20 @@ static struct page **get_pages(struct drm_gem_object *obj)
 	msm_gem_assert_locked(obj);
 
 	if (!msm_obj->pages) {
-		struct drm_device *dev = obj->dev;
+		struct sg_table *sgt;
 		struct page **p;
-		size_t npages = obj->size >> PAGE_SHIFT;
 
-		p = drm_gem_get_pages(obj);
-
-		if (IS_ERR(p)) {
-			DRM_DEV_ERROR(dev->dev, "could not get pages: %ld\n",
-					PTR_ERR(p));
+		p = alloc_pages_sgt(obj, &sgt);
+		if (IS_ERR(p))
 			return p;
-		}
 
-		update_device_mem(dev->dev_private, obj->size);
-
-		msm_obj->pages = p;
-
-		msm_obj->sgt = drm_prime_pages_to_sg(obj->dev, p, npages);
-		if (IS_ERR(msm_obj->sgt)) {
-			void *ptr = ERR_CAST(msm_obj->sgt);
-
-			DRM_DEV_ERROR(dev->dev, "failed to allocate sgt\n");
-			msm_obj->sgt = NULL;
-			return ptr;
-		}
-
-		/* For non-cached buffers, ensure the new pages are clean
-		 * because display controller, GPU, etc. are not coherent:
-		 */
-		if (msm_obj->flags & MSM_BO_WC)
-			sync_for_device(msm_obj);
-
-		update_lru(obj);
+		set_pages(obj, p, sgt);
 	}
 
 	return msm_obj->pages;
 }
 
-static void put_pages(struct drm_gem_object *obj)
+static void put_pages(struct drm_gem_object *obj, bool keep)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 
@@ -301,24 +405,13 @@ static void put_pages(struct drm_gem_object *obj)
 		drm_gpuvm_bo_gem_evict(obj, true);
 
 	if (msm_obj->pages) {
-		if (msm_obj->sgt) {
-			/* For non-cached buffers, ensure the new
-			 * pages are clean because display controller,
-			 * GPU, etc. are not coherent:
-			 */
-			if (msm_obj->flags & MSM_BO_WC)
-				sync_for_cpu(msm_obj);
-
-			sg_free_table(msm_obj->sgt);
-			kfree(msm_obj->sgt);
-			msm_obj->sgt = NULL;
-		}
+		free_pages_sgt(obj, msm_obj->pages, msm_obj->sgt, keep);
 
 		update_device_mem(obj->dev->dev_private, -obj->size);
 
-		drm_gem_put_pages(obj, msm_obj->pages, true, false);
-
+		msm_obj->sgt = NULL;
 		msm_obj->pages = NULL;
+		msm_obj->put_seq++;
 		update_lru(obj);
 	}
 }
@@ -336,6 +429,61 @@ struct page **msm_gem_get_pages_locked(struct drm_gem_object *obj, unsigned madv
 	}
 
 	return get_pages(obj);
+}
+
+/*
+ * Get the pages of a new object. To zero a full screen buffer and to clean it
+ * from the caches takes about 10 ms on a Cortex-A53: the object is not locked
+ * meanwhile, since others ask for its address. Errors are left to the user of
+ * the pages, who tries again.
+ */
+static void msm_gem_get_pages_unlocked(struct drm_gem_object *obj)
+{
+	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+	unsigned int seq = READ_ONCE(msm_obj->put_seq);
+	struct sg_table *sgt;
+	struct page **p;
+
+	if (READ_ONCE(msm_obj->pages))
+		return;
+
+	p = alloc_pages_sgt(obj, &sgt);
+	if (IS_ERR(p))
+		return;
+
+	msm_gem_lock(obj);
+	if (!msm_obj->pages && msm_obj->put_seq == seq &&
+	    msm_obj->madv == MSM_MADV_WILLNEED) {
+		set_pages(obj, p, sgt);
+	} else {
+		/* Somebody else was quicker, and may have given them back */
+		free_pages_sgt(obj, p, sgt, true);
+		if (msm_obj->pages)
+			mapping_set_unevictable(obj->filp->f_mapping);
+	}
+	msm_gem_unlock(obj);
+}
+
+/*
+ * Before a submit takes the lock of the VM: without per-process page tables
+ * nobody else can submit while a new object gets its pages.
+ */
+void msm_gem_populate(struct drm_gem_object *obj)
+{
+	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+
+	if (READ_ONCE(msm_obj->pages) || (msm_obj->flags & MSM_BO_NO_SHARE))
+		return;
+
+	/* The worker is at it, unless it has not even begun */
+	if (is_window_buffer(obj)) {
+		if (cancel_work(&msm_obj->prepare))
+			msm_gem_prepare_work(&msm_obj->prepare);
+		else
+			flush_work(&msm_obj->prepare);
+	}
+
+	msm_gem_get_pages_unlocked(obj);
 }
 
 /*
@@ -733,6 +881,73 @@ void msm_gem_unpin_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm)
 	drm_exec_fini(&exec);     /* drop locks */
 }
 
+/*
+ * Map the object where it will be used. The mapping holds a reference to the
+ * object and goes away with the last of @users, see msm_gem_close() and
+ * msm_gem_vma_put(): when that was meanwhile, it is on us.
+ */
+static void msm_gem_premap(struct drm_gem_object *obj, struct drm_gpuvm *vm,
+			   atomic_t *users)
+{
+	struct drm_gpuva *vma;
+	struct drm_exec exec;
+
+	msm_gem_lock_vm_and_obj(&exec, obj, vm);
+	if (atomic_read(users)) {
+		vma = get_vma_locked(obj, vm, 0, U64_MAX);
+		if (!IS_ERR(vma))
+			msm_gem_pin_vma_locked(obj, vma);
+
+		/*
+		 * Pairs with the atomic_dec_and_test() of the last user, who
+		 * waits for the GPU and does it when there was a mapping.
+		 */
+		smp_mb();
+		if (!atomic_read(users) &&
+		    dma_resv_test_signaled(obj->resv, DMA_RESV_USAGE_BOOKKEEP))
+			put_iova_spaces(obj, vm, true, "close");
+	}
+	drm_exec_fini(&exec);     /* drop locks */
+}
+
+static void msm_gem_prepare_work(struct work_struct *work)
+{
+	struct msm_gem_object *msm_obj = container_of(work, struct msm_gem_object, prepare);
+	struct drm_gem_object *obj = &msm_obj->base;
+	struct msm_drm_private *priv = obj->dev->dev_private;
+	struct msm_gpu *gpu = priv->gpu;
+
+	msm_gem_get_pages_unlocked(obj);
+
+	/* Everybody's VM without per-process page tables */
+	if (gpu && gpu->vm && !gpu->funcs->create_private_vm)
+		msm_gem_premap(obj, gpu->vm, &msm_obj->handle_ref);
+
+#ifdef CONFIG_DRM_MSM_KMS
+	if (priv->kms && priv->kms->vm)
+		msm_gem_premap(obj, priv->kms->vm, &msm_obj->vma_ref);
+#endif
+
+	drm_gem_object_put(obj);
+}
+
+/*
+ * The buffers of a window are allocated well before the first frame is drawn
+ * in them, often by another process. Prepare them meanwhile on another CPU,
+ * instead of in the first submit and in the first commit.
+ */
+static void msm_gem_prepare(struct drm_gem_object *obj)
+{
+	struct msm_drm_private *priv = obj->dev->dev_private;
+
+	if (!is_window_buffer(obj))
+		return;
+
+	drm_gem_object_get(obj);
+	if (!queue_work(priv->gem_wq, &to_msm_bo(obj)->prepare))
+		drm_gem_object_put(obj);
+}
+
 int msm_gem_dumb_create(struct drm_file *file, struct drm_device *dev,
 		struct drm_mode_create_dumb *args)
 {
@@ -897,7 +1112,7 @@ void msm_gem_purge(struct drm_gem_object *obj)
 
 	drm_vma_node_unmap(&obj->vma_node, dev->anon_inode->i_mapping);
 
-	put_pages(obj);
+	put_pages(obj, false);
 
 	mutex_lock(&dev->gem_lru_mutex);
 	/* A one-way transition: */
@@ -933,7 +1148,7 @@ void msm_gem_evict(struct drm_gem_object *obj)
 
 	drm_vma_node_unmap(&obj->vma_node, dev->anon_inode->i_mapping);
 
-	put_pages(obj);
+	put_pages(obj, true);
 }
 
 void msm_gem_vunmap(struct drm_gem_object *obj)
@@ -1159,7 +1374,7 @@ static void msm_gem_free_object(struct drm_gem_object *obj)
 			drm_prime_gem_destroy(obj, msm_obj->sgt);
 	} else {
 		msm_gem_vunmap(obj);
-		put_pages(obj);
+		put_pages(obj, false);
 	}
 
 	/*
@@ -1220,6 +1435,8 @@ int msm_gem_new_handle(struct drm_device *dev, struct drm_file *file,
 		msm_gem_object_set_name(obj, "%s", name);
 
 	ret = drm_gem_handle_create(file, obj, handle);
+	if (!ret)
+		msm_gem_prepare(obj);
 
 	/* drop reference from allocate - handle holds it now */
 	drm_gem_object_put(obj);
@@ -1290,6 +1507,8 @@ static int msm_gem_new_impl(struct drm_device *dev, uint32_t flags,
 	msm_obj->madv = MSM_MADV_WILLNEED;
 
 	INIT_LIST_HEAD(&msm_obj->node);
+	INIT_WORK(&msm_obj->prepare, msm_gem_prepare_work);
+	INIT_WORK(&msm_obj->release, msm_gem_release_work);
 
 	*obj = &msm_obj->base;
 	(*obj)->funcs = &msm_gem_object_funcs;

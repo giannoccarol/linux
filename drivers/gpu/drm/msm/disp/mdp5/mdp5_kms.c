@@ -7,6 +7,7 @@
 
 #include <linux/delay.h>
 #include <linux/interconnect.h>
+#include <linux/interrupt.h>
 #include <linux/of_irq.h>
 
 #include <drm/drm_debugfs.h>
@@ -157,7 +158,7 @@ static void mdp5_enable_commit(struct msm_kms *kms)
 static void mdp5_disable_commit(struct msm_kms *kms)
 {
 	struct mdp5_kms *mdp5_kms = to_mdp5_kms(to_mdp_kms(kms));
-	pm_runtime_put_sync(&mdp5_kms->pdev->dev);
+	pm_runtime_put_autosuspend(&mdp5_kms->pdev->dev);
 }
 
 static void mdp5_prepare_commit(struct msm_kms *kms, struct drm_atomic_commit *state)
@@ -264,6 +265,8 @@ static int mdp5_disable(struct mdp5_kms *mdp5_kms)
 		mdp5_write(mdp5_kms, REG_MDP5_INTR_EN, 0x00000000);
 		mdp5_write(mdp5_kms, REG_MDP5_INTR_CLEAR, 0xffffffff);
 		mdp5_read(mdp5_kms, REG_MDP5_INTR_EN);
+		if (mdp5_kms->base.base.irq_requested)
+			synchronize_irq(mdp5_kms->base.base.irq);
 	}
 
 	mdp5_kms->enable_count--;
@@ -777,6 +780,9 @@ static int mdp5_init(struct platform_device *pdev, struct drm_device *dev)
 	 */
 	clk_set_rate(mdp5_kms->core_clk, 200000000);
 
+	/* Between two frames of a command mode panel: about six of them */
+	pm_runtime_set_autosuspend_delay(&pdev->dev, 100);
+	pm_runtime_use_autosuspend(&pdev->dev);
 	pm_runtime_enable(&pdev->dev);
 	mdp5_kms->rpm_enabled = true;
 
@@ -925,6 +931,17 @@ static void mdp5_dev_remove(struct platform_device *pdev)
 	component_master_del(&pdev->dev, &msm_drm_ops);
 }
 
+/* The links to the panel rest along with the MDP */
+static void mdp5_rest_dsi(struct mdp5_kms *mdp5_kms, bool rest)
+{
+	struct msm_kms *kms = &mdp5_kms->base.base;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(kms->dsi); i++)
+		if (kms->dsi[i])
+			msm_dsi_rest(kms->dsi[i], rest);
+}
+
 static __maybe_unused int mdp5_runtime_suspend(struct device *dev)
 {
 	struct platform_device *pdev = to_platform_device(dev);
@@ -932,6 +949,8 @@ static __maybe_unused int mdp5_runtime_suspend(struct device *dev)
 	struct mdp5_kms *mdp5_kms = to_mdp5_kms(to_mdp_kms(priv->kms));
 
 	DBG("");
+
+	mdp5_rest_dsi(mdp5_kms, true);
 
 	return mdp5_disable(mdp5_kms);
 }
@@ -941,10 +960,15 @@ static __maybe_unused int mdp5_runtime_resume(struct device *dev)
 	struct platform_device *pdev = to_platform_device(dev);
 	struct msm_drm_private *priv = platform_get_drvdata(pdev);
 	struct mdp5_kms *mdp5_kms = to_mdp5_kms(to_mdp_kms(priv->kms));
+	int ret;
 
 	DBG("");
 
-	return mdp5_enable(mdp5_kms);
+	ret = mdp5_enable(mdp5_kms);
+	if (!ret)
+		mdp5_rest_dsi(mdp5_kms, false);
+
+	return ret;
 }
 
 static const struct dev_pm_ops mdp5_pm_ops = {

@@ -5,6 +5,7 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
+#include <linux/pm_domain.h>
 #include <linux/sort.h>
 
 #include <drm/drm_atomic.h>
@@ -28,6 +29,7 @@ struct mdp5_crtc {
 	struct drm_crtc base;
 	int id;
 	bool enabled;
+	bool rests;		/* the MDP may suspend between two frames */
 
 	spinlock_t lm_lock;     /* protect REG_MDP5_LM_* registers */
 
@@ -522,6 +524,12 @@ static void mdp5_crtc_atomic_disable(struct drm_crtc *crtc,
 	if (WARN_ON(!mdp5_crtc->enabled))
 		return;
 
+	if (mdp5_crtc->rests) {
+		pm_runtime_get_sync(dev);
+		dev_pm_genpd_rpm_always_on(dev->parent, false);
+		mdp5_crtc->rests = false;
+	}
+
 	/* Disable/save vblank irq handling before power is disabled */
 	drm_crtc_vblank_off(crtc);
 
@@ -548,12 +556,20 @@ static void mdp5_crtc_vblank_on(struct drm_crtc *crtc)
 {
 	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
 	struct mdp5_interface *intf = mdp5_cstate->pipeline.intf;
-	u32 count;
+	/*
+	 * The MDP does not rest while the interrupt is on. Not as long as the
+	 * five seconds of the default, nor off between two swipes: the time
+	 * of the first one after a pause is only a guess here.
+	 */
+	const struct drm_vblank_crtc_config cmd_config = { .offdelay_ms = 1000 };
+	bool cmd = intf->mode == MDP5_INTF_DSI_MODE_COMMAND;
 
-	count = intf->mode == MDP5_INTF_DSI_MODE_COMMAND ? 0 : 0xffffffff;
-	drm_crtc_set_max_vblank_count(crtc, count);
+	drm_crtc_set_max_vblank_count(crtc, cmd ? 0 : 0xffffffff);
 
-	drm_crtc_vblank_on(crtc);
+	if (cmd)
+		drm_crtc_vblank_on_config(crtc, &cmd_config);
+	else
+		drm_crtc_vblank_on(crtc);
 }
 
 static void mdp5_crtc_atomic_enable(struct drm_crtc *crtc,
@@ -598,8 +614,20 @@ static void mdp5_crtc_atomic_enable(struct drm_crtc *crtc,
 
 	mdp_irq_register(&mdp5_kms->base, &mdp5_crtc->err);
 
-	if (mdp5_cstate->cmd_mode)
+	if (mdp5_cstate->cmd_mode) {
 		mdp_irq_register(&mdp5_kms->base, &mdp5_crtc->pp_done);
+
+		/*
+		 * The panel refreshes itself from its own memory: until the
+		 * next frame nobody needs the clocks, the bandwidth and the
+		 * links. The registers keep what is in them as long as the
+		 * power domain stays on.
+		 */
+		if (!dev_pm_genpd_rpm_always_on(dev->parent, true)) {
+			mdp5_crtc->rests = true;
+			pm_runtime_put_autosuspend(dev);
+		}
+	}
 
 	mdp5_crtc->enabled = true;
 }

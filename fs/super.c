@@ -1171,25 +1171,48 @@ cancel_readonly:
 	return retval;
 }
 
+static inline bool get_active_super(struct super_block *sb)
+{
+	bool active = false;
+
+	if (super_lock_excl(sb)) {
+		active = atomic_inc_not_zero(&sb->s_active);
+		super_unlock_excl(sb);
+	}
+	return active;
+}
+
 static void do_emergency_remount_callback(struct super_block *sb, void *unused)
 {
-	if (sb->s_bdev && !sb_rdonly(sb)) {
-		struct fs_context *fc;
+	/*
+	 * An unmount in the meantime can leave the reference of the context as
+	 * the last one, and put_fs_context() would then take s_umount again to
+	 * shut the superblock down. Hold one more, and drop it unlocked.
+	 */
+	if (!get_active_super(sb))
+		return;
 
-		fc = fs_context_for_reconfigure(sb->s_root,
-					SB_RDONLY | SB_FORCE, SB_RDONLY);
-		if (!IS_ERR(fc)) {
-			if (parse_monolithic_mount_data(fc, NULL) == 0)
-				(void)reconfigure_super(fc);
-			put_fs_context(fc);
+	if (super_lock_excl(sb)) {
+		if (sb->s_bdev && !sb_rdonly(sb)) {
+			struct fs_context *fc;
+
+			fc = fs_context_for_reconfigure(sb->s_root,
+						SB_RDONLY | SB_FORCE, SB_RDONLY);
+			if (!IS_ERR(fc)) {
+				if (parse_monolithic_mount_data(fc, NULL) == 0)
+					(void)reconfigure_super(fc);
+				put_fs_context(fc);
+			}
 		}
+		super_unlock_excl(sb);
 	}
+	deactivate_super(sb);
 }
 
 static void do_emergency_remount(struct work_struct *work)
 {
 	__iterate_supers(do_emergency_remount_callback, NULL,
-			 SUPER_ITER_EXCL | SUPER_ITER_REVERSE);
+			 SUPER_ITER_UNLOCKED | SUPER_ITER_REVERSE);
 	kfree(work);
 	printk("Emergency Remount complete\n");
 }
@@ -1203,17 +1226,6 @@ void emergency_remount(void)
 		INIT_WORK(work, do_emergency_remount);
 		schedule_work(work);
 	}
-}
-
-static inline bool get_active_super(struct super_block *sb)
-{
-	bool active = false;
-
-	if (super_lock_excl(sb)) {
-		active = atomic_inc_not_zero(&sb->s_active);
-		super_unlock_excl(sb);
-	}
-	return active;
 }
 
 static void do_thaw_all_callback(struct super_block *sb, void *unused)

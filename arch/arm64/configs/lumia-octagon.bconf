@@ -1,0 +1,17 @@
+# Boot parameters of the Lumia 950 and 950 XL that do not depend on the boot
+# image: the LK of these phones passes the first 512 characters of the command
+# line only. Used with CONFIG_BOOT_CONFIG_EMBED_FILE.
+kernel {
+	# PSI for the whole system only, as in the Android kernels: not updated at
+	# every level of the cgroup of each app on every task switch.
+	# No memory cgroups: their accounting is a quarter of the cost of a page
+	# fault on the Cortex-A53, and Android uses them only if they are there.
+	cgroup_disable = "pressure,memory"
+
+	# What the UEFI and the LK leave on has no driver that asks for it yet.
+	clk_ignore_unused
+	pd_ignore_unused
+
+	# The watchdog starts with the kernel and resets a phone that hangs.
+	qcom_wdt.start_at_probe = 1
+}

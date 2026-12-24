@@ -190,6 +190,9 @@ int msm_hdmi_modeset_init(struct hdmi *hdmi,
 		goto fail;
 	}
 
+	/* No samples are taken without a picture: they would wait forever */
+	hdmi->connector->hdmi_audio.follows_video = true;
+
 	ret = devm_request_irq(dev->dev, hdmi->irq,
 			msm_hdmi_irq, IRQF_TRIGGER_HIGH,
 			"hdmi_isr", hdmi);

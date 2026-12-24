@@ -424,6 +424,12 @@ static int arm_v7s_init_pte(struct arm_v7s_io_pgtable *data,
 
 	pte |= paddr_to_iopte(paddr, lvl, cfg);
 
+	if (cfg->quirks & IO_PGTABLE_QUIRK_SYNC_LATER) {
+		for (i = 0; i < num_entries; i++)
+			ptep[i] = pte;
+		return 0;
+	}
+
 	__arm_v7s_set_pte(ptep, pte, num_entries, cfg);
 	return 0;
 }
@@ -487,7 +493,7 @@ static int __arm_v7s_map(struct arm_v7s_io_pgtable *data, unsigned long iova,
 		pte = arm_v7s_install_table(cptep, ptep, 0, cfg);
 		if (pte)
 			__arm_v7s_free_table(cptep, lvl + 1, data);
-	} else {
+	} else if (!(cfg->quirks & IO_PGTABLE_QUIRK_SYNC_LATER)) {
 		/* We've no easy way of knowing if it's synced yet, so... */
 		__arm_v7s_pte_sync(ptep, 1, cfg);
 	}
@@ -532,9 +538,37 @@ static int arm_v7s_map_pages(struct io_pgtable_ops *ops, unsigned long iova,
 	 * Synchronise all PTE updates for the new mapping before there's
 	 * a chance for anything to kick off a table walk for the new iova.
 	 */
-	wmb();
+	if (!(data->iop.cfg.quirks & IO_PGTABLE_QUIRK_SYNC_LATER))
+		wmb();
 
 	return ret;
+}
+
+static void arm_v7s_sync_map(struct io_pgtable_ops *ops, unsigned long iova,
+			     size_t size)
+{
+	struct arm_v7s_io_pgtable *data = io_pgtable_ops_to_data(ops);
+	struct io_pgtable_cfg *cfg = &data->iop.cfg;
+
+	while (size) {
+		size_t block = ARM_V7S_BLOCK_SIZE(1);
+		size_t n = min_t(size_t, size, block - (iova & (block - 1)));
+		arm_v7s_iopte *ptep = data->pgd + ARM_V7S_LVL_IDX(iova, 1, cfg);
+		arm_v7s_iopte pte = READ_ONCE(*ptep);
+		int num_entries = 1;
+
+		if (ARM_V7S_PTE_IS_TABLE(pte, 1)) {
+			ptep = iopte_deref(pte, 1, data) + ARM_V7S_LVL_IDX(iova, 2, cfg);
+			num_entries = DIV_ROUND_UP(n, ARM_V7S_BLOCK_SIZE(2));
+		}
+		__arm_v7s_pte_sync(ptep, num_entries, cfg);
+
+		iova += n;
+		size -= n;
+	}
+
+	/* See arm_v7s_map_pages() */
+	wmb();
 }
 
 static void arm_v7s_free_pgtable(struct io_pgtable *iop)
@@ -619,6 +653,42 @@ static size_t __arm_v7s_unmap(struct arm_v7s_io_pgtable *data,
 	return __arm_v7s_unmap(data, gather, iova, size, lvl + 1, ptep);
 }
 
+/*
+ * Clear the small pages of one table together: to clean them from the caches
+ * one by one takes most of the time.
+ */
+static size_t arm_v7s_unmap_small_pages(struct arm_v7s_io_pgtable *data,
+					struct iommu_iotlb_gather *gather,
+					unsigned long iova, size_t pgcount)
+{
+	struct io_pgtable *iop = &data->iop;
+	int idx = ARM_V7S_LVL_IDX(iova, 2, &iop->cfg);
+	int max = min_t(size_t, pgcount, ARM_V7S_PTES_PER_LVL(2, &iop->cfg) - idx);
+	arm_v7s_iopte pte, *ptep;
+	int i, n;
+
+	pte = READ_ONCE(data->pgd[ARM_V7S_LVL_IDX(iova, 1, &iop->cfg)]);
+	if (!ARM_V7S_PTE_IS_TABLE(pte, 1))
+		return 0;
+
+	ptep = iopte_deref(pte, 1, data) + idx;
+	for (n = 0; n < max; n++) {
+		pte = READ_ONCE(ptep[n]);
+		if (!ARM_V7S_PTE_IS_VALID(pte) || arm_v7s_pte_is_cont(pte, 2))
+			break;
+	}
+	if (!n)
+		return 0;
+
+	__arm_v7s_set_pte(ptep, 0, n, &iop->cfg);
+
+	if (!iommu_iotlb_gather_queued(gather))
+		for (i = 0; i < n; i++)
+			io_pgtable_tlb_add_page(iop, gather, iova + i * SZ_4K, SZ_4K);
+
+	return n * SZ_4K;
+}
+
 static size_t arm_v7s_unmap_pages(struct io_pgtable_ops *ops, unsigned long iova,
 				  size_t pgsize, size_t pgcount,
 				  struct iommu_iotlb_gather *gather)
@@ -629,13 +699,18 @@ static size_t arm_v7s_unmap_pages(struct io_pgtable_ops *ops, unsigned long iova
 	if (WARN_ON(iova >= (1ULL << data->iop.cfg.ias)))
 		return 0;
 
-	while (pgcount--) {
-		ret = __arm_v7s_unmap(data, gather, iova, pgsize, 1, data->pgd);
+	while (pgcount) {
+		ret = 0;
+		if (pgsize == SZ_4K)
+			ret = arm_v7s_unmap_small_pages(data, gather, iova, pgcount);
+		if (!ret)
+			ret = __arm_v7s_unmap(data, gather, iova, pgsize, 1, data->pgd);
 		if (!ret)
 			break;
 
-		unmapped += pgsize;
-		iova += pgsize;
+		unmapped += ret;
+		iova += ret;
+		pgcount -= ret / pgsize;
 	}
 
 	return unmapped;
@@ -680,7 +755,8 @@ static struct io_pgtable *arm_v7s_alloc_pgtable(struct io_pgtable_cfg *cfg,
 	if (cfg->quirks & ~(IO_PGTABLE_QUIRK_ARM_NS |
 			    IO_PGTABLE_QUIRK_NO_PERMS |
 			    IO_PGTABLE_QUIRK_ARM_MTK_EXT |
-			    IO_PGTABLE_QUIRK_ARM_MTK_TTBR_EXT))
+			    IO_PGTABLE_QUIRK_ARM_MTK_TTBR_EXT |
+			    IO_PGTABLE_QUIRK_SYNC_LATER))
 		return NULL;
 
 	/* If ARM_MTK_4GB is enabled, the NO_PERMS is also expected. */
@@ -712,6 +788,7 @@ static struct io_pgtable *arm_v7s_alloc_pgtable(struct io_pgtable_cfg *cfg,
 
 	data->iop.ops = (struct io_pgtable_ops) {
 		.map_pages	= arm_v7s_map_pages,
+		.sync_map	= arm_v7s_sync_map,
 		.unmap_pages	= arm_v7s_unmap_pages,
 		.iova_to_phys	= arm_v7s_iova_to_phys,
 	};

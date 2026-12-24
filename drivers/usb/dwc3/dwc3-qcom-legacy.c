@@ -106,6 +106,7 @@ struct dwc3_qcom {
 	struct notifier_block	host_nb;
 
 	enum usb_dr_mode	mode;
+	bool			no_cable;
 	bool			is_suspended;
 	bool			pm_suspended;
 	struct icc_path		*icc_path_ddr;
@@ -272,6 +273,36 @@ static int dwc3_qcom_host_notifier(struct notifier_block *nb,
 	return NOTIFY_DONE;
 }
 
+static int dwc3_qcom_interconnect_enable(struct dwc3_qcom *qcom)
+{
+	int ret;
+
+	ret = icc_enable(qcom->icc_path_ddr);
+	if (ret)
+		return ret;
+
+	ret = icc_enable(qcom->icc_path_apps);
+	if (ret)
+		icc_disable(qcom->icc_path_ddr);
+
+	return ret;
+}
+
+static int dwc3_qcom_interconnect_disable(struct dwc3_qcom *qcom)
+{
+	int ret;
+
+	ret = icc_disable(qcom->icc_path_ddr);
+	if (ret)
+		return ret;
+
+	ret = icc_disable(qcom->icc_path_apps);
+	if (ret)
+		icc_enable(qcom->icc_path_ddr);
+
+	return ret;
+}
+
 /* With a role switch: the core tells before it changes role */
 static void dwc3_qcom_pre_set_role(struct dwc3 *dwc, enum usb_role role)
 {
@@ -279,11 +310,18 @@ static void dwc3_qcom_pre_set_role(struct dwc3 *dwc, enum usb_role role)
 	bool host = role == USB_ROLE_HOST;
 
 	qcom->mode = host ? USB_DR_MODE_HOST : USB_DR_MODE_PERIPHERAL;
+	qcom->no_cable = role == USB_ROLE_NONE;
 	/* No clocks now: resume sets the block up for the mode */
 	if (qcom->is_suspended)
 		return;
 	dwc3_qcom_hs_phy_write_params(qcom, host);
-	dwc3_qcom_vbus_override_enable(qcom, !host);
+	dwc3_qcom_vbus_override_enable(qcom, role == USB_ROLE_DEVICE);
+
+	/* Nothing to move without a cable */
+	if (qcom->no_cable)
+		dwc3_qcom_interconnect_disable(qcom);
+	else
+		dwc3_qcom_interconnect_enable(qcom);
 }
 
 static const struct dwc3_glue_ops dwc3_qcom_glue_ops = {
@@ -338,36 +376,6 @@ static int dwc3_qcom_register_extcon(struct dwc3_qcom *qcom)
 		dwc3_qcom_vbus_notifier(&qcom->vbus_nb, false, qcom->edev);
 
 	return 0;
-}
-
-static int dwc3_qcom_interconnect_enable(struct dwc3_qcom *qcom)
-{
-	int ret;
-
-	ret = icc_enable(qcom->icc_path_ddr);
-	if (ret)
-		return ret;
-
-	ret = icc_enable(qcom->icc_path_apps);
-	if (ret)
-		icc_disable(qcom->icc_path_ddr);
-
-	return ret;
-}
-
-static int dwc3_qcom_interconnect_disable(struct dwc3_qcom *qcom)
-{
-	int ret;
-
-	ret = icc_disable(qcom->icc_path_ddr);
-	if (ret)
-		return ret;
-
-	ret = icc_disable(qcom->icc_path_apps);
-	if (ret)
-		icc_enable(qcom->icc_path_ddr);
-
-	return ret;
 }
 
 /**
@@ -625,9 +633,11 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 		}
 	}
 
-	ret = dwc3_qcom_interconnect_enable(qcom);
-	if (ret)
-		dev_warn(qcom->dev, "failed to enable interconnect: %d\n", ret);
+	if (!qcom->no_cable) {
+		ret = dwc3_qcom_interconnect_enable(qcom);
+		if (ret)
+			dev_warn(qcom->dev, "failed to enable interconnect: %d\n", ret);
+	}
 
 	/* Clear existing events from PHY related to L2 in/out */
 	for (i = 0; i < qcom->num_ports; i++) {
@@ -1068,7 +1078,7 @@ static int __maybe_unused dwc3_qcom_pm_resume(struct device *dev)
 		if (device_property_read_bool(dev, "qcom,select-utmi-as-pipe-clk"))
 			dwc3_qcom_select_utmi_clk(qcom);
 		dwc3_qcom_qscratch_hs_phy_init(qcom);
-		if (qcom->mode != USB_DR_MODE_HOST)
+		if (qcom->mode != USB_DR_MODE_HOST && !qcom->no_cable)
 			dwc3_qcom_vbus_override_enable(qcom, true);
 	}
 

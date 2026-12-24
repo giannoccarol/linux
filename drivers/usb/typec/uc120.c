@@ -203,6 +203,7 @@ struct uc120 {
 	enum uc120_state state;
 	enum typec_role pwr_role;
 	enum typec_data_role data_role;
+	enum usb_role usb_role;		/* None without a cable */
 	bool vbus_on;			/* Ours */
 	bool vconn_on;
 	bool reverse;
@@ -405,15 +406,24 @@ static void uc120_set_pwr_role(struct uc120 *uc, enum typec_role role)
 	typec_set_pwr_role(uc->port, role);
 }
 
-static void uc120_set_data_role(struct uc120 *uc, enum typec_data_role role)
+static void uc120_set_usb_role(struct uc120 *uc, enum usb_role role)
 {
 	int ret;
 
-	uc->data_role = role;
-	ret = usb_role_switch_set_role(uc->role_sw, role == TYPEC_HOST ?
-				       USB_ROLE_HOST : USB_ROLE_DEVICE);
+	if (role == uc->usb_role)
+		return;
+
+	ret = usb_role_switch_set_role(uc->role_sw, role);
 	if (ret)
 		dev_err(&uc->spi->dev, "USB role switch failed: %d\n", ret);
+	else
+		uc->usb_role = role;
+}
+
+static void uc120_set_data_role(struct uc120 *uc, enum typec_data_role role)
+{
+	uc->data_role = role;
+	uc120_set_usb_role(uc, role == TYPEC_HOST ? USB_ROLE_HOST : USB_ROLE_DEVICE);
 	typec_set_data_role(uc->port, role);
 }
 
@@ -1578,6 +1588,13 @@ static void uc120_work(struct work_struct *work)
 	/* The detach made the FPGA forget about VBUS */
 	if (uc->state == UC120_DETACHED)
 		uc120_update_vbus(uc);
+	/*
+	 * Without a cable the controller has no session to keep and no
+	 * bandwidth to ask for. A debug accessory may still be a host.
+	 */
+	if (uc->state < UC120_ATTACHED && uc120_get_psy(uc))
+		uc120_set_usb_role(uc, uc->role & UC120_ROLE_VBUS ?
+				   USB_ROLE_DEVICE : USB_ROLE_NONE);
 	uc120_update_current(uc);
 	if (uc->bridge_pending)
 		uc120_update_bridge(uc, false);
@@ -1752,6 +1769,8 @@ static int uc120_probe(struct spi_device *spi)
 	uc->contract_ua = -1;
 	uc->pwr_role = TYPEC_SINK;
 	uc->data_role = TYPEC_DEVICE;
+	/* What the controller starts with */
+	uc->usb_role = USB_ROLE_DEVICE;
 	mutex_init(&uc->lock);
 	INIT_DELAYED_WORK(&uc->work, uc120_work);
 	spi_set_drvdata(spi, uc);

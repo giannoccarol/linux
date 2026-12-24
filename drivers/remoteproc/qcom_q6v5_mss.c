@@ -2448,6 +2448,7 @@ static const struct rproc_hexagon_res msm8994_mss = {
 		"bus",
 		"mem",
 		"gpll0_mss",
+		"cfg_ahb",
 		NULL
 	},
 	.proxy_pd_names = (char*[]){

@@ -517,6 +517,20 @@
 		};
 	};
 
+	uart_opp_table: opp-table-uart {
+		compatible = "operating-points-v2";
+
+		opp-31580000 {
+			opp-hz = /bits/ 64 <31580000>;
+			required-opps = <&rpmpd_opp_svs_soc>;
+		};
+
+		opp-63160000 {
+			opp-hz = /bits/ 64 <63160000>;
+			required-opps = <&rpmpd_opp_nom>;
+		};
+	};
+
 	soc: soc@0 {
 		#address-cells = <1>;
 		#size-cells = <1>;
@@ -851,6 +865,8 @@
 			clock-names = "core", "iface";
 			clocks = <&gcc GCC_BLSP1_UART2_APPS_CLK>,
 				 <&gcc GCC_BLSP1_AHB_CLK>;
+			power-domains = <&rpmpd MSM8994_VDDCX>;
+			operating-points-v2 = <&uart_opp_table>;
 			pinctrl-names = "default", "sleep";
 			pinctrl-0 = <&blsp1_uart2_default>;
 			pinctrl-1 = <&blsp1_uart2_sleep>;
@@ -986,6 +1002,8 @@
 					<&gcc GCC_BLSP2_AHB_CLK>;
 			dmas = <&blsp2_dma 2>, <&blsp2_dma 3>;
 			dma-names = "tx", "rx";
+			power-domains = <&rpmpd MSM8994_VDDCX>;
+			operating-points-v2 = <&uart_opp_table>;
 			pinctrl-names = "default", "sleep";
 			pinctrl-0 = <&blsp2_uart2_default>;
 			pinctrl-1 = <&blsp2_uart2_sleep>;
@@ -1054,6 +1072,15 @@
 
 			clock-names = "xo", "sleep", "pcie_0_pipe", "pcie_1_pipe";
 			clocks = <&xo_board>, <&sleep_clk>, <0>, <&pcie1_phy>;
+
+			/*
+			 * What the clocks of USB, PCIe, I2C and SPI need. The
+			 * SD card and UART controllers vote for more on their
+			 * own. Nothing of it runs while the CPUs sleep: a vote
+			 * that counts then too keeps the rail up all night.
+			 */
+			power-domains = <&rpmpd MSM8994_VDDCX_AO>;
+			required-opps = <&rpmpd_opp_svs_soc>;
 		};
 
 		gpu: gpu@fdb00000 {

@@ -14,6 +14,10 @@
  * moves the muxes over to it; the old PLL is then switched off.  Each
  * cluster is therefore a single clock here, with the board's XO as parent.
  *
+ * While the big cluster is off, L2 cache and rail included, it is parked on
+ * the APCS aux clock and its PLL is off too: that is what its CPUs start from
+ * when the rail comes back.
+ *
  * The CCI has one alpha PLL (VCO 500 - 1000 MHz) and a mux and divider
  * register that only TZ can write.  The high frequency mux takes the PLL's
  * early output, its main output through a fixed post-divider of 2, or the
@@ -25,6 +29,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/cpumask.h>
 #include <linux/delay.h>
@@ -36,6 +41,7 @@
 #include <linux/pm_qos.h>
 #include <linux/regmap.h>
 #include <linux/smp.h>
+#include <linux/soc/qcom/msm8994-cpuidle.h>
 
 #define PLL_VCO_MIN		1209600000UL
 #define PLL_VCO_MAX		1996800000UL
@@ -73,6 +79,7 @@
 #define  MUX_LF			GENMASK(2, 1)
 #define  MUX_LF_PLL1_DIV	1
 #define  MUX_LF_PLL0_DIV	2
+#define  MUX_LF_AUX		3
 #define  MUX_HF			GENMASK(4, 3)
 #define  MUX_HF_LF		0
 #define  MUX_HF_PLL1		1
@@ -131,6 +138,9 @@ struct cpu_8994_cluster {
 	struct pm_qos_request qos;
 	const struct cpu_8994_mem_acc *mem_acc;
 	bool mem_acc_low;
+	struct clk *aux;
+	u32 parked_mux;
+	int parked_pll;
 };
 
 #define to_cluster(_hw) container_of(_hw, struct cpu_8994_cluster, hw)
@@ -347,6 +357,16 @@ static int cpu_8994_switch(struct cpu_8994_cluster *c, u32 l,
 		regmap_update_bits(c->glb, MUX_REG, MUX_HF,
 				   FIELD_PREP(MUX_HF, new ? MUX_HF_PLL1 :
 							    MUX_HF_PLL0));
+		/*
+		 * Nothing runs from the low frequency mux now, but a mux gets
+		 * off a clock only while that runs, and this one is on one of
+		 * the PLLs. Both do now.
+		 */
+		if (c->aux) {
+			udelay(1);
+			regmap_update_bits(c->glb, MUX_REG, MUX_LF,
+					   FIELD_PREP(MUX_LF, MUX_LF_AUX));
+		}
 	} else {
 		/*
 		 * The low frequency mux first: while the high frequency mux
@@ -375,6 +395,72 @@ static int cpu_8994_switch(struct cpu_8994_cluster *c, u32 l,
 	return 0;
 }
 
+/*
+ * The last CPU of the cluster is on its way down. One of the two muxes changes
+ * over: with the high frequency mux on a PLL the other one is on the aux clock
+ * since the rate was set. As the firmware left them it may be on a PLL that is
+ * off: the cluster stays up then until the rate has changed.
+ */
+static bool cpu_8994_park(void *data)
+{
+	struct cpu_8994_cluster *c = data;
+	unsigned int div;
+
+	c->parked_pll = cpu_8994_cur_pll(c, &div);
+	if (c->parked_pll < 0)
+		return false;
+
+	regmap_read(c->glb, MUX_REG, &c->parked_mux);
+	if (FIELD_GET(MUX_HF, c->parked_mux) == MUX_HF_LF)
+		regmap_update_bits(c->glb, MUX_REG, MUX_LF,
+				   FIELD_PREP(MUX_LF, MUX_LF_AUX));
+	else if (FIELD_GET(MUX_LF, c->parked_mux) == MUX_LF_AUX)
+		regmap_update_bits(c->glb, MUX_REG, MUX_HF,
+				   FIELD_PREP(MUX_HF, MUX_HF_LF));
+	else
+		return false;
+	udelay(5);
+
+	cpu_8994_pll_disable(c, c->parked_pll);
+
+	return true;
+}
+
+/* The first one is back */
+static void cpu_8994_unpark(void *data)
+{
+	struct cpu_8994_cluster *c = data;
+	unsigned int n = c->parked_pll;
+	int i;
+
+	regmap_set_bits(c->pll, PLL_MODE(n), PLL_BYPASSNL);
+	udelay(10);
+	regmap_set_bits(c->pll, PLL_MODE(n), PLL_RESET_N);
+	/* As in cpu_8994_pll_enable() */
+	udelay(200);
+	for (i = 0; i < 2000 && !cpu_8994_pll_locked(c, n); i++)
+		udelay(1);
+	udelay(1);
+	if (!cpu_8994_pll_locked(c, n))
+		panic("%s: PLL%u did not lock again\n",
+		      clk_hw_get_name(&c->hw), n);
+	regmap_set_bits(c->pll, PLL_MODE(n), PLL_OUTCTRL);
+	udelay(1);
+
+	if (FIELD_GET(MUX_HF, c->parked_mux) == MUX_HF_LF)
+		regmap_update_bits(c->glb, MUX_REG, MUX_LF,
+				   c->parked_mux & MUX_LF);
+	else
+		regmap_update_bits(c->glb, MUX_REG, MUX_HF,
+				   c->parked_mux & MUX_HF);
+	udelay(5);
+}
+
+static const struct msm8994_cluster_clk_ops cpu_8994_park_ops = {
+	.park = cpu_8994_park,
+	.unpark = cpu_8994_unpark,
+};
+
 static void cpu_8994_wake(void *unused)
 {
 }
@@ -383,12 +469,20 @@ static int cpu_8994_set_rate(struct clk_hw *hw, unsigned long rate,
 			     unsigned long parent_rate)
 {
 	struct cpu_8994_cluster *c = to_cluster(hw);
+	unsigned int cpu = cpumask_first(&c->cpus);
 	unsigned int div;
 	int ret;
 	u32 l;
 
 	if (cpu_8994_config(rate, parent_rate, &l, &div) != rate)
 		return -EINVAL;
+
+	/* The cluster has to be there, its CPUs may sleep */
+	if (msm8994_cluster_hold(cpu)) {
+		ret = cpu_8994_switch(c, l, div, rate);
+		msm8994_cluster_release(cpu);
+		return ret;
+	}
 
 	/* Keep the cluster's cores out of power collapse across the switch */
 	cpu_latency_qos_add_request(&c->qos, 0);
@@ -777,6 +871,15 @@ static int cpu_8994_probe(struct platform_device *pdev)
 			if (ret)
 				return dev_err_probe(dev, ret,
 						     "cannot set the mem-acc\n");
+
+			/* Something has to keep running to park on */
+			c->aux = devm_clk_get_optional_enabled(dev, "aux");
+			if (IS_ERR(c->aux))
+				return dev_err_probe(dev, PTR_ERR(c->aux),
+						     "no aux clock\n");
+			if (c->aux)
+				msm8994_cluster_set_clk(cpumask_first(&c->cpus),
+							&cpu_8994_park_ops, c);
 		}
 	}
 

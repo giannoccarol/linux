@@ -17,6 +17,9 @@
 #include <linux/workqueue.h>
 
 #define COLD_FLOOR_POLL_MS	1000
+/* Further than this from the trigger there is time */
+#define COLD_FLOOR_FAR_MC	15000
+#define COLD_FLOOR_POLL_FAR_MS	10000
 
 struct cold_floor {
 	struct device *dev;
@@ -68,6 +71,7 @@ static void cold_floor_work(struct work_struct *work)
 {
 	struct cold_floor *cf = container_of(to_delayed_work(work),
 					     struct cold_floor, work);
+	unsigned int delay_ms = COLD_FLOOR_POLL_MS;
 	int i, temp, min = INT_MAX;
 
 	for (i = 0; i < cf->num_tzs; i++)
@@ -85,10 +89,12 @@ static void cold_floor_work(struct work_struct *work)
 			cf->active = false;
 			dev_info(cf->dev, "floors off at %d mC\n", min);
 		}
+		if (min > (int)cf->release + COLD_FLOOR_FAR_MC)
+			delay_ms = COLD_FLOOR_POLL_FAR_MS;
 	}
 
 	queue_delayed_work(system_freezable_power_efficient_wq, &cf->work,
-			   msecs_to_jiffies(COLD_FLOOR_POLL_MS));
+			   msecs_to_jiffies(delay_ms));
 }
 
 static int cold_floor_probe(struct platform_device *pdev)

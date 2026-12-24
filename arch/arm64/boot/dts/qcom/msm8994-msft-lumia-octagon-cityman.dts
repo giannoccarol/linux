@@ -725,7 +725,6 @@
 	thermal-zones {
 		cpu0-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <250>;
 			thermal-sensors = <&tsens 7>;
 
 			trips {
@@ -755,7 +754,6 @@
 
 		cpu1-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <250>;
 			thermal-sensors = <&tsens 8>;
 
 			trips {
@@ -785,7 +783,6 @@
 
 		cpu2-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <250>;
 			thermal-sensors = <&tsens 9>;
 
 			trips {
@@ -815,7 +812,6 @@
 
 		cpu3-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <250>;
 			thermal-sensors = <&tsens 10>;
 
 			trips {
@@ -845,7 +841,6 @@
 
 		cpu4-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <250>;
 			thermal-sensors = <&tsens 13>;
 
 			trips {
@@ -889,7 +884,6 @@
 
 		cpu5-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <250>;
 			thermal-sensors = <&tsens 14>;
 
 			trips {
@@ -933,7 +927,6 @@
 
 		cpu6-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <250>;
 			thermal-sensors = <&tsens 15>;
 
 			trips {
@@ -977,7 +970,6 @@
 
 		cpu7-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <250>;
 			thermal-sensors = <&tsens 6>;
 
 			trips {
@@ -1021,7 +1013,6 @@
 
 		popmem-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <250>;
 			thermal-sensors = <&tsens 2>;
 
 			trips {
@@ -1051,7 +1042,6 @@
 
 		gpu-thermal {
 			polling-delay-passive = <10>;
-			polling-delay = <250>;
 			thermal-sensors = <&tsens 12>;
 
 			trips {
@@ -1111,7 +1101,7 @@
 	thermal-zones {
 		msm-therm {
 			polling-delay-passive = <1000>;
-			polling-delay = <1000>;
+			polling-delay = <5000>;
 			thermal-sensors = <&msm_therm_sensor>;
 
 			trips {
@@ -1226,7 +1216,7 @@
 
 		emmc-therm {
 			polling-delay-passive = <1000>;
-			polling-delay = <1000>;
+			polling-delay = <10000>;
 			thermal-sensors = <&emmc_therm_sensor>;
 
 			trips {
@@ -1240,7 +1230,7 @@
 
 		pa-therm0 {
 			polling-delay-passive = <1000>;
-			polling-delay = <1000>;
+			polling-delay = <10000>;
 			thermal-sensors = <&pa_therm0_sensor>;
 
 			trips {

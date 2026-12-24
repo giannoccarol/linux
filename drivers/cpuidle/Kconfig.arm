@@ -116,6 +116,17 @@ config ARM_TEGRA_CPUIDLE
 	help
 	  Select this to enable cpuidle for NVIDIA Tegra20/30/114/124 SoCs.
 
+config ARM_MSM8994_CPUIDLE
+	bool "CPU Idle Driver for the Qualcomm MSM8994"
+	depends on ARM_PSCI_FW && ARM64
+	depends on ARCH_QCOM || COMPILE_TEST
+	select DT_IDLE_STATES
+	select CPU_IDLE_MULTIPLE_DRIVERS
+	help
+	  Select this to let the clusters of the MSM8994 switch their L2 cache,
+	  and the big one its rail, off when all of their CPUs are idle. The
+	  PSCI firmware of these phones leaves that to the kernel.
+
 config ARM_QCOM_SPM_CPUIDLE
 	bool "CPU Idle Driver for Qualcomm Subsystem Power Manager (SPM)"
 	depends on (ARCH_QCOM || COMPILE_TEST) && !ARM64 && MMU

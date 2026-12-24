@@ -430,6 +430,7 @@
 		opp-384000000 {
 			opp-hz = /bits/ 64 <384000000>;
 			opp-microwatt = <54000>;
+			opp-suspend;
 			opp-peak-kBps = <1600000>;
 			required-opps = <&apc0_cpr_opp1>;
 			clock-latency-ns = <300000>;
@@ -509,6 +510,7 @@
 		opp-384000000 {
 			opp-hz = /bits/ 64 <384000000>;
 			opp-microwatt = <139000>;
+			opp-suspend;
 			opp-peak-kBps = <1600000>;
 			required-opps = <&apc1_cpr_opp1>;
 			clock-latency-ns = <300000>;

@@ -106,6 +106,13 @@ static void qcom_mpm_write(struct qcom_mpm_priv *priv, unsigned int reg,
 	wmb();
 }
 
+/* The timers of the CPUs are not on it: nothing is due at a certain time */
+static void qcom_mpm_clear_timer(struct qcom_mpm_priv *priv)
+{
+	writel_relaxed(U32_MAX, priv->base);
+	writel_relaxed(U32_MAX, priv->base + 4);
+}
+
 static void qcom_mpm_enable_irq(struct irq_data *d, bool en)
 {
 	struct qcom_mpm_priv *priv = d->chip_data;
@@ -298,6 +305,7 @@ static int mpm_pd_power_off(struct generic_pm_domain *genpd)
 						  genpd);
 	int i, ret;
 
+	qcom_mpm_clear_timer(priv);
 	for (i = 0; i < priv->reg_stride; i++)
 		qcom_mpm_write(priv, MPM_REG_STATUS, i, 0);
 

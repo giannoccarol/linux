@@ -1314,6 +1314,17 @@ static const struct msm_pingroup msm8994_groups[] = {
 
 #define NUM_GPIO_PINGROUPS 146
 
+static const struct msm_gpio_wakeirq_map msm8994_mpm_map[] = {
+	{ 1, 4 }, { 5, 5 }, { 9, 6 }, { 18, 7 }, { 22, 8 }, { 26, 9 }, { 29, 10 },
+	{ 34, 11 }, { 36, 12 }, { 37, 13 }, { 40, 23 }, { 41, 14 }, { 42, 15 },
+	{ 46, 16 }, { 50, 17 }, { 52, 18 }, { 53, 19 }, { 54, 20 }, { 55, 21 },
+	{ 57, 22 }, { 61, 24 }, { 64, 25 }, { 65, 26 }, { 66, 27 }, { 67, 28 },
+	{ 71, 41 }, { 72, 29 }, { 73, 30 }, { 74, 31 }, { 75, 32 }, { 76, 33 },
+	{ 77, 34 }, { 82, 35 }, { 86, 36 }, { 90, 37 }, { 95, 38 }, { 96, 39 },
+	{ 100, 40 }, { 101, 3 }, { 108, 42 }, { 111, 43 }, { 115, 44 },
+	{ 127, 45 },
+};
+
 static const struct msm_pinctrl_soc_data msm8994_pinctrl = {
 	.pins = msm8994_pins,
 	.npins = ARRAY_SIZE(msm8994_pins),
@@ -1322,6 +1333,8 @@ static const struct msm_pinctrl_soc_data msm8994_pinctrl = {
 	.groups = msm8994_groups,
 	.ngroups = ARRAY_SIZE(msm8994_groups),
 	.ngpios = NUM_GPIO_PINGROUPS,
+	.wakeirq_map = msm8994_mpm_map,
+	.nwakeirq_map = ARRAY_SIZE(msm8994_mpm_map),
 };
 
 static int msm8994_pinctrl_probe(struct platform_device *pdev)

@@ -887,6 +887,9 @@ static int cpu_8994_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	/* The CPUs need their supplies until the very end of a suspend */
+	dev_pm_syscore_device(dev, true);
+
 	return devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, data);
 }
 

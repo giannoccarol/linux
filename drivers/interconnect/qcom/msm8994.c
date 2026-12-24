@@ -305,7 +305,8 @@ enum {
 };
 
 static const u16 mas_ampss_m0_links[] = {
-	MSM8994_BIMC_SLV_EBI_CH0
+	MSM8994_BIMC_SLV_EBI_CH0,
+	MSM8994_BIMC_TO_SNOC
 };
 
 static struct qcom_icc_node mas_ampss_m0 = {
@@ -349,7 +350,7 @@ static struct qcom_icc_node bimc_to_mnoc = {
 static const u16 bimc_to_snoc_links[] = {
 	MSM8994_SNOC_TO_BIMC,
 	MSM8994_BIMC_SLV_EBI_CH0,
-	MSM8994_BIMC_MAS_AMPSS_M0
+	MSM8994_BIMC_SLV_AMPSS_L2
 };
 
 static struct qcom_icc_node bimc_to_snoc = {
@@ -1506,7 +1507,8 @@ static struct qcom_icc_node mas_qdss_bam = {
 };
 
 static const u16 snoc_to_bimc_links[] = {
-	MSM8994_BIMC_TO_SNOC
+	MSM8994_BIMC_TO_SNOC,
+	MSM8994_SNOC_SLV_USB3
 };
 
 static struct qcom_icc_node snoc_to_bimc = {

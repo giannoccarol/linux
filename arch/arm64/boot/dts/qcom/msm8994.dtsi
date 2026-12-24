@@ -246,6 +246,23 @@
 				};
 			};
 		};
+
+		mpm: interrupt-controller {
+			compatible = "qcom,mpm";
+			qcom,rpm-msg-ram = <&apss_mpm>;
+			interrupts = <GIC_SPI 171 IRQ_TYPE_EDGE_RISING>;
+			mboxes = <&apcs 1>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			#power-domain-cells = <0>;
+			interrupt-parent = <&intc>;
+			qcom,mpm-pin-count = <64>;
+			qcom,mpm-pin-map = <2 184>,	/* tsens uplow */
+					   <47 133>,	/* usb3 hs_phy_irq */
+					   <52 180>,	/* usb3 pwr_event */
+					   <55 140>,	/* usb_hs async wakeup */
+					   <62 190>;	/* SPMI */
+		};
 	};
 
 	reserved-memory {
@@ -1543,6 +1560,13 @@
 		rpm_msg_ram: sram@fc428000 {
 			compatible = "qcom,rpm-msg-ram";
 			reg = <0xfc428000 0x4000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0 0xfc428000 0x4000>;
+
+			apss_mpm: sram@1d0 {
+				reg = <0x1d0 0x48>;
+			};
 		};
 
 		bimc: interconnect@fc380000 {
@@ -1817,7 +1841,7 @@
 			      <0xfc4ca000 0x1000>;
 			reg-names = "core", "intr", "cnfg";
 			interrupt-names = "periph_irq";
-			interrupts = <GIC_SPI 190 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts-extended = <&mpm 62 IRQ_TYPE_LEVEL_HIGH>;
 			qcom,ee = <0>;
 			qcom,channel = <0>;
 			#address-cells = <2>;
@@ -1997,6 +2021,7 @@
 			compatible = "qcom,msm8994-pinctrl";
 			reg = <0xfd510000 0x4000>;
 			interrupts = <GIC_SPI 208 IRQ_TYPE_LEVEL_HIGH>;
+			wakeup-parent = <&mpm>;
 			gpio-controller;
 			gpio-ranges = <&tlmm 0 0 146>;
 			#gpio-cells = <2>;

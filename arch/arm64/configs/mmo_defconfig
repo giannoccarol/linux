@@ -6970,7 +6970,7 @@ CONFIG_IRQ_MSI_LIB=y
 # CONFIG_AL_FIC is not set
 # CONFIG_XILINX_INTC is not set
 CONFIG_QCOM_PDC=y
-# CONFIG_QCOM_MPM is not set
+CONFIG_QCOM_MPM=y
 # end of IRQ chip support
 
 # CONFIG_IPACK_BUS is not set

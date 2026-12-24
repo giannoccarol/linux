@@ -22,6 +22,13 @@ bool msm_dsi_wide_bus_enabled(struct msm_dsi *msm_dsi)
 	return msm_dsi_host_is_wide_bus_enabled(msm_dsi->host);
 }
 
+/* A link to a command mode panel needs no clocks between two transfers */
+void msm_dsi_rest(struct msm_dsi *msm_dsi, bool rest)
+{
+	if (msm_dsi_host_rest(msm_dsi->host, rest))
+		msm_dsi_phy_rest(msm_dsi->phy, rest);
+}
+
 static int dsi_get_phy(struct msm_dsi *msm_dsi)
 {
 	struct platform_device *pdev = msm_dsi->pdev;

@@ -810,6 +810,15 @@ void msm_dsi_phy_disable(struct msm_dsi_phy *phy)
 	pm_runtime_put(&phy->pdev->dev);
 }
 
+/* The lanes stay where they are, the clock of the registers goes off */
+void msm_dsi_phy_rest(struct msm_dsi_phy *phy, bool rest)
+{
+	if (rest)
+		pm_runtime_put(&phy->pdev->dev);
+	else
+		pm_runtime_get_sync(&phy->pdev->dev);
+}
+
 void msm_dsi_phy_set_usecase(struct msm_dsi_phy *phy,
 			     enum msm_dsi_phy_usecase uc)
 {

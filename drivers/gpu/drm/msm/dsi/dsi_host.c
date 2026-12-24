@@ -185,6 +185,7 @@ struct msm_dsi_host {
 
 	bool registered;
 	bool power_on;
+	bool resting;
 	bool enabled;
 	int irq;
 };
@@ -1787,14 +1788,23 @@ static ssize_t dsi_host_transfer(struct mipi_dsi_host *host,
 					const struct mipi_dsi_msg *msg)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	struct msm_drm_private *priv;
+	struct msm_kms *kms;
 	int ret;
 
 	if (!msg || !msm_host->power_on)
 		return -EINVAL;
 
+	/* The commands come from memory, through the MDP: it may be resting */
+	priv = msm_host->dev->dev_private;
+	kms = priv->kms;
+	kms->funcs->enable_commit(kms);
+
 	mutex_lock(&msm_host->cmd_mutex);
 	ret = msm_dsi_manager_cmd_xfer(msm_host->id, msg);
 	mutex_unlock(&msm_host->cmd_mutex);
+
+	kms->funcs->disable_commit(kms);
 
 	return ret;
 }
@@ -2592,6 +2602,35 @@ int msm_dsi_host_power_off(struct mipi_dsi_host *host)
 unlock_ret:
 	mutex_unlock(&msm_host->dev_mutex);
 	return 0;
+}
+
+/*
+ * With all lanes in LP-11 a panel in command mode does not notice that the
+ * clocks of the link are gone. The controller keeps its registers for as long as
+ * its power domain is on. Returns true if there was something to do.
+ */
+bool msm_dsi_host_rest(struct mipi_dsi_host *host, bool rest)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
+
+	guard(mutex)(&msm_host->dev_mutex);
+
+	if (!msm_host->power_on || msm_host->resting == rest ||
+	    (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO))
+		return false;
+
+	if (rest) {
+		cfg_hnd->ops->link_clk_disable(msm_host);
+		pm_runtime_put(&msm_host->pdev->dev);
+	} else {
+		pm_runtime_get_sync(&msm_host->pdev->dev);
+		if (cfg_hnd->ops->link_clk_enable(msm_host))
+			dev_err(&msm_host->pdev->dev, "no link clocks\n");
+	}
+	msm_host->resting = rest;
+
+	return true;
 }
 
 int msm_dsi_host_set_display_mode(struct mipi_dsi_host *host,

@@ -40,6 +40,12 @@
 	 * hence there is no need for msm-id and friends.
 	 */
 
+	bt_sco: bt-sco {
+		compatible = "linux,bt-sco";
+		sound-name-prefix = "Bluetooth";
+		#sound-dai-cells = <0>;
+	};
+
 	/*
 	 * This enables graphical output via bootloader-enabled display.
 	 * acpi=no is required due to WP platforms having ACPI support, but
@@ -327,12 +333,12 @@
 				"DMIC3", "MIC BIAS3",
 				"DMIC4", "MIC BIAS3";
 
-		/* lpaif_quat_mode_muxsel: machine selects I2S vs PCM. */
-		reg = <0x0 0xfe037000 0x0 0x4>;
-		reg-names = "lpaif_quat_mode_muxsel";
+		/* These select I2S or PCM on an interface */
+		reg = <0x0 0xfe037000 0x0 0x4>, <0x0 0xfe035000 0x0 0x4>;
+		reg-names = "lpaif_quat_mode_muxsel", "lpaif_sec_mode_muxsel";
 
 		pinctrl-names = "default";
-		pinctrl-0 = <&quat_mi2s_default>;
+		pinctrl-0 = <&quat_mi2s_default>, <&sec_pcm_default>;
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
@@ -347,6 +353,14 @@
 
 			cpu {
 				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		cs-voice-dai-link {
+			link-name = "CS-Voice";
+
+			cpu {
+				sound-dai = <&q6voicedai>;
 			};
 		};
 
@@ -396,6 +410,55 @@
 
 			codec {
 				sound-dai = <&wcd9330 1>;
+			};
+		};
+
+		/* The voice of Bluetooth headsets, to and from the QCA6174 */
+		bluetooth-playback-dai-link {
+			link-name = "Bluetooth Playback";
+
+			cpu {
+				sound-dai = <&q6afedai SECONDARY_PCM_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&bt_sco>;
+			};
+		};
+
+		bluetooth-capture-dai-link {
+			link-name = "Bluetooth Capture";
+
+			cpu {
+				sound-dai = <&q6afedai SECONDARY_PCM_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&bt_sco>;
+			};
+		};
+
+		hdmi-dai-link {
+			link-name = "HDMI";
+
+			cpu {
+				sound-dai = <&q6afedai HDMI_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&hdmi 0>;
 			};
 		};
 	};
@@ -1462,6 +1525,14 @@
 	quat_mi2s_default: quat-mi2s-default-state {
 		pins = "gpio58", "gpio59", "gpio62";
 		function = "qua_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	/* Sync, clock, data from and data to the QCA6174 */
+	sec_pcm_default: sec-pcm-default-state {
+		pins = "gpio79", "gpio80", "gpio81", "gpio82";
+		function = "sec_mi2s";
 		drive-strength = <8>;
 		bias-disable;
 	};

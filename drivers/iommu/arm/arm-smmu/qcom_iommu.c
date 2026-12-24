@@ -1341,6 +1341,9 @@ static int __maybe_unused qcom_iommu_resume(struct device *dev)
 		ret = msm8994_oxili_pre_gpu_power_if_live();
 		if (ret)
 			return ret;
+		/* Its core clock stays stuck at off, with a warning, until then */
+		if (!msm8994_oxili_pre_gpu_voted())
+			return -EBUSY;
 	}
 
 	ret = clk_bulk_prepare_enable(CLK_NUM, qcom_iommu->clks);

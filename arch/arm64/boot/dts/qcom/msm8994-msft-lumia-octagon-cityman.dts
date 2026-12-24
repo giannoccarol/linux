@@ -251,6 +251,8 @@
 		regulator-max-microvolt = <3300000>;
 		gpio = <&pm8994_gpios 9 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+		/* The Bluetooth side needs it with Wi-Fi off too */
+		regulator-always-on;
 		startup-delay-us = <4000>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&wlan_vreg_default &wlan_clk_default>;

@@ -797,8 +797,8 @@ static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
 	 * and that we don't have conflicting mixer stages:
 	 */
 	if ((cnt + start - 1) >= hw_cfg->lm.nb_stages) {
-		DRM_DEV_ERROR(dev->dev, "too many planes! cnt=%d, start stage=%d\n",
-			cnt, start);
+		drm_dbg_atomic(dev, "too many planes! cnt=%d, start stage=%d\n",
+			       cnt, start);
 		return -EINVAL;
 	}
 

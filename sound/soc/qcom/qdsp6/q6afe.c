@@ -11,6 +11,7 @@
 #include <linux/sched.h>
 #include <linux/module.h>
 #include <linux/kref.h>
+#include <linux/log2.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/spinlock.h>
@@ -47,6 +48,7 @@
 
 #define AFE_PARAM_ID_SLIMBUS_CONFIG    0x00010212
 #define AFE_PARAM_ID_I2S_CONFIG	0x0001020D
+#define AFE_PARAM_ID_PCM_CONFIG	0x0001020E
 #define AFE_PARAM_ID_TDM_CONFIG	0x0001029D
 #define AFE_PARAM_ID_PORT_SLOT_MAPPING_CONFIG	0x00010297
 #define AFE_PARAM_ID_CODEC_DMA_CONFIG	0x000102B8
@@ -85,6 +87,14 @@
 #define AFE_API_VERSION_HDMI_CONFIG	0x1
 #define AFE_PORT_ID_MULTICHAN_HDMI_RX	0x100E
 #define AFE_PORT_ID_HDMI_OVER_DP_RX	0x6020
+
+/* PCM config specific */
+#define AFE_API_VERSION_PCM_CONFIG		0x1
+#define AFE_PORT_PCM_AUX_MODE_PCM		0x0
+#define AFE_PORT_PCM_SYNC_SRC_INTERNAL		0x1
+#define AFE_PORT_PCM_BITS_PER_FRAME_8		0x0
+#define AFE_PORT_PCM_LINEAR_NOPADDING		0x2
+#define AFE_PORT_PCM_CTRL_DATA_OE_DISABLE	0x0
 
 /* USB AFE port */
 #define AFE_PORT_ID_USB_RX                       0x7000
@@ -128,6 +138,10 @@
 #define AFE_PORT_ID_PRIMARY_MI2S_TX         0x1001
 #define AFE_PORT_ID_SECONDARY_MI2S_RX       0x1002
 #define AFE_PORT_ID_SECONDARY_MI2S_TX       0x1003
+#define AFE_PORT_ID_PRIMARY_PCM_RX          0x100A
+#define AFE_PORT_ID_PRIMARY_PCM_TX          0x100B
+#define AFE_PORT_ID_SECONDARY_PCM_RX        0x100C
+#define AFE_PORT_ID_SECONDARY_PCM_TX        0x100D
 #define AFE_PORT_ID_TERTIARY_MI2S_RX        0x1004
 #define AFE_PORT_ID_TERTIARY_MI2S_TX        0x1005
 #define AFE_PORT_ID_QUATERNARY_MI2S_RX      0x1006
@@ -647,10 +661,25 @@ struct afe_param_id_usb_audio_svc_interval {
 	u32	svc_interval;
 } __packed;
 
+struct afe_param_id_pcm_cfg {
+	u32	pcm_cfg_minor_version;
+	u16	aux_mode;
+	u16	sync_src;
+	u16	frame_setting;
+	u16	quantype;
+	u16	ctrl_data_out_enable;
+	u16	reserved;
+	u32	sample_rate;
+	u16	bit_width;
+	u16	num_channels;
+	u16	slot_number_mapping[4];
+} __packed;
+
 union afe_port_config {
 	struct afe_param_id_hdmi_multi_chan_audio_cfg hdmi_multi_ch;
 	struct afe_param_id_slimbus_cfg           slim_cfg;
 	struct afe_param_id_i2s_cfg	i2s_cfg;
+	struct afe_param_id_pcm_cfg	pcm_cfg;
 	struct afe_param_id_tdm_cfg	tdm_cfg;
 	struct afe_param_id_cdc_dma_cfg	dma_cfg;
 	struct afe_param_id_usb_cfg usb_cfg;
@@ -750,6 +779,14 @@ static struct afe_port_map port_maps[AFE_PORT_MAX] = {
 				SECONDARY_MI2S_RX, 1, 1},
 	[SECONDARY_MI2S_TX] = { AFE_PORT_ID_SECONDARY_MI2S_TX,
 				SECONDARY_MI2S_TX, 0, 1},
+	[PRIMARY_PCM_RX] = { AFE_PORT_ID_PRIMARY_PCM_RX,
+				PRIMARY_PCM_RX, 1, 1},
+	[PRIMARY_PCM_TX] = { AFE_PORT_ID_PRIMARY_PCM_TX,
+				PRIMARY_PCM_TX, 0, 1},
+	[SECONDARY_PCM_RX] = { AFE_PORT_ID_SECONDARY_PCM_RX,
+				SECONDARY_PCM_RX, 1, 1},
+	[SECONDARY_PCM_TX] = { AFE_PORT_ID_SECONDARY_PCM_TX,
+				SECONDARY_PCM_TX, 0, 1},
 	[TERTIARY_MI2S_RX] = { AFE_PORT_ID_TERTIARY_MI2S_RX,
 				TERTIARY_MI2S_RX, 1, 1},
 	[TERTIARY_MI2S_TX] = { AFE_PORT_ID_TERTIARY_MI2S_TX,
@@ -1502,6 +1539,37 @@ void q6afe_slim_port_prepare(struct q6afe_port *port,
 EXPORT_SYMBOL_GPL(q6afe_slim_port_prepare);
 
 /**
+ * q6afe_pcm_port_prepare() - Prepare pcm afe port.
+ *
+ * @port: Instance of afe port
+ * @cfg: PCM configuration for the afe port
+ *
+ * The interface makes the clock and a short frame sync, and the channels are
+ * linear samples in the first slots of the frame.
+ */
+void q6afe_pcm_port_prepare(struct q6afe_port *port,
+			    struct q6afe_pcm_cfg *cfg)
+{
+	struct afe_param_id_pcm_cfg *pcm = &port->port_cfg.pcm_cfg;
+	int i;
+
+	memset(pcm, 0, sizeof(*pcm));
+	pcm->pcm_cfg_minor_version = AFE_API_VERSION_PCM_CONFIG;
+	pcm->aux_mode = AFE_PORT_PCM_AUX_MODE_PCM;
+	pcm->sync_src = AFE_PORT_PCM_SYNC_SRC_INTERNAL;
+	pcm->frame_setting = AFE_PORT_PCM_BITS_PER_FRAME_8 +
+			     ilog2(cfg->bits_per_frame / 8);
+	pcm->quantype = AFE_PORT_PCM_LINEAR_NOPADDING;
+	pcm->ctrl_data_out_enable = AFE_PORT_PCM_CTRL_DATA_OE_DISABLE;
+	pcm->sample_rate = cfg->sample_rate;
+	pcm->bit_width = cfg->bit_width;
+	pcm->num_channels = cfg->num_channels;
+	for (i = 0; i < min(cfg->num_channels, ARRAY_SIZE(pcm->slot_number_mapping)); i++)
+		pcm->slot_number_mapping[i] = i + 1;
+}
+EXPORT_SYMBOL_GPL(q6afe_pcm_port_prepare);
+
+/**
  * q6afe_tdm_port_prepare() - Prepare tdm afe port.
  *
  * @port: Instance of afe port
@@ -1959,6 +2027,9 @@ struct q6afe_port *q6afe_port_get_from_id(struct device *dev, int id)
 	case AFE_PORT_ID_INT6_MI2S_RX:
 	case AFE_PORT_ID_INT6_MI2S_TX:
 		cfg_type = AFE_PARAM_ID_I2S_CONFIG;
+		break;
+	case AFE_PORT_ID_PRIMARY_PCM_RX ... AFE_PORT_ID_SECONDARY_PCM_TX:
+		cfg_type = AFE_PARAM_ID_PCM_CONFIG;
 		break;
 	case AFE_PORT_ID_PRIMARY_TDM_RX ... AFE_PORT_ID_QUINARY_TDM_TX_7:
 		cfg_type = AFE_PARAM_ID_TDM_CONFIG;

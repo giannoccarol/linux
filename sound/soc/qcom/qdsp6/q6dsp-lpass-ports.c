@@ -7,6 +7,34 @@
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include "q6dsp-lpass-ports.h"
 
+#define Q6AFE_PCM_PB_DAI(pre, did, dai_name) {				\
+		.playback = {						\
+			.stream_name = pre" PCM Playback",		\
+			.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000,\
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,		\
+			.channels_min = 1,				\
+			.channels_max = 1,				\
+			.rate_min = 8000,				\
+			.rate_max = 16000,				\
+		},							\
+		.name = dai_name,					\
+		.id = did,						\
+	}
+
+#define Q6AFE_PCM_CAP_DAI(pre, did, dai_name) {				\
+		.capture = {						\
+			.stream_name = pre" PCM Capture",		\
+			.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000,\
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,		\
+			.channels_min = 1,				\
+			.channels_max = 1,				\
+			.rate_min = 8000,				\
+			.rate_max = 16000,				\
+		},							\
+		.name = dai_name,					\
+		.id = did,						\
+	}
+
 #define Q6AFE_TDM_PB_DAI(pre, num, did) {				\
 		.playback = {						\
 			.stream_name = pre" TDM"#num" Playback",	\
@@ -642,6 +670,10 @@ static struct snd_soc_dai_driver q6dsp_audio_fe_dais[] = {
 	Q6AFE_TDM_CAP_DAI("Quinary", 5, QUINARY_TDM_TX_5),
 	Q6AFE_TDM_CAP_DAI("Quinary", 6, QUINARY_TDM_TX_6),
 	Q6AFE_TDM_CAP_DAI("Quinary", 7, QUINARY_TDM_TX_7),
+	Q6AFE_PCM_PB_DAI("Primary", PRIMARY_PCM_RX, "PRI_PCM_RX"),
+	Q6AFE_PCM_CAP_DAI("Primary", PRIMARY_PCM_TX, "PRI_PCM_TX"),
+	Q6AFE_PCM_PB_DAI("Secondary", SECONDARY_PCM_RX, "SEC_PCM_RX"),
+	Q6AFE_PCM_CAP_DAI("Secondary", SECONDARY_PCM_TX, "SEC_PCM_TX"),
 	Q6AFE_DP_RX_DAI(DISPLAY_PORT_RX_0),
 	Q6AFE_DP_RX_DAI(DISPLAY_PORT_RX_1),
 	Q6AFE_DP_RX_DAI(DISPLAY_PORT_RX_2),
@@ -718,6 +750,9 @@ struct snd_soc_dai_driver *q6dsp_audio_ports_set_config(struct device *dev,
 		case LPI_MI2S_RX_0 ... LPI_MI2S_TX_4:
 		case LPI_MI2S_RX_5 ... LPI_MI2S_TX_6:
 			q6dsp_audio_fe_dais[i].ops = cfg->q6i2s_ops;
+			break;
+		case PRIMARY_PCM_RX ... SECONDARY_PCM_TX:
+			q6dsp_audio_fe_dais[i].ops = cfg->q6pcm_ops;
 			break;
 		case PRIMARY_TDM_RX_0 ... QUINARY_TDM_TX_7:
 			q6dsp_audio_fe_dais[i].ops = cfg->q6tdm_ops;

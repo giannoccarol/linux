@@ -6,6 +6,7 @@
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/device.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
@@ -17,6 +18,9 @@
 #include "q6afe.h"
 
 
+/* The bit clock of a PCM interface: frames of 256 bits at 8 kHz, 128 at 16 */
+#define Q6AFE_PCM_BIT_CLK	2048000
+
 struct q6afe_dai_priv_data {
 	uint32_t sd_line_mask;
 	uint32_t sync_mode;
@@ -27,11 +31,23 @@ struct q6afe_dai_priv_data {
 	uint32_t data_align;
 };
 
+/*
+ * The two ports of a PCM interface share its clocks. The interface takes its
+ * setup when they open, with the clock already there, so they open and close
+ * together, whichever of the two directions is used.
+ */
+struct q6afe_pcm_interface {
+	struct mutex lock;
+	unsigned long streams;		/* the directions in use */
+	unsigned int rate;
+};
+
 struct q6afe_dai_data {
 	struct q6afe_port *port[AFE_PORT_MAX];
 	struct q6afe_port_config port_config[AFE_PORT_MAX];
 	bool is_port_started[AFE_PORT_MAX];
 	struct q6afe_dai_priv_data priv[AFE_PORT_MAX];
+	struct q6afe_pcm_interface pcm[2];
 };
 
 static int q6slim_hw_params(struct snd_pcm_substream *substream,
@@ -148,6 +164,125 @@ static int q6i2s_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
 	i2s->fmt = fmt;
 
 	return 0;
+}
+
+static struct q6afe_pcm_interface *q6pcm_interface(struct snd_soc_dai *dai)
+{
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
+
+	return &dai_data->pcm[(dai->id - PRIMARY_PCM_RX) / 2];
+}
+
+static int q6pcm_hw_params(struct snd_pcm_substream *substream,
+			   struct snd_pcm_hw_params *params,
+			   struct snd_soc_dai *dai)
+{
+	struct q6afe_pcm_interface *pcm = q6pcm_interface(dai);
+
+	guard(mutex)(&pcm->lock);
+
+	if (pcm->streams & ~BIT(substream->stream) &&
+	    pcm->rate != params_rate(params)) {
+		dev_err(dai->dev, "the interface runs at %u Hz\n", pcm->rate);
+		return -EBUSY;
+	}
+	pcm->rate = params_rate(params);
+
+	return 0;
+}
+
+static int q6pcm_set_clock(struct q6afe_dai_data *dai_data, int rx, unsigned int freq)
+{
+	int id, ret;
+
+	for (id = rx; id <= rx + 1; id++) {
+		if (!dai_data->port[id])
+			continue;
+		ret = q6afe_port_set_sysclk(dai_data->port[id], LPAIF_BIT_CLK,
+					    Q6AFE_LPASS_CLK_SRC_INTERNAL,
+					    Q6AFE_LPASS_CLK_ROOT_DEFAULT,
+					    freq, SND_SOC_CLOCK_OUT);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static void q6pcm_stop(struct q6afe_dai_data *dai_data, struct device *dev, int rx)
+{
+	int id, ret;
+
+	for (id = rx; id <= rx + 1; id++) {
+		if (!dai_data->is_port_started[id])
+			continue;
+		ret = q6afe_port_stop(dai_data->port[id]);
+		if (ret < 0)
+			dev_err(dev, "fail to close AFE port (%d)\n", ret);
+		dai_data->is_port_started[id] = false;
+	}
+	q6pcm_set_clock(dai_data, rx, 0);
+}
+
+static int q6pcm_prepare(struct snd_pcm_substream *substream,
+			 struct snd_soc_dai *dai)
+{
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
+	struct q6afe_pcm_interface *pcm = q6pcm_interface(dai);
+	/* the receive port comes first, as playback does */
+	int rx = dai->id - substream->stream;
+	struct q6afe_pcm_cfg cfg;
+	int id, ret;
+
+	guard(mutex)(&pcm->lock);
+
+	if (pcm->streams) {
+		pcm->streams |= BIT(substream->stream);
+		return 0;
+	}
+
+	cfg.sample_rate = pcm->rate;
+	cfg.bit_width = 16;
+	cfg.num_channels = 1;
+	cfg.bits_per_frame = Q6AFE_PCM_BIT_CLK / pcm->rate;
+
+	ret = q6pcm_set_clock(dai_data, rx, Q6AFE_PCM_BIT_CLK);
+	if (ret) {
+		q6pcm_stop(dai_data, dai->dev, rx);
+		return ret;
+	}
+
+	for (id = rx; id <= rx + 1; id++) {
+		if (!dai_data->port[id])
+			continue;
+		q6afe_pcm_port_prepare(dai_data->port[id], &cfg);
+		ret = q6afe_port_start(dai_data->port[id]);
+		if (ret < 0) {
+			dev_err(dai->dev, "fail to start AFE port %x\n", id);
+			q6pcm_stop(dai_data, dai->dev, rx);
+			return ret;
+		}
+		dai_data->is_port_started[id] = true;
+	}
+	pcm->streams = BIT(substream->stream);
+
+	return 0;
+}
+
+static void q6pcm_shutdown(struct snd_pcm_substream *substream,
+			   struct snd_soc_dai *dai)
+{
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
+	struct q6afe_pcm_interface *pcm = q6pcm_interface(dai);
+
+	guard(mutex)(&pcm->lock);
+
+	if (!(pcm->streams & BIT(substream->stream)))
+		return;
+
+	pcm->streams &= ~BIT(substream->stream);
+	if (!pcm->streams)
+		q6pcm_stop(dai_data, dai->dev, dai->id - substream->stream);
 }
 
 static int q6tdm_set_tdm_slot(struct snd_soc_dai *dai,
@@ -638,6 +773,10 @@ static const struct snd_soc_dapm_route q6afe_dapm_routes[] = {
 	{"TERT_MI2S_TX", NULL, "Tertiary MI2S Capture"},
 	{"PRI_MI2S_TX", NULL, "Primary MI2S Capture"},
 	{"SEC_MI2S_TX", NULL, "Secondary MI2S Capture"},
+	{"Primary PCM Playback", NULL, "PRI_PCM_RX"},
+	{"PRI_PCM_TX", NULL, "Primary PCM Capture"},
+	{"Secondary PCM Playback", NULL, "SEC_PCM_RX"},
+	{"SEC_PCM_TX", NULL, "Secondary PCM Capture"},
 	{"QUAT_MI2S_TX", NULL, "Quaternary MI2S Capture"},
 	{"QUIN_MI2S_TX", NULL, "Quinary MI2S Capture"},
 	{"SEN_MI2S_TX", NULL, "Senary MI2S Capture"},
@@ -742,6 +881,14 @@ static const struct snd_soc_dai_ops q6i2s_ops = {
 	.set_fmt		= q6i2s_set_fmt,
 	.shutdown		= q6afe_dai_shutdown,
 	.set_sysclk		= q6afe_mi2s_set_sysclk,
+};
+
+static const struct snd_soc_dai_ops q6pcm_ops = {
+	.probe			= msm_dai_q6_dai_probe,
+	.remove			= msm_dai_q6_dai_remove,
+	.prepare		= q6pcm_prepare,
+	.hw_params		= q6pcm_hw_params,
+	.shutdown		= q6pcm_shutdown,
 };
 
 static const struct snd_soc_dai_ops q6slim_ops = {
@@ -1037,6 +1184,10 @@ static const struct snd_soc_dapm_widget q6afe_dai_widgets[] = {
 		0, SND_SOC_NOPM, 0, 0),
 	SND_SOC_DAPM_AIF_OUT("LPI_MI2S_TX_1", NULL,
 		0, SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_AIF_IN("PRI_PCM_RX", NULL, 0, SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_AIF_OUT("PRI_PCM_TX", NULL, 0, SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_AIF_IN("SEC_PCM_RX", NULL, 0, SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_AIF_OUT("SEC_PCM_TX", NULL, 0, SND_SOC_NOPM, 0, 0),
 	SND_SOC_DAPM_AIF_IN("LPI_MI2S_RX_2", NULL,
 		0, SND_SOC_NOPM, 0, 0),
 	SND_SOC_DAPM_AIF_OUT("LPI_MI2S_TX_2", NULL,
@@ -1160,11 +1311,17 @@ static int q6afe_dai_dev_probe(struct platform_device *pdev)
 	struct snd_soc_dai_driver *dais;
 	struct q6afe_dai_data *dai_data;
 	struct device *dev = &pdev->dev;
-	int num_dais;
+	int num_dais, i, ret;
 
 	dai_data = devm_kzalloc(dev, sizeof(*dai_data), GFP_KERNEL);
 	if (!dai_data)
 		return -ENOMEM;
+
+	for (i = 0; i < ARRAY_SIZE(dai_data->pcm); i++) {
+		ret = devm_mutex_init(dev, &dai_data->pcm[i].lock);
+		if (ret)
+			return ret;
+	}
 
 	dev_set_drvdata(dev, dai_data);
 	of_q6afe_parse_dai_data(dev, dai_data);
@@ -1172,6 +1329,7 @@ static int q6afe_dai_dev_probe(struct platform_device *pdev)
 	cfg.q6hdmi_ops = &q6hdmi_ops;
 	cfg.q6slim_ops = &q6slim_ops;
 	cfg.q6i2s_ops = &q6i2s_ops;
+	cfg.q6pcm_ops = &q6pcm_ops;
 	cfg.q6tdm_ops = &q6tdm_ops;
 	cfg.q6dma_ops = &q6dma_ops;
 	cfg.q6usb_ops = &q6afe_usb_ops;

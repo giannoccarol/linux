@@ -168,6 +168,9 @@ struct ath10k_pci {
 	 */
 	bool pci_ps;
 
+	/* The slot has no power: the device must not be accessed */
+	bool slot_off;
+
 	/* Chip specific pci reset routine used to do a safe reset */
 	int (*pci_soft_reset)(struct ath10k *ar);
 

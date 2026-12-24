@@ -10,6 +10,7 @@
 #include <linux/interrupt.h>
 #include <linux/spinlock.h>
 #include <linux/bitops.h>
+#include <linux/string_choices.h>
 
 #include "core.h"
 #include "debug.h"
@@ -37,6 +38,10 @@ MODULE_PARM_DESC(irq_mode, "0: auto, 1: legacy, 2: msi (default: 0)");
 
 module_param_named(reset_mode, ath10k_pci_reset_mode, uint, 0644);
 MODULE_PARM_DESC(reset_mode, "0: auto, 1: warm only (default: 0)");
+
+static bool ath10k_pci_slot_power_off = true;
+module_param_named(slot_power_off, ath10k_pci_slot_power_off, bool, 0644);
+MODULE_PARM_DESC(slot_power_off, "Switch the power of the slot off while the device is not in use, if the host bridge can (default: true)");
 
 /* how long wait to wait for target to initialise, in ms */
 #define ATH10K_PCI_TARGET_WAIT 3000
@@ -2814,6 +2819,34 @@ static int ath10k_pci_chip_reset(struct ath10k *ar)
 	return ar_pci->pci_hard_reset(ar);
 }
 
+static int ath10k_pci_set_slot_power(struct ath10k *ar, bool on)
+{
+	struct ath10k_pci *ar_pci = ath10k_pci_priv(ar);
+	struct pci_host_bridge *bridge;
+	int ret;
+
+	/* The AHB devices come through here too */
+	if (!ar_pci->pdev || on != ar_pci->slot_off)
+		return 0;
+
+	bridge = pci_find_host_bridge(ar_pci->pdev->bus);
+	if (!bridge->set_slot_power)
+		return 0;
+
+	/* No timer may want to put it to sleep later */
+	if (!on)
+		ath10k_pci_sleep_sync(ar);
+
+	ret = bridge->set_slot_power(bridge, ar_pci->pdev, on);
+	if (ret)
+		ath10k_warn(ar, "failed to switch the power of the slot %s: %d\n",
+			    str_on_off(on), ret);
+	else
+		ar_pci->slot_off = !on;
+
+	return ret;
+}
+
 static int ath10k_pci_hif_power_up(struct ath10k *ar,
 				   enum ath10k_firmware_mode fw_mode)
 {
@@ -2821,6 +2854,10 @@ static int ath10k_pci_hif_power_up(struct ath10k *ar,
 	int ret;
 
 	ath10k_dbg(ar, ATH10K_DBG_BOOT, "boot hif power up\n");
+
+	ret = ath10k_pci_set_slot_power(ar, true);
+	if (ret)
+		return ret;
 
 	pcie_capability_read_word(ar_pci->pdev, PCI_EXP_LNKCTL,
 				  &ar_pci->link_ctl);
@@ -2883,6 +2920,8 @@ void ath10k_pci_hif_power_down(struct ath10k *ar)
 	/* Currently hif_power_up performs effectively a reset and hif_stop
 	 * resets the chip as well so there's no point in resetting here.
 	 */
+	if (ath10k_pci_slot_power_off)
+		ath10k_pci_set_slot_power(ar, false);
 }
 
 static int ath10k_pci_hif_suspend(struct ath10k *ar)
@@ -3741,10 +3780,12 @@ static void ath10k_pci_remove(struct pci_dev *pdev)
 		return;
 
 	ath10k_core_unregister(ar);
+	ath10k_pci_set_slot_power(ar, true);
 	ath10k_pci_free_irq(ar);
 	ath10k_pci_deinit_irq(ar);
 	ath10k_pci_release_resource(ar);
-	ath10k_pci_sleep_sync(ar);
+	if (!ath10k_pci_priv(ar)->slot_off)
+		ath10k_pci_sleep_sync(ar);
 	ath10k_pci_release(ar);
 	ath10k_core_destroy(ar);
 }
@@ -3755,6 +3796,9 @@ static __maybe_unused int ath10k_pci_pm_suspend(struct device *dev)
 {
 	struct ath10k *ar = dev_get_drvdata(dev);
 	int ret;
+
+	if (ath10k_pci_priv(ar)->slot_off)
+		return 0;
 
 	ret = ath10k_pci_suspend(ar);
 	if (ret)
@@ -3767,6 +3811,9 @@ static __maybe_unused int ath10k_pci_pm_resume(struct device *dev)
 {
 	struct ath10k *ar = dev_get_drvdata(dev);
 	int ret;
+
+	if (ath10k_pci_priv(ar)->slot_off)
+		return 0;
 
 	ret = ath10k_pci_resume(ar);
 	if (ret)

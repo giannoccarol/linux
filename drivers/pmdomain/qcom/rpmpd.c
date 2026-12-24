@@ -1067,13 +1067,20 @@ static int rpmpd_power_off(struct generic_pm_domain *domain)
 	int ret;
 	struct rpmpd *pd = domain_to_rpmpd(domain);
 
-	mutex_lock(&rpmpd_lock);
+	guard(mutex)(&rpmpd_lock);
+
+	/*
+	 * Both of a pair vote for the same rail: while the other one is on, take
+	 * back only what this one asked for.
+	 */
+	if (pd->peer && pd->peer->enabled) {
+		pd->enabled = false;
+		return rpmpd_aggregate_corner(pd->peer);
+	}
 
 	ret = rpmpd_send_enable(pd, false);
 	if (!ret)
 		pd->enabled = false;
-
-	mutex_unlock(&rpmpd_lock);
 
 	return ret;
 }

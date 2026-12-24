@@ -727,6 +727,8 @@ static struct clk_rcg2 ocmemnoc_clk_src = {
 		.name = "ocmemnoc_clk_src",
 		.parent_data = mmcc_xo_gpll0_mmpll0,
 		.num_parents = ARRAY_SIZE(mmcc_xo_gpll0_mmpll0),
+		/* It does not take a new rate if one of its sources is off */
+		.flags = CLK_OPS_PARENT_ENABLE,
 		.ops = &clk_rcg2_ops,
 	},
 };

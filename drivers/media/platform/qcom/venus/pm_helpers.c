@@ -505,9 +505,20 @@ static int core_power_v1(struct venus_core *core, int on)
 	int ret = 0;
 
 	if (on == POWER_ON) {
+		/*
+		 * The supply comes first: the OCMEM NoC runs at speed from here
+		 * on, and the core at its last rate until a session sets one.
+		 */
+		if (core->opp_pmdomain) {
+			ret = dev_pm_opp_set_rate(core->dev,
+						  clk_get_rate(core->clks[0]) ?: 1);
+			if (ret)
+				return ret;
+		}
+
 		ret = ocmem_get(core);
 		if (ret)
-			return ret;
+			goto fail_supply;
 
 		ret = vcodec_domains_enable(core);
 		if (ret)
@@ -534,11 +545,11 @@ static int core_power_v1(struct venus_core *core, int on)
 			vcodec_clks_disable(core, core->vcodec_clks);
 		}
 		core_clks_disable(core);
+		vcodec_domains_disable(core);
+		ocmem_put(core);
 		/* Drop the supply corner vote */
 		if (core->opp_pmdomain)
 			dev_pm_opp_set_rate(core->dev, 0);
-		vcodec_domains_disable(core);
-		ocmem_put(core);
 	}
 
 	return 0;
@@ -551,6 +562,9 @@ fail_pmdomains:
 	vcodec_domains_disable(core);
 fail_ocmem:
 	ocmem_put(core);
+fail_supply:
+	if (core->opp_pmdomain)
+		dev_pm_opp_set_rate(core->dev, 0);
 	return ret;
 }
 

@@ -1067,6 +1067,13 @@
 
 		/* S1, S2, S6 and S12 are managed by RPMPD */
 
+		/*
+		 * The LDOs with a state for system sleep go to low power mode
+		 * then. L11 (audio codec, for calls), L14 (panel, for the
+		 * always-on display) and L22 (touch controller, for the double
+		 * tap) have work to do by that time as well.
+		 */
+
 		vreg_s3a_1p3: s3 {
 			regulator-min-microvolt = <1300000>;
 			regulator-max-microvolt = <1300000>;
@@ -1117,6 +1124,10 @@
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-system-load = <80000>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		vreg_l4a_1p225: l4 {
@@ -1133,6 +1144,10 @@
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-system-load = <1000>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		/* L7 is inaccessible from RPM */
@@ -1166,6 +1181,10 @@
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-system-load = <50000>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		vreg_l13a_2p95: l13 {
@@ -1174,6 +1193,10 @@
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-system-load = <22000>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		vreg_l14a_1p8: l14 {
@@ -1208,6 +1231,10 @@
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-system-load = <600000>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		vreg_l19a_3p3: l19 {
@@ -1216,6 +1243,10 @@
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-system-load = <500000>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		vreg_l20a_2p95: l20 {
@@ -1225,6 +1256,10 @@
 			regulator-boot-on;
 			regulator-allow-set-load;
 			regulator-system-load = <570000>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		vreg_l21a_2p95: l21 {
@@ -1233,6 +1268,10 @@
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-system-load = <800000>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		vreg_l22a_3p0: l22 {
@@ -1258,6 +1297,10 @@
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-system-load = <5800>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		vreg_l25a_1p1: l25 {
@@ -1279,6 +1322,10 @@
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-system-load = <500000>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		vreg_l28a_1p0: l28 {
@@ -1287,6 +1334,10 @@
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-system-load = <26000>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		vreg_l29a_2p8: l29 {
@@ -1303,6 +1354,10 @@
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-system-load = <2500>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		vreg_l31a_1p2: l31 {
@@ -1311,6 +1366,10 @@
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-system-load = <600000>;
+
+			regulator-state-mem {
+				regulator-on-in-suspend;
+			};
 		};
 
 		vreg_l32a_1p8: l32 {

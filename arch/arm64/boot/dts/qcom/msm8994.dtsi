@@ -693,6 +693,11 @@
 			assigned-clock-rates = <19200000>, <120000000>;
 
 			power-domains = <&gcc USB30_GDSC>;
+			interconnects = <&snoc SNOC_MAS_USB3 RPM_ALWAYS_TAG
+					 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>,
+					<&bimc BIMC_MAS_AMPSS_M0 RPM_ALWAYS_TAG
+					 &snoc SNOC_SLV_USB3 RPM_ALWAYS_TAG>;
+			interconnect-names = "usb-ddr", "apps-usb";
 			qcom,select-utmi-as-pipe-clk;
 
 			usb3_dwc3: usb@f9200000 {

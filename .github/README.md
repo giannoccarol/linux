@@ -12,8 +12,9 @@ encoding, double tap to wake, NFC, the microSD card and the two cameras. The
 modem starts and the GPS gets a fix. System suspend works and the Wi-Fi stays
 connected meanwhile. It needs `CONFIG_PCIEPORTBUS=y`: without the port driver
 the resume hangs on the PCIe controller. The Type-C port can be a USB host and
-has the DisplayPort alternate mode: the picture reaches the bridge, no dock or
-monitor tried yet. The iris camera is missing.
+has the DisplayPort alternate mode: picture and sound reach the bridge, no dock or
+monitor tried yet. The audio path of the calls is in, also for Bluetooth
+headsets, not tried with a SIM. The iris camera is missing.
 
 ## Changes of this branch
 
@@ -29,6 +30,15 @@ the Lumia and its device tree unless a line says otherwise.
 | Cost of a CPU frequency change | `69731e9d66f` `659f0059a8a` `2bdd6ef37e8` | requests to the RPM only when a bandwidth changes, bandwidth of the CPUs voted only while awake, `down_rate_limit_us` in schedutil | the vote while awake is the one of the 3.10 kernel; the name and the idea of the limit are those of the schedutil of the Android kernels (Steve Muckle, Linaro and Google) |
 | Supply of the multimedia blocks | `7d8a94c1aa5` | VDD_CX voted with the clocks of the display, cameras and video codec | levels of the 3.10 clock driver |
 | Audio | `67f4bbc7900` `8ea4247c0a8` `2c7a766fd07` `8ae49051577` | ADSP power, WCD9330 with its microphones, audio pool | codec and machine drivers of davigamer987 and Android4Lumia950 |
+| Headset | `02a9d51cb63` `c4b373578da` `402aa2a17cb` | detection of headsets and headphones, their buttons and microphone; voice capture on the ADSP | thresholds of the 3.10 kernel and method of its `wcd-mbhc` driver; codec driver of davigamer987 and Android4Lumia950 |
+| Calls, Bluetooth voice, HDMI sound | `1ba00424943` `a1de45f5974` `a964a5ace1f` `c1c23c0648b` `ee832c4b4f3` `11ed6902188` `8536e3cc347` | PCM interfaces of the ADSP, mute of the microphone in a call, voice links of the sound card, audio of the monitor only while it shows a picture | calls on the ADSP of davigamer987; ports, clocks and pins of the 3.10 kernel |
+| USB bandwidth | `24ae21b89be` `8ca37ce880e` `b4216cfc2ca` | routes between the CPUs and the USB controller in the bus map, bus votes for its data only while a cable is attached | bus levels of the 3.10 kernel |
+| USB accessory | `a9983ee3e20` | accessory mode of Android, for Android Auto through the cable | the `f_accessory` function and its hooks are Google's, from the Android Common Kernel `android17-6.18` |
+| SMMUs | `fb894ac2d51` `1c3fc701849` `1fb7a90c49f` `3d91447ecb0` | the one of the GPU stays off until its rail is voted; the same pages invalidated in each context; big ranges invalidated with one command, their page table entries cleaned together | one invalidation for the whole context, as in the 3.10 kernel |
+| Smoothness | `2b277c7eda6` `9f2d656d2db` | display commits at real-time priority; a worker prepares and releases the memory of the windows | real-time commits come from a series of Rob Clark of 2020 and from the display thread of the 3.10 kernel |
+| Storage | `de680c11945` `70537adec16` | bus and supply votes of the SD controllers (without them the eMMC read at a third of its speed), HS400 for the eMMC | bus levels of the 3.10 kernel |
+| Speed | `1420917964b` `6061687fc7b` | LSE atomics optional again, boot parameters built into the kernel | |
+| Restart | `dcbe0cc819e` | no deadlock in the emergency remount, which kept a restart waiting for minutes | |
 | Charging and battery | `38b650e9c3d` `7a2a1d09381` `73ba4fc798c` | USB-C current from the UC120, temperature limits, battery gauge ready in 0.25 s instead of 20 | UC120, charger and gauge drivers of Android4Lumia950 |
 | Display | `ddb3f7bc8a3` `d0d32bd1f8c` `4c0864582cc` `e3e207fb196` `8cc57f7bedd` `2810c369427` `d06f66859e3` | brightness range, link speed, end of a frame, low power mode for the always-on display, 50 ms less to switch the display on | panel driver of sonic011gamer |
 | Sensors and vibration | `22f29935a1c` `dcc0949ee42` | power of the sensors, drive and brake of the motor | haptics driver of davigamer987 |
@@ -36,10 +46,10 @@ the Lumia and its device tree unless a line says otherwise.
 | Touch | `8e4509753b9` `19fb7faa288` `a297474acb9` `cb4569bcf92` `6f93c1c1c8f` `4c9fa11cc4e` `5c6890640fe` | double tap to wake, also with the always-on display; wakeup threshold of the 3.10 kernel, time between the taps settable from the device tree; no reset of the controller when the screen comes on, which lost the first touches | gesture support of davigamer987 |
 | Modem, video codec | `1ee1aa27b13` `9b1fdd28447` `f75ab863513` | device tree nodes, H.264 encoder without long-term frames | drivers of davigamer987 and EpicLPer |
 | Temperatures | `0f1987d03f3` | board thermistors and limits | thresholds of the 3.10 build |
-| Camera flash | `4138a99624c` `ea9df5ebe24` | driver of the rear flash, used as a torch so far | registers from the 3.10 driver of hraj9258 |
+| Camera flash | `4138a99624c` `ea9df5ebe24` `c7b7e08ab75` | driver of the rear flash: torch and light for a picture | registers from the 3.10 driver of hraj9258 |
 | Wi-Fi in suspend | `59ce65e2285` `68c13d5438f` `d460c171f63` `1dcdd0bc62b` `13be794738a` | no monitor interface for multicast frames, which made the firmware refuse to suspend; ARP and NS answered by the chip; wake up on traffic for the phone | the ARP and NS offload follows the one of ath11k |
 | USB host | `33ec2b7e847` `5ad7436d91d` `b4c542ccf3b` `aca5453a5df` `ff835953044` | 5 V boost of the PMI8994, OTG of the charger, VBUS and PHY for the role, source role of the UC120 | charger and UC120 drivers of Android4Lumia950 |
-| Video out | `376805decc2` `3a34af91d7d` `d81935be8b9` `8cf579126ad` `2cc55b4bd29` `a095171e8df` | HDMI PHY of MSM8994, the ANX7816/7818 behind the Type-C port, USB Power Delivery with the DisplayPort alternate mode in the UC120 driver, lane switch | PHY sequences of the Qualcomm 3.10 kernel; order of the link training, video and audio from the SlimPort driver of Analogix in the kernel of the LG G4 ([android_kernel_lge_msm8992](https://github.com/LineageOS/android_kernel_lge_msm8992), `d25caae7761f`); registers and roles of the UC120 from the WOA-Project drivers below; the USB PD part follows the one we wrote for the 3.10 kernel |
+| Video out | `376805decc2` `3a34af91d7d` `d81935be8b9` `8cf579126ad` `2cc55b4bd29` `a095171e8df` `7b788f9a225` | HDMI PHY of MSM8994, the ANX7816/7818 behind the Type-C port, USB Power Delivery with the DisplayPort alternate mode in the UC120 driver, lane switch, layers flushed before the output starts | PHY sequences of the Qualcomm 3.10 kernel; order of the link training, video and audio from the SlimPort driver of Analogix in the kernel of the LG G4 ([android_kernel_lge_msm8992](https://github.com/LineageOS/android_kernel_lge_msm8992), `d25caae7761f`); registers and roles of the UC120 from the WOA-Project drivers below; the USB PD part follows the one we wrote for the 3.10 kernel |
 | Cameras | `da012c087ae` `b93d79b5b52` `ad68a5f28ce` `037ab3fe104` `3b9f0e0a8e0` `9c45823c5ad` `5d1d212340c` `5eb1cf52729` `4619a42fdbc` | drivers of the IMX230, the VS6955 and the lens; CPP buffers in one mapping; raw frames next to the processed ones; settings of the image processor applied to the image they are for | CAMSS, image processor and CPP drivers of davigamer987; register tables of the IMX230 and lens protocol from the 3.10 work of hraj9258, with Rohm's `bu63165.c` as a model |
 | Build | `b49d79aeb63` | CAMSS selects `VIDEOBUF2_VMALLOC` | |
 
@@ -82,6 +92,8 @@ Almost everything here is the work of others. The commits keep their authors.
   one is based on.
 - **Jie Zhang**: drm/msm scheduler priority fix. **Isaac J. Manjarres** and
   **Lee Jones** (Android Common Kernel): ashmem shim and USB gadget uevents.
+- **Google**, [Android Common Kernel](https://android.googlesource.com/kernel/common):
+  the USB accessory function (`android_f_accessory.c`) and its hooks.
 - **LineageOS** ([kernel configs](https://github.com/LineageOS/android_kernel_mainline_configs))
   and the **Android Open Source Project**: the configuration fragments used for
   the Android build.

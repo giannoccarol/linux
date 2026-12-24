@@ -29,6 +29,7 @@
 #include <linux/dma-fence.h>
 #include <linux/ktime.h>
 #include <linux/media-bus-format.h>
+#include <linux/sched.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
@@ -2095,7 +2096,16 @@ static void commit_work(struct work_struct *work)
 	struct drm_atomic_commit *state = container_of(work,
 						      struct drm_atomic_commit,
 						      commit_work);
+	bool realtime = state->dev->mode_config.realtime_commit;
+
+	if (realtime)
+		sched_set_fifo(current);
+
 	commit_tail(state);
+
+	/* Back to what the workers of system_dfl_wq are */
+	if (realtime)
+		sched_set_normal(current, 0);
 }
 
 /**

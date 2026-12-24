@@ -941,6 +941,14 @@ struct drm_mode_config {
 	bool async_page_flip;
 
 	/**
+	 * @realtime_commit: Run the tails of nonblocking commits at real-time
+	 * priority. For panels which leave little time between the end of a
+	 * frame and the start of the next one: a worker which waits for a CPU
+	 * behind the threads of an application misses it.
+	 */
+	bool realtime_commit;
+
+	/**
 	 * @fb_modifiers_not_supported:
 	 *
 	 * When this flag is set, the DRM device will not expose modifier

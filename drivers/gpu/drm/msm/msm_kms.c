@@ -287,6 +287,8 @@ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
 
 	/* Enable normalization of plane zpos */
 	ddev->mode_config.normalize_zpos = true;
+	/* 2 ms between two frames of a 1440x2560 command mode panel */
+	ddev->mode_config.realtime_commit = true;
 
 	ddev->mode_config.funcs = &mode_config_funcs;
 	ddev->mode_config.helper_private = &mode_config_helper_funcs;

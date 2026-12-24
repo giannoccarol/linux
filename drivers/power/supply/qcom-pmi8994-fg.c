@@ -18,7 +18,9 @@
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
+#include <linux/timekeeping.h>
 #include <linux/types.h>
+#include <linux/unaligned.h>
 
 #define FG_SOC_BASE			0x4000
 #define FG_BATT_BASE			0x4100
@@ -56,6 +58,8 @@
 #define VOLTAGE_ADDR			0x5cc
 #define VOLTAGE_OFF			1
 #define CURRENT_OFF			3
+#define CC_CHARGE_ADDR			0x570
+#define CC_CHARGE_FULL			0xfffffff
 #define BATT_ID_ADDR			0x594
 #define BATT_ID_OFF			1
 #define BATT_ID_INFO_OFF		3
@@ -125,10 +129,13 @@ struct pmi8994_fg {
 	u32 iterm_ma;
 	u32 chg_iterm_ma;
 	u32 resume_soc;
-	unsigned long telem_jiffies;
+	s64 telem_ms;
 	unsigned int holds;	/* under lock, see fg_hold_access() */
 	int voltage_uv;
 	int current_ua;
+	int charge_uah;
+	int charge_base_uah;
+	bool charge_base_valid;
 	int temp_decidegc;
 	bool telem_valid;
 };
@@ -433,6 +440,38 @@ static int fg_current_ua(struct pmi8994_fg *fg, int *ua)
 	return 0;
 }
 
+/*
+ * The coulomb counter starts anywhere: count from the charge that was left when
+ * it was first read.
+ */
+static int fg_charge_uah(struct pmi8994_fg *fg, int *uah)
+{
+	int rc, soc, count;
+	u8 buf[4];
+
+	*uah = 0;
+	if (fg->nom_cap_uah <= 0)
+		return 0;
+
+	rc = fg_mem_read(fg, CC_CHARGE_ADDR, 0, buf, sizeof(buf));
+	if (rc)
+		return rc;
+	count = div_s64((s64)(s32)get_unaligned_le32(buf) * fg->nom_cap_uah,
+			CC_CHARGE_FULL);
+
+	if (!fg->charge_base_valid) {
+		soc = fg_get_monotonic_soc(fg);
+		if (soc < 0)
+			return soc;
+		fg->charge_base_uah = mult_frac(fg->nom_cap_uah, soc,
+						FULL_SOC_RAW) - count;
+		fg->charge_base_valid = true;
+	}
+	*uah = fg->charge_base_uah + count;
+
+	return 0;
+}
+
 static int fg_wait_batt_ided(struct pmi8994_fg *fg)
 {
 	unsigned long timeout = jiffies + msecs_to_jiffies(BATT_ID_TIMEOUT_MS);
@@ -651,11 +690,10 @@ static int fg_apply_board_settings(struct pmi8994_fg *fg)
 
 static int fg_refresh_telem(struct pmi8994_fg *fg)
 {
-	int rc, uv, ua, temp;
+	int rc, uv, ua, uah, temp;
 
 	if (fg->telem_valid &&
-	    time_before(jiffies,
-			fg->telem_jiffies + msecs_to_jiffies(TELEM_CACHE_MS)))
+	    ktime_to_ms(ktime_get_boottime()) < fg->telem_ms + TELEM_CACHE_MS)
 		return 0;
 
 	/* Keep the last sample if MEMIF is not already open. */
@@ -683,6 +721,8 @@ static int fg_refresh_telem(struct pmi8994_fg *fg)
 		rc = fg_voltage_uv(fg, &uv);
 	if (!rc)
 		rc = fg_current_ua(fg, &ua);
+	if (!rc)
+		rc = fg_charge_uah(fg, &uah);
 	fg_unhold_access(fg);
 	if (rc)
 		return rc;
@@ -690,7 +730,8 @@ static int fg_refresh_telem(struct pmi8994_fg *fg)
 	fg->temp_decidegc = temp;
 	fg->voltage_uv = uv;
 	fg->current_ua = ua;
-	fg->telem_jiffies = jiffies;
+	fg->charge_uah = uah;
+	fg->telem_ms = ktime_to_ms(ktime_get_boottime());
 	fg->telem_valid = true;
 	return 0;
 }
@@ -754,6 +795,14 @@ static int fg_get_property(struct power_supply *psy,
 		 */
 		val->intval = -fg->current_ua;
 		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+		if (fg->nom_cap_uah <= 0)
+			return -ENODATA;
+		rc = fg_refresh_telem(fg);
+		if (rc)
+			return rc;
+		val->intval = fg->charge_uah;
+		return 0;
 	case POWER_SUPPLY_PROP_TEMP:
 		rc = fg_refresh_telem(fg);
 		if (rc)
@@ -787,6 +836,7 @@ static enum power_supply_property fg_props[] = {
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_CHARGE_COUNTER,
 	POWER_SUPPLY_PROP_TEMP,
 	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,

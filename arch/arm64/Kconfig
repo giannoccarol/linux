@@ -1952,6 +1952,24 @@ endif # COMPAT
 
 menu "ARMv8.1 architectural features"
 
+config ARM64_USE_LSE_ATOMICS
+	bool "Atomic instructions"
+	default y
+	help
+	  As part of the Large System Extensions, ARMv8.1 introduces new
+	  atomic instructions that are designed specifically to scale in
+	  very large systems.
+
+	  Say Y here to make use of these instructions for the in-kernel
+	  atomic routines on the CPUs that have them. Every atomic operation
+	  then carries both versions and a branch between them.
+
+	  Say N only for a kernel that runs on ARMv8.0 CPUs alone, such as
+	  the Cortex-A53 and the Cortex-A57: it makes the kernel smaller,
+	  which these CPUs, with 32 or 48 KB of instruction cache, notice.
+
+	  If unsure, say Y.
+
 config ARM64_HW_AFDBM
 	bool "Support for hardware updates of the Access and Dirty page flags"
 	default y

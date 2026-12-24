@@ -653,6 +653,9 @@ struct pci_host_bridge {
 	int (*enable_device)(struct pci_host_bridge *bridge, struct pci_dev *dev);
 	void (*disable_device)(struct pci_host_bridge *bridge, struct pci_dev *dev);
 	int (*reset_root_port)(struct pci_host_bridge *bridge, struct pci_dev *dev);
+	/* For the driver of a device that is the only one there is */
+	int (*set_slot_power)(struct pci_host_bridge *bridge, struct pci_dev *dev,
+			      bool on);
 	void		*release_data;
 	unsigned int	ignore_reset_delay:1;	/* For entire hierarchy */
 	unsigned int	no_ext_tags:1;		/* No Extended Tags */

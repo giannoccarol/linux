@@ -313,6 +313,11 @@ struct qcom_pcie {
 	struct gpio_desc *reset;
 	int global_irq;
 	bool use_pm_opp;
+	/* While the slot has no power: of its port and its device */
+	struct pci_saved_state *port_state;
+	struct pci_saved_state *dev_state;
+	bool slot_off;
+	bool slot_unused;
 };
 
 #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
@@ -1443,6 +1448,9 @@ static void qcom_pcie_configure_ports(struct qcom_pcie *pcie)
 		dw_pcie_program_t_power_on(pcie->pci, port->l1ss_t_power_on);
 }
 
+static int qcom_pcie_set_slot_power(struct pci_host_bridge *bridge,
+				    struct pci_dev *dev, bool on);
+
 static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
@@ -1492,6 +1500,8 @@ static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
 	}
 
 	pp->bridge->reset_root_port = qcom_pcie_reset_root_port;
+	if (pcie->cfg->keep_slot_power)
+		pp->bridge->set_slot_power = qcom_pcie_set_slot_power;
 
 	return 0;
 
@@ -1517,6 +1527,10 @@ static void qcom_pcie_host_deinit(struct dw_pcie_rp *pp)
 	struct qcom_pcie *pcie = to_qcom_pcie(pci);
 
 	qcom_pcie_perst_assert(pcie);
+
+	/* Nobody gets woken up by a device that is not in use */
+	if (pcie->slot_unused)
+		pci->pp.skip_pwrctrl_off = false;
 
 	if (!pci->pp.skip_pwrctrl_off) {
 		/*
@@ -2463,7 +2477,7 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 	int ret = 0;
 
 	pcie = dev_get_drvdata(dev);
-	if (!pcie)
+	if (!pcie || pcie->slot_off)
 		return 0;
 
 	ret = dw_pcie_suspend_noirq(pcie->pci);
@@ -2521,7 +2535,7 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 	int ret;
 
 	pcie = dev_get_drvdata(dev);
-	if (!pcie)
+	if (!pcie || pcie->slot_off)
 		return 0;
 
 	if (pcie->pci->suspended) {
@@ -2580,6 +2594,126 @@ disable_icc_cpu:
 	icc_disable(pcie->icc_cpu);
 
 	return ret;
+}
+
+static void qcom_pcie_slot_forget(struct qcom_pcie *pcie)
+{
+	kfree(pcie->port_state);
+	pcie->port_state = NULL;
+	kfree(pcie->dev_state);
+	pcie->dev_state = NULL;
+}
+
+/* As in system sleep, but for the power of the slot */
+static int qcom_pcie_slot_suspend(struct qcom_pcie *pcie, struct pci_dev *port,
+				  struct pci_dev *dev)
+{
+	struct dw_pcie *pci = pcie->pci;
+	int ret;
+
+	pcie->slot_unused = true;
+	ret = qcom_pcie_suspend_noirq(pci->dev);
+	pcie->slot_unused = false;
+	if (ret)
+		return ret;
+	if (!pci->suspended)
+		return -EBUSY;
+
+	/* There is nothing to suspend any more */
+	dev_pm_syscore_device(&port->dev, true);
+	dev_pm_syscore_device(&dev->dev, true);
+	pcie->slot_off = true;
+
+	return 0;
+}
+
+static int qcom_pcie_slot_off(struct qcom_pcie *pcie, struct pci_dev *port,
+			      struct pci_dev *dev)
+{
+	int ret;
+
+	pci_save_state(port);
+	pcie->port_state = pci_store_saved_state(port);
+	pci_save_state(dev);
+	pcie->dev_state = pci_store_saved_state(dev);
+	if (!pcie->port_state || !pcie->dev_state) {
+		ret = -ENOMEM;
+		goto err_forget;
+	}
+
+	ret = pci_set_power_state(dev, PCI_D3hot);
+	if (ret)
+		goto err_wake;
+	ret = pci_set_power_state(port, PCI_D3hot);
+	if (ret)
+		goto err_wake;
+	ret = qcom_pcie_slot_suspend(pcie, port, dev);
+	if (ret)
+		goto err_wake;
+
+	return 0;
+
+err_wake:
+	pci_set_power_state(port, PCI_D0);
+	pci_restore_state(port);
+	pci_set_power_state(dev, PCI_D0);
+	pci_restore_state(dev);
+err_forget:
+	qcom_pcie_slot_forget(pcie);
+
+	return ret;
+}
+
+static int qcom_pcie_slot_on(struct qcom_pcie *pcie, struct pci_dev *port,
+			     struct pci_dev *dev)
+{
+	int ret;
+
+	pcie->slot_off = false;
+	ret = qcom_pcie_resume_noirq(pcie->pci->dev);
+	if (ret) {
+		pcie->slot_off = true;
+		return ret;
+	}
+	dev_pm_syscore_device(&port->dev, false);
+	dev_pm_syscore_device(&dev->dev, false);
+
+	pci_set_power_state(port, PCI_D0);
+	pci_load_saved_state(port, pcie->port_state);
+	pci_restore_state(port);
+
+	ret = pci_set_power_state(dev, PCI_D0);
+	if (ret) {
+		/* It is not there: off again, the next try starts all over */
+		qcom_pcie_slot_suspend(pcie, port, dev);
+		return ret;
+	}
+	pci_load_saved_state(dev, pcie->dev_state);
+	pci_restore_state(dev);
+	qcom_pcie_slot_forget(pcie);
+
+	return 0;
+}
+
+/*
+ * The slot has a device that is always there and its driver knows when it is of
+ * no use, such as Wi-Fi that is switched off. With its power goes all that the
+ * link takes. The caller sees to it that nobody uses the device meanwhile.
+ */
+static int qcom_pcie_set_slot_power(struct pci_host_bridge *bridge,
+				    struct pci_dev *dev, bool on)
+{
+	struct dw_pcie_rp *pp = bridge->sysdata;
+	struct qcom_pcie *pcie = to_qcom_pcie(to_dw_pcie_from_pp(pp));
+	struct pci_dev *port = pcie_find_root_port(dev);
+
+	if (!port)
+		return -ENODEV;
+	if (on == !pcie->slot_off)
+		return 0;
+
+	return on ? qcom_pcie_slot_on(pcie, port, dev) :
+		    qcom_pcie_slot_off(pcie, port, dev);
 }
 
 static const struct of_device_id qcom_pcie_match[] = {

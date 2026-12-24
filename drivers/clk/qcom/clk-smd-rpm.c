@@ -445,19 +445,18 @@ static void clk_smd_rpm_unprepare_unused(struct clk_hw *hw)
 
 	r->handed_off = false;
 
-	/* Nothing needs an unused XO buffer, awake or asleep */
-	if (r->rpm_res_type == QCOM_SMD_RPM_CLK_BUF_A) {
-		clk_smd_rpm_unprepare(hw);
+	/*
+	 * TrustZone authenticates firmware with the first crypto engine and
+	 * nobody asks for its clock then: keep the vote of the handoff for
+	 * as long as the CPUs are awake.
+	 */
+	if (r->rpm_res_type == QCOM_SMD_RPM_CE_CLK && !r->rpm_clk_id) {
+		if (!r->active_only)
+			clk_smd_rpm_set_rate_sleep(r, 0);
 		return;
 	}
 
-	/*
-	 * Other resources may be in use without a clock consumer, so keep
-	 * the active set vote of the handoff and only drop it from the
-	 * sleep set.
-	 */
-	if (!r->active_only)
-		clk_smd_rpm_set_rate_sleep(r, 0);
+	clk_smd_rpm_unprepare(hw);
 }
 
 static const struct clk_ops clk_smd_rpm_branch_ops = {
@@ -485,7 +484,8 @@ DEFINE_CLK_SMD_RPM_BUS_A(pcnoc, 0, 19200000, CLK_IS_CRITICAL);
 DEFINE_CLK_SMD_RPM_BUS(snoc, 1);
 DEFINE_CLK_SMD_RPM_BUS(sysmmnoc, 2);
 DEFINE_CLK_SMD_RPM_BUS(cnoc, 2);
-DEFINE_CLK_SMD_RPM_BUS(mmssnoc_ahb, 3);
+/* The registers of the multimedia blocks need it, whoever reads them */
+DEFINE_CLK_SMD_RPM_BUS_A(mmssnoc_ahb, 3, 40000000, CLK_IS_CRITICAL);
 DEFINE_CLK_SMD_RPM_BUS(snoc_periph, 0);
 DEFINE_CLK_SMD_RPM_BUS(cnoc, 1);
 DEFINE_CLK_SMD_RPM_BUS(snoc, 2);

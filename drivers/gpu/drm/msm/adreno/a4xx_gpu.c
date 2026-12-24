@@ -287,11 +287,20 @@ static int a4xx_hw_init(struct msm_gpu *gpu)
 
 	/*
 	 * Secure OCMEM lock belongs after GX is on (downstream
-	 * process_map). Look up at bind; allocate here.
+	 * process_map). Look up at bind; allocate here, the first time and
+	 * after a4xx_ocmem_release().
 	 */
-	ret = adreno_gpu_ocmem_alloc(adreno_gpu, &a4xx_gpu->ocmem);
-	if (ret)
-		return ret;
+	if (!a4xx_gpu->ocmem.hdl) {
+		/* The A430 renders nothing after a resume without this vote */
+		ret = icc_set_bw(a4xx_gpu->ocmem_icc_path, 0,
+				 Bps_to_icc(gpu->fast_rate) * 8);
+		if (ret)
+			return ret;
+
+		ret = adreno_gpu_ocmem_alloc(adreno_gpu, &a4xx_gpu->ocmem);
+		if (ret)
+			return ret;
+	}
 
 	gpu_write(gpu, REG_A4XX_RB_GMEM_BASE_ADDR,
 			(unsigned int)(a4xx_gpu->ocmem.base >> 14));
@@ -432,8 +441,12 @@ static void a4xx_destroy(struct msm_gpu *gpu)
 
 	DBG("%s", gpu->name);
 
+	unregister_pm_notifier(&a4xx_gpu->pm_nb);
+	cancel_delayed_work_sync(&a4xx_gpu->ocmem_work);
+
 	adreno_gpu_cleanup(adreno_gpu);
 
+	icc_set_bw(a4xx_gpu->ocmem_icc_path, 0, 0);
 	adreno_gpu_ocmem_cleanup(&a4xx_gpu->ocmem);
 
 	kfree(a4xx_gpu);
@@ -653,9 +666,42 @@ static void a4xx_set_bw(struct msm_gpu *gpu, bool on)
 	icc_set_bw(a4xx_gpu->icc_path, 0, peak);
 }
 
+/*
+ * OCMEM keeps the graphics rail and the clock of the memory on. Give it back
+ * once the GPU has been suspended for a while, not at every pause: getting it
+ * again takes a call to the secure firmware and requests to the RPM, all paid
+ * by the first frame.
+ */
+#define A4XX_OCMEM_RELEASE_DELAY	msecs_to_jiffies(2000)
+
+static void a4xx_ocmem_release(struct work_struct *work)
+{
+	struct a4xx_gpu *a4xx_gpu = container_of(to_delayed_work(work),
+						 struct a4xx_gpu, ocmem_work);
+
+	/* The vote goes first: with the last user of the OCMEM goes its clock */
+	icc_set_bw(a4xx_gpu->ocmem_icc_path, 0, 0);
+	adreno_gpu_ocmem_cleanup(&a4xx_gpu->ocmem);
+}
+
+static int a4xx_pm_notify(struct notifier_block *nb, unsigned long event,
+			  void *unused)
+{
+	struct a4xx_gpu *a4xx_gpu = container_of(nb, struct a4xx_gpu, pm_nb);
+
+	/* No timer runs during system sleep */
+	if (event == PM_SUSPEND_PREPARE)
+		flush_delayed_work(&a4xx_gpu->ocmem_work);
+
+	return NOTIFY_DONE;
+}
+
 static int a4xx_pm_resume(struct msm_gpu *gpu) {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a4xx_gpu *a4xx_gpu = to_a4xx_gpu(adreno_gpu);
 	int ret;
+
+	cancel_delayed_work_sync(&a4xx_gpu->ocmem_work);
 
 	a4xx_set_bw(gpu, true);
 
@@ -679,6 +725,7 @@ static int a4xx_pm_resume(struct msm_gpu *gpu) {
 
 static int a4xx_pm_suspend(struct msm_gpu *gpu) {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a4xx_gpu *a4xx_gpu = to_a4xx_gpu(adreno_gpu);
 	int ret;
 
 	if (adreno_is_a430(adreno_gpu)) {
@@ -691,6 +738,13 @@ static int a4xx_pm_suspend(struct msm_gpu *gpu) {
 		return ret;
 
 	a4xx_set_bw(gpu, false);
+
+	if (pm_suspend_target_state != PM_SUSPEND_ON)
+		a4xx_ocmem_release(&a4xx_gpu->ocmem_work.work);
+	else
+		mod_delayed_work(system_power_efficient_wq,
+				 &a4xx_gpu->ocmem_work,
+				 A4XX_OCMEM_RELEASE_DELAY);
 
 	return 0;
 }
@@ -740,6 +794,9 @@ static struct msm_gpu *a4xx_gpu_init(struct drm_device *dev)
 		goto fail;
 	}
 
+	INIT_DELAYED_WORK(&a4xx_gpu->ocmem_work, a4xx_ocmem_release);
+	a4xx_gpu->pm_nb.notifier_call = a4xx_pm_notify;
+
 	adreno_gpu = &a4xx_gpu->base;
 	gpu = &adreno_gpu->base;
 
@@ -773,9 +830,13 @@ static struct msm_gpu *a4xx_gpu_init(struct drm_device *dev)
 
 	/* Voted for while the GPU is resumed, from a4xx_pm_resume() */
 	a4xx_gpu->icc_path = icc_path;
-	/* The A430 renders nothing after a resume without this vote */
+	/* Voted for while the GPU has its OCMEM, from a4xx_hw_init() */
 	icc_set_tag(ocmem_icc_path, RPM_ACTIVE_TAG);
-	icc_set_bw(ocmem_icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
+	a4xx_gpu->ocmem_icc_path = ocmem_icc_path;
+
+	ret = register_pm_notifier(&a4xx_gpu->pm_nb);
+	if (ret)
+		goto fail;
 
 	return gpu;
 

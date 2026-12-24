@@ -17,6 +17,9 @@ struct a4xx_gpu {
 
 	/* if OCMEM is used for GMEM: */
 	struct adreno_ocmem ocmem;
+	struct icc_path *ocmem_icc_path;
+	struct delayed_work ocmem_work;
+	struct notifier_block pm_nb;
 
 	struct icc_path *icc_path;
 };

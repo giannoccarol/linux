@@ -573,6 +573,7 @@ static void cpp_remove(struct platform_device *pdev)
 
 static const struct dev_pm_ops cpp_pm_ops = {
 	RUNTIME_PM_OPS(cpp_runtime_suspend, cpp_runtime_resume, NULL)
+	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 };
 
 static const struct of_device_id cpp_of_match[] = {

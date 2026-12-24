@@ -54,6 +54,7 @@ enum ipa_power_flag {
  * struct ipa_power - IPA power management information
  * @dev:		IPA device pointer
  * @core:		IPA core clock
+ * @core_rate:		Rate of the core clock while it is enabled
  * @qmp:		QMP handle for AOSS communication
  * @spinlock:		Protects modem TX queue enable/disable
  * @flags:		Boolean state flags
@@ -63,6 +64,7 @@ enum ipa_power_flag {
 struct ipa_power {
 	struct device *dev;
 	struct clk *core;
+	u32 core_rate;
 	struct qmp *qmp;
 	spinlock_t spinlock;	/* used with STOPPED/STARTED power flags */
 	DECLARE_BITMAP(flags, IPA_POWER_FLAG_COUNT);
@@ -121,7 +123,13 @@ static int ipa_power_enable(struct ipa *ipa)
 	if (ret)
 		return ret;
 
+	/* The rate goes last: only a clock that is prepared keeps it */
 	ret = clk_prepare_enable(power->core);
+	if (!ret) {
+		ret = clk_set_rate(power->core, power->core_rate);
+		if (ret)
+			clk_disable_unprepare(power->core);
+	}
 	if (ret) {
 		dev_err(power->dev, "error %d enabling core clock\n", ret);
 		icc_bulk_disable(power->interconnect_count,
@@ -136,6 +144,11 @@ static void ipa_power_disable(struct ipa *ipa)
 {
 	struct ipa_power *power = ipa->power;
 
+	/*
+	 * The driver of the BAM shares the clock and keeps it prepared. That
+	 * is all a clock of the RPM needs to run.
+	 */
+	clk_set_rate(power->core, 0);
 	clk_disable_unprepare(power->core);
 
 	icc_bulk_disable(power->interconnect_count, power->interconnect);
@@ -390,6 +403,7 @@ ipa_power_init(struct device *dev, const struct ipa_power_data *data)
 	}
 	power->dev = dev;
 	power->core = clk;
+	power->core_rate = data->core_clock_rate;
 	spin_lock_init(&power->spinlock);
 	power->interconnect_count = data->interconnect_count;
 

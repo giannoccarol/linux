@@ -866,15 +866,55 @@
 			};
 		};
 
+		popmem-thermal {
+			polling-delay-passive = <10>;
+			thermal-sensors = <&tsens 2>;
+
+			trips {
+				popmem_alert0: trip-point0 {
+					temperature = <80000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				popmem-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&popmem_alert0>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
 		gpu-thermal {
 			polling-delay-passive = <10>;
 			thermal-sensors = <&tsens 12>;
 
 			trips {
+				gpu_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
 				gpu-crit {
 					temperature = <115000>;
 					hysteresis = <2000>;
 					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&gpu_alert0>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -882,13 +922,194 @@
 };
 
 /*
+ * Board limits of the 3.10 build, on the thermistor next to the SoC: the
+ * Cortex-A57 cluster goes down to 1440, 1248 and 960 MHz at 50, 54 and 58 C, the
+ * Cortex-A53 cluster to 1248 and 960 MHz at 56 and 60 C, the GPU to 490, 367 and
+ * 300 MHz at 52, 56 and 60 C. That build also parked one Cortex-A57 core at 58 C:
+ * here the cluster goes down to 633 MHz at 60 C instead. Android shuts the phone
+ * down at 68 C, the kernel does it at 72 C.
+ */
+/ {
+	msm_therm_sensor: thermal-sensor-msm {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8994_vadc VADC_LR_MUX4_PU1_AMUX_THM1>;
+		io-channel-names = "sensor-channel";
+	};
+
+	emmc_therm_sensor: thermal-sensor-emmc {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8994_vadc VADC_LR_MUX5_PU1_AMUX_THM2>;
+		io-channel-names = "sensor-channel";
+	};
+
+	pa_therm0_sensor: thermal-sensor-pa-0 {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8994_vadc VADC_LR_MUX6_PU1_AMUX_THM3>;
+		io-channel-names = "sensor-channel";
+	};
+
+	thermal-zones {
+		msm-therm {
+			polling-delay-passive = <1000>;
+			polling-delay = <5000>;
+			thermal-sensors = <&msm_therm_sensor>;
+
+			trips {
+				msm_therm_alert0: trip-point0 {
+					temperature = <50000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				msm_therm_alert1: trip-point1 {
+					temperature = <52000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				msm_therm_alert2: trip-point2 {
+					temperature = <54000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				msm_therm_alert3: trip-point3 {
+					temperature = <56000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				msm_therm_alert4: trip-point4 {
+					temperature = <58000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				msm_therm_alert5: trip-point5 {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				msm-therm-crit {
+					temperature = <72000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&msm_therm_alert0>;
+					cooling-device = <&cpu4 4 4>,
+						 <&cpu5 4 4>;
+				};
+
+				map1 {
+					trip = <&msm_therm_alert1>;
+					cooling-device = <&gpu 1 1>;
+				};
+
+				map2 {
+					trip = <&msm_therm_alert2>;
+					cooling-device = <&cpu4 6 6>,
+						 <&cpu5 6 6>;
+				};
+
+				map3 {
+					trip = <&msm_therm_alert3>;
+					cooling-device = <&cpu0 1 1>,
+						 <&cpu1 1 1>,
+						 <&cpu2 1 1>,
+						 <&cpu3 1 1>;
+				};
+
+				map4 {
+					trip = <&msm_therm_alert3>;
+					cooling-device = <&gpu 3 3>;
+				};
+
+				map5 {
+					trip = <&msm_therm_alert4>;
+					cooling-device = <&cpu4 7 7>,
+						 <&cpu5 7 7>;
+				};
+
+				map6 {
+					trip = <&msm_therm_alert5>;
+					cooling-device = <&cpu4 10 10>,
+						 <&cpu5 10 10>;
+				};
+
+				map7 {
+					trip = <&msm_therm_alert5>;
+					cooling-device = <&cpu0 2 2>,
+						 <&cpu1 2 2>,
+						 <&cpu2 2 2>,
+						 <&cpu3 2 2>;
+				};
+
+				map8 {
+					trip = <&msm_therm_alert5>;
+					cooling-device = <&gpu 4 4>;
+				};
+			};
+		};
+
+		emmc-therm {
+			polling-delay-passive = <1000>;
+			polling-delay = <10000>;
+			thermal-sensors = <&emmc_therm_sensor>;
+
+			trips {
+				emmc-therm-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		pa-therm0 {
+			polling-delay-passive = <1000>;
+			polling-delay = <10000>;
+			thermal-sensors = <&pa_therm0_sensor>;
+
+			trips {
+				pa-therm0-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+	};
+
+	/* Below 5 C hold CX and GFX at nominal, up to 10 C */
+	cold-rail-floor {
+		compatible = "qcom,cold-rail-floor";
+		power-domains = <&rpmpd MSM8994_VDDCX>,
+				<&rpmpd MSM8994_VDDGFX>;
+		power-domain-names = "cx", "gfx";
+		qcom,floor-levels = <4 4>;
+		qcom,thermal-zones = "cpu0-thermal", "cpu2-thermal", "cpu3-thermal",
+				     "cpu4-thermal", "cpu5-thermal", "gpu-thermal",
+				     "popmem-thermal";
+		qcom,trigger-millicelsius = <5000>;
+		qcom,release-millicelsius = <10000>;
+	};
+};
+
+/*
  * Rear: "Carrera" module, Sony IMX230 on CSIPHY0 with its lanes crossed.
  * Front: "Ducati" module, ST VS6955 on CSIPHY2. The clock lane of the PHY is
  * always its lane 1. Both modules are turned by 180 degrees from the 950 XL's.
- */
-/*
+ *
  * Off for now: the MSM8992 has the VFE 4.4, which wants other QoS and bus
- * settings than the 4.6 of the MSM8994, and the driver only knows that one
+ * settings than the 4.6 of the MSM8994, and the driver only knows that one.
  */
 &camss {
 	vdda-supply = <&vreg_l2a_1p25>;

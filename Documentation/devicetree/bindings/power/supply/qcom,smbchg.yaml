@@ -59,6 +59,14 @@ properties:
       zone with the highest charge current.
     default: 20
 
+  qcom,wireless-input-current-microamp:
+    description:
+      The receiver of a wireless charger feeds the DC input. The most
+      current to take from it. Without this property the DC input is not
+      used.
+    minimum: 300000
+    maximum: 2000000
+
   interrupts:
     items:
       - description: Charger error

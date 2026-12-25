@@ -10,6 +10,10 @@
 #include "msm8994-msft-lumia-octagon.dtsi"
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/thermal/thermal.h>
+
+/delete-node/ &mpss_mem;
+/delete-node/ &adsp_mem;
 
 / {
 	model = "Microsoft Lumia 950";
@@ -22,7 +26,124 @@
 		charge-full-design-microamp-hours = <3000000>;
 		voltage-max-design-microvolt = <4400000>;
 		voltage-min-design-microvolt = <2800000>;
+		charge-term-current-microamp = <100000>;
+		constant-charge-current-max-microamp = <2000000>;
+		constant-charge-voltage-max-microvolt = <4350000>;
 	};
+
+	reserved-memory {
+		/* The 3.10 kernel leaves the firmware 0x6400000-0x7200000 here */
+		memory@6400000 {
+			reg = <0 0x06400000 0 0x100000>;
+			no-map;
+		};
+
+		/*
+		 * The modem starts past that hole, where the 3.10 kernel loads
+		 * it, and the ADSP moves up with it
+		 */
+		memory@7000000 {
+			reg = <0 0x07000000 0 0x400000>;
+			no-map;
+		};
+
+		mpss_mem: memory@7400000 {
+			reg = <0 0x07400000 0 0x5a00000>;
+			no-map;
+		};
+
+		adsp_mem: memory@ce00000 {
+			reg = <0 0x0ce00000 0 0x1400000>;
+			no-map;
+		};
+	};
+};
+
+&soc {
+	/* The LK reads the restart reason here (the MSM8994 has it elsewhere) */
+	imem@fe80f000 {
+		compatible = "qcom,msm8974-imem", "syscon", "simple-mfd";
+		reg = <0xfe80f000 0x1000>;
+
+		reboot-mode {
+			compatible = "syscon-reboot-mode";
+			offset = <0x65c>;
+			warm-reset;
+			mode-bootloader = <0x77665500>;
+			mode-recovery = <0x77665502>;
+		};
+	};
+
+	/*
+	 * The hardware mutex 7 that a CPU hands itself over to TrustZone with,
+	 * the power controllers of the two L2 caches and of the CCI, and how
+	 * the first two take the requests of their CPUs
+	 */
+	cpuidle@fd484380 {
+		compatible = "qcom,msm8994-cpuidle";
+		reg = <0xfd484380 0x4>,
+		      <0xf9012000 0x1000>, <0xf9013000 0x1000>,
+		      <0xf9065000 0x1000>,
+		      <0xf900d210 0x4>, <0xf900f210 0x4>;
+		clocks = <&rpmcc RPM_SMD_XO_CLK_SRC>;
+		clock-names = "xo";
+		power-domains = <&mpm>;
+		vdd-apc0-supply = <&vdd_apc0>;
+		vdd-apc1-supply = <&vdd_apc1>;
+	};
+};
+
+&pmi8994_smbchg {
+	monitored-battery = <&battery>;
+
+	/*
+	 * The limits of the 3.10 kernel, the same as on the 950 XL: no charging
+	 * below 0 and above 55 degrees, 500 mA below 15 and above 45, a lower
+	 * voltage when warm.
+	 */
+	qcom,temp-zones = <  0       0       0>,
+			  <150 4350000  500000>,
+			  <450 4350000 2000000>,
+			  <550 4100000  500000>;
+	qcom,temp-hysteresis = <20>;
+};
+
+/* The motor's drive and brake as on the 3.10 kernel */
+&pmi8994_haptics {
+	qcom,vmax-microvolt = <2300000>;
+	qcom,brake-pattern = <0 1 1 1>;
+	status = "okay";
+};
+
+/*
+ * The sensors are read from user space over i2c-dev, with the thresholds and
+ * the calibration of the 3.10 build: the motion sensor is an ICM-20648 (WHO_AM_I
+ * 0xab, banked registers), which inv_mpu6050 does not know. LVS2 also feeds the
+ * pull-ups of both buses, so it stays on.
+ */
+&vreg_lvs2a_1p8 {
+	regulator-always-on;
+};
+
+&ak09912 {
+	status = "disabled";
+};
+
+&zpa2326 {
+	status = "disabled";
+};
+
+&mpu6050 {
+	status = "disabled";
+};
+
+&qpdst900 {
+	status = "disabled";
+};
+
+/* A verbose boot console on the 1440p framebuffer can hold a CPU for seconds */
+&apss_wdt {
+	timeout-sec = <30>;
 };
 
 &pmi8994_fg {
@@ -52,6 +173,11 @@
 	status = "okay";
 };
 
+/* The double tap gesture is armed while the panel is off */
+&touchscreen {
+	panel = <&panel>;
+};
+
 &mdss {
 	status = "okay";
 };
@@ -74,7 +200,7 @@
 	qcom,sync-dual-dsi;
 	qcom,master-dsi;
 
-	panel@0 {
+	panel: panel@0 {
 		compatible = "samsung,ams5208r08";
 		reg = <0>;
 
@@ -141,4 +267,788 @@
 	vcca-supply = <&vreg_l28a_1p0>;
 
 	qcom,dsi-phy-regulator-ldo-mode;
+};
+
+/*
+ * QCA6174A Wi-Fi on PCIe0, wired as on the 950 XL and its PCIe1: the module's
+ * 3.3 V LDO is enabled by PM8994 GPIO 9 (WLAN_LDO_3V_CTRL, shared with BT),
+ * the chip enable is TLMM 113, the CNSS bootstrap pin TLMM 112 must be high
+ * before it, PERST# is TLMM 35 and the 32.768 kHz sleep clock is DIVCLK4.
+ * The regulator and pin descriptions follow the octagon-next tree
+ * (EpicLPer/linux); the PCIe nodes use the msm8994-mainline bindings.
+ */
+/ {
+	wlan_vreg: wlan-vreg {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan-vreg";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&pm8994_gpios 9 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		/* The Bluetooth side needs it with Wi-Fi off too */
+		regulator-always-on;
+		startup-delay-us = <4000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlan_vreg_default &wlan_clk_default>;
+	};
+
+	wlan_en: wlan-en {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan-en";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&tlmm 113 GPIO_ACTIVE_HIGH>;
+		vin-supply = <&wlan_vreg>;
+		enable-active-high;
+		startup-delay-us = <70000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlan_en_default>;
+	};
+};
+
+&pm8994_gpios {
+	/* The vendor DT powers GPIO 9 from VPH; firmware may leave VIN2 (1.8 V). */
+	wlan_vreg_default: wlan-vreg-state {
+		pins = "gpio9";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <PM8994_GPIO_VPH>;
+		bias-disable;
+	};
+
+	/* DIVCLK4 on GPIO 18, programmed here: fixed-clock applies no pinctrl. */
+	wlan_clk_default: wlan-clk-state {
+		pins = "gpio18";
+		function = PMIC_GPIO_FUNC_FUNC2;
+		power-source = <PM8994_GPIO_S4>;
+		bias-disable;
+	};
+};
+
+&tlmm {
+	wlan_en_default: wlan-en-default-state {
+		pins = "gpio113";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-pull-down;
+	};
+
+	wlan_bootstrap_default: wlan-bootstrap-default-state {
+		pins = "gpio112";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-pull-down;
+		output-high;
+	};
+};
+
+&pcie0 {
+	pinctrl-0 = <&pcie1_default &wlan_bootstrap_default>;
+	vdda-supply = <&vreg_l28a_1p0>;
+	status = "okay";
+};
+
+&pcie0_phy {
+	vdda-phy-supply = <&vreg_l28a_1p0>;
+	vdda-pll-supply = <&vreg_l12a_1p8>;
+	status = "okay";
+};
+
+&pcie0_port {
+	compatible = "pciclass,0604";
+	reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
+	wake-gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
+	vpcie3v3-supply = <&wlan_en>;
+	clocks = <&divclk4>;
+};
+
+/*
+ * CPU idle states, latencies of the 3.10 qcom,lpm-levels. The PSCI firmware of
+ * the Lumia puts single CPUs to sleep and leaves the clusters to the kernel.
+ */
+&cpus {
+	idle-states {
+		little_cpu_pc: cpu-power-collapse-0 {
+			compatible = "qcom,msm8994-idle-state-cpu";
+			idle-state-name = "little-power-collapse";
+			entry-latency-us = <300>;
+			exit-latency-us = <480>;
+			min-residency-us = <2000>;
+			local-timer-stop;
+		};
+
+		little_cluster_pc: cluster-power-collapse-0 {
+			compatible = "qcom,msm8994-idle-state-cluster";
+			idle-state-name = "little-cluster-power-collapse";
+			entry-latency-us = <500>;
+			exit-latency-us = <800>;
+			min-residency-us = <5000>;
+			local-timer-stop;
+		};
+
+		big_cpu_pc: cpu-power-collapse-1 {
+			compatible = "qcom,msm8994-idle-state-cpu";
+			idle-state-name = "big-power-collapse";
+			entry-latency-us = <300>;
+			exit-latency-us = <640>;
+			min-residency-us = <3000>;
+			local-timer-stop;
+		};
+
+		big_cluster_pc: cluster-power-collapse-1 {
+			compatible = "qcom,msm8994-idle-state-cluster";
+			idle-state-name = "big-cluster-power-collapse";
+			entry-latency-us = <600>;
+			exit-latency-us = <1260>;
+			min-residency-us = <8000>;
+			local-timer-stop;
+		};
+	};
+};
+
+/*
+ * CPU frequencies, bandwidths and CPR levels of the vendor kernel for this chip.
+ * The power figures take the voltages that the fuses of one phone give and the
+ * power coefficients of the same two cores on the Arm Juno (140 and 530).
+ */
+/ {
+	cpu0_opp_table: opp-table-cluster0 {
+		compatible = "operating-points-v2-kryo-cpu";
+		opp-shared;
+
+		opp-384000000 {
+			opp-hz = /bits/ 64 <384000000>;
+			opp-microwatt = <34000>;
+			opp-suspend;
+			opp-peak-kBps = <1600000>;
+			required-opps = <&apc0_cpr_opp1>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-460800000 {
+			opp-hz = /bits/ 64 <460800000>;
+			opp-microwatt = <45000>;
+			opp-peak-kBps = <1600000>;
+			required-opps = <&apc0_cpr_opp2>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-600000000 {
+			opp-hz = /bits/ 64 <600000000>;
+			opp-microwatt = <59000>;
+			opp-peak-kBps = <1600000>;
+			required-opps = <&apc0_cpr_opp3>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-672000000 {
+			opp-hz = /bits/ 64 <672000000>;
+			opp-microwatt = <70000>;
+			opp-peak-kBps = <2400000>;
+			required-opps = <&apc0_cpr_opp4>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-787200000 {
+			opp-hz = /bits/ 64 <787200000>;
+			opp-microwatt = <90000>;
+			opp-peak-kBps = <3680000>;
+			required-opps = <&apc0_cpr_opp5>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-864000000 {
+			opp-hz = /bits/ 64 <864000000>;
+			opp-microwatt = <105000>;
+			opp-peak-kBps = <4376000>;
+			required-opps = <&apc0_cpr_opp6>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-960000000 {
+			opp-hz = /bits/ 64 <960000000>;
+			opp-microwatt = <121000>;
+			opp-peak-kBps = <5528000>;
+			required-opps = <&apc0_cpr_opp7>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-1248000000 {
+			opp-hz = /bits/ 64 <1248000000>;
+			opp-microwatt = <184000>;
+			opp-peak-kBps = <7448000>;
+			required-opps = <&apc0_cpr_opp8>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-1440000000 {
+			opp-hz = /bits/ 64 <1440000000>;
+			opp-microwatt = <231000>;
+			opp-peak-kBps = <7448000>;
+			required-opps = <&apc0_cpr_opp9>;
+			clock-latency-ns = <300000>;
+		};
+	};
+
+	cpu4_opp_table: opp-table-cluster1 {
+		compatible = "operating-points-v2-kryo-cpu";
+		opp-shared;
+
+		opp-384000000 {
+			opp-hz = /bits/ 64 <384000000>;
+			opp-microwatt = <154000>;
+			opp-suspend;
+			opp-peak-kBps = <1600000>;
+			required-opps = <&apc1_cpr_opp1>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-480000000 {
+			opp-hz = /bits/ 64 <480000000>;
+			opp-microwatt = <193000>;
+			opp-peak-kBps = <2400000>;
+			required-opps = <&apc1_cpr_opp2>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-633600000 {
+			opp-hz = /bits/ 64 <633600000>;
+			opp-microwatt = <254000>;
+			opp-peak-kBps = <2400000>;
+			required-opps = <&apc1_cpr_opp3>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-768000000 {
+			opp-hz = /bits/ 64 <768000000>;
+			opp-microwatt = <315000>;
+			opp-peak-kBps = <3680000>;
+			required-opps = <&apc1_cpr_opp4>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-864000000 {
+			opp-hz = /bits/ 64 <864000000>;
+			opp-microwatt = <359000>;
+			opp-peak-kBps = <4376000>;
+			required-opps = <&apc1_cpr_opp5>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-960000000 {
+			opp-hz = /bits/ 64 <960000000>;
+			opp-microwatt = <403000>;
+			opp-peak-kBps = <5528000>;
+			required-opps = <&apc1_cpr_opp6>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-1248000000 {
+			opp-hz = /bits/ 64 <1248000000>;
+			opp-microwatt = <578000>;
+			opp-peak-kBps = <6216000>;
+			required-opps = <&apc1_cpr_opp7>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-1344000000 {
+			opp-hz = /bits/ 64 <1344000000>;
+			opp-microwatt = <643000>;
+			opp-peak-kBps = <6216000>;
+			required-opps = <&apc1_cpr_opp8>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-1440000000 {
+			opp-hz = /bits/ 64 <1440000000>;
+			opp-microwatt = <703000>;
+			opp-peak-kBps = <7448000>;
+			required-opps = <&apc1_cpr_opp9>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-1536000000 {
+			opp-hz = /bits/ 64 <1536000000>;
+			opp-microwatt = <774000>;
+			opp-peak-kBps = <7448000>;
+			required-opps = <&apc1_cpr_opp10>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-1632000000 {
+			opp-hz = /bits/ 64 <1632000000>;
+			opp-microwatt = <848000>;
+			opp-peak-kBps = <7448000>;
+			required-opps = <&apc1_cpr_opp11>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-1689600000 {
+			opp-hz = /bits/ 64 <1689600000>;
+			opp-microwatt = <895000>;
+			opp-peak-kBps = <7448000>;
+			required-opps = <&apc1_cpr_opp12>;
+			clock-latency-ns = <300000>;
+		};
+
+		opp-1824000000 {
+			opp-hz = /bits/ 64 <1824000000>;
+			opp-microwatt = <1006000>;
+			opp-peak-kBps = <7448000>;
+			required-opps = <&apc1_cpr_opp13>;
+			clock-latency-ns = <300000>;
+		};
+	};
+};
+
+&pm8994_spmi_regulators {
+	/* VDD_APC0: Cortex-A53 cluster and CCI */
+	vdd_apc0: s8 {
+		regulator-min-microvolt = <700000>;
+		regulator-max-microvolt = <1180000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/* VDD_APC1: Cortex-A57 cluster, S11 leads S9 and S10 */
+	vdd_apc1: s11 {
+		regulator-min-microvolt = <700000>;
+		regulator-max-microvolt = <1225000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
+&apc0_cpr {
+	vdd-apc-supply = <&vdd_apc0>;
+	status = "okay";
+};
+
+&apc1_cpr {
+	vdd-apc-supply = <&vdd_apc1>;
+	status = "okay";
+};
+
+&cpucc {
+	/* The big cluster is parked on GPLL0 while its rail is off */
+	clocks = <&xo_board>, <&gcc GPLL0>;
+	clock-names = "xo", "aux";
+	/* The CPU rails above 1.0 V need VDD_MX at its top corner */
+	power-domains = <&rpmpd MSM8994_VDDMX_AO>;
+	required-opps = <&rpmpd_opp_super_turbo>;
+};
+
+&cpu0 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&little_cpu_pc &little_cluster_pc>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc BIMC_SLV_EBI_CH0 RPM_ACTIVE_TAG>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	power-domains = <&apc0_cpr>;
+	power-domain-names = "cpr";
+};
+
+&cpu1 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&little_cpu_pc &little_cluster_pc>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc BIMC_SLV_EBI_CH0 RPM_ACTIVE_TAG>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	power-domains = <&apc0_cpr>;
+	power-domain-names = "cpr";
+};
+
+&cpu2 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&little_cpu_pc &little_cluster_pc>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc BIMC_SLV_EBI_CH0 RPM_ACTIVE_TAG>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	power-domains = <&apc0_cpr>;
+	power-domain-names = "cpr";
+};
+
+&cpu3 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&little_cpu_pc &little_cluster_pc>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc BIMC_SLV_EBI_CH0 RPM_ACTIVE_TAG>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	power-domains = <&apc0_cpr>;
+	power-domain-names = "cpr";
+};
+
+&cpu4 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&big_cpu_pc &big_cluster_pc>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc BIMC_SLV_EBI_CH0 RPM_ACTIVE_TAG>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	power-domains = <&apc1_cpr>;
+	power-domain-names = "cpr";
+};
+
+&cpu5 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&big_cpu_pc &big_cluster_pc>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc BIMC_SLV_EBI_CH0 RPM_ACTIVE_TAG>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	power-domains = <&apc1_cpr>;
+	power-domain-names = "cpr";
+};
+
+/* CCI rate for each cluster frequency (kHz), from the vendor kernel */
+/ {
+	cci-scaling {
+		compatible = "qcom,msm8994-cci-scaling";
+		clocks = <&cpucc 2>;
+		power-domains = <&apc0_cpr>;
+		qcom,cpus = <0 4>;
+		qcom,cpu0-cci-map = <384000 300000>, <460800 300000>,
+				    <600000 300000>, <672000 384000>,
+				    <787200 384000>, <864000 600000>,
+				    <960000 729600>, <1248000 787200>,
+				    <1440000 787200>;
+		qcom,cpu4-cci-map = <384000 300000>, <480000 300000>,
+				    <633600 384000>, <768000 600000>,
+				    <864000 600000>, <960000 600000>,
+				    <1248000 729600>, <1344000 729600>,
+				    <1440000 729600>, <1536000 787200>,
+				    <1632000 787200>, <1689600 787200>,
+				    <1824000 787200>;
+		qcom,cci-levels = <300000 3>, <384000 5>, <537600 5>,
+				  <600000 7>, <729600 7>, <787200 8>;
+	};
+
+	/*
+	 * The limits of the 950 XL: the Cortex-A57 cluster steps down from 75 C,
+	 * the Cortex-A53 cluster from 85 C, the SoC powers off at 115 C.
+	 */
+	thermal-zones {
+		cpu0-thermal {
+			polling-delay-passive = <10>;
+			thermal-sensors = <&tsens 7>;
+
+			trips {
+				cpu0_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu0-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu0_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu2-thermal {
+			polling-delay-passive = <10>;
+			thermal-sensors = <&tsens 9>;
+
+			trips {
+				cpu2_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu2-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu2_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu3-thermal {
+			polling-delay-passive = <10>;
+			thermal-sensors = <&tsens 10>;
+
+			trips {
+				cpu3_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu3-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu3_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu4-thermal {
+			polling-delay-passive = <10>;
+			thermal-sensors = <&tsens 13>;
+
+			trips {
+				cpu4_alert0: trip-point0 {
+					temperature = <75000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu4-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu4_alert0>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu5-thermal {
+			polling-delay-passive = <10>;
+			thermal-sensors = <&tsens 14>;
+
+			trips {
+				cpu5_alert0: trip-point0 {
+					temperature = <75000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu5-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu5_alert0>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		gpu-thermal {
+			polling-delay-passive = <10>;
+			thermal-sensors = <&tsens 12>;
+
+			trips {
+				gpu-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+	};
+};
+
+/*
+ * Rear: "Carrera" module, Sony IMX230 on CSIPHY0 with its lanes crossed.
+ * Front: "Ducati" module, ST VS6955 on CSIPHY2. The clock lane of the PHY is
+ * always its lane 1. Both modules are turned by 180 degrees from the 950 XL's.
+ */
+/*
+ * Off for now: the MSM8992 has the VFE 4.4, which wants other QoS and bus
+ * settings than the 4.6 of the MSM8994, and the driver only knows that one
+ */
+&camss {
+	vdda-supply = <&vreg_l2a_1p25>;
+	status = "disabled";
+
+	ports {
+		port@0 {
+			reg = <0>;
+
+			csiphy0_ep: endpoint {
+				data-lanes = <3 2 4 0>;
+				remote-endpoint = <&imx230_ep>;
+			};
+		};
+
+		port@2 {
+			reg = <2>;
+
+			csiphy2_ep: endpoint {
+				data-lanes = <0 2>;
+				/* 45 to 105 work, the usual 131 does not */
+				qcom,hs-settle-ns = <75>;
+				remote-endpoint = <&vs6955_ep>;
+			};
+		};
+	};
+};
+
+&cci_i2c0 {
+	camera@10 {
+		compatible = "st,vs6955";
+		reg = <0x10>;
+
+		clocks = <&mmcc CAMSS_MCLK2_CLK>;
+		assigned-clocks = <&mmcc CAMSS_MCLK2_CLK>;
+		assigned-clock-rates = <9600000>;
+
+		reset-gpios = <&tlmm 104 GPIO_ACTIVE_LOW>;
+		standby-gpios = <&tlmm 105 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_front_default>;
+
+		vio-supply = <&vreg_lvs1a_1p8>;
+		vana-supply = <&vreg_l17a_2p7>;
+
+		orientation = <0>;	/* front */
+		rotation = <90>;
+
+		port {
+			vs6955_ep: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <249600000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
+&cci_i2c1 {
+	camera@10 {
+		compatible = "sony,imx230";
+		reg = <0x10>;
+
+		clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		assigned-clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		assigned-clock-rates = <9600000>;
+
+		reset-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_rear_default>;
+
+		vio-supply = <&vreg_lvs1a_1p8>;
+		vana-supply = <&vreg_l29a_2p8>;
+		vdig-supply = <&vreg_l25a_1p1>;
+
+		lens-focus = <&rear_lens>;
+		orientation = <1>;	/* back */
+		rotation = <270>;
+
+		port {
+			imx230_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <595200000>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+
+	rear_lens: lens@3e {
+		compatible = "msft,carrera-lens";
+		reg = <0x3e>;
+
+		clocks = <&mmcc CAMSS_MCLK0_CLK>;
+
+		vaf-supply = <&vreg_l23a_2p8>;
+		vana-supply = <&vreg_l29a_2p8>;
+		vio-supply = <&vreg_lvs1a_1p8>;
+	};
+};
+
+&cpp {
+	status = "disabled";
+};
+
+/* The cameras have their own supplies, on only while they work */
+&vreg_l17a_2p7 {
+	/delete-property/ regulator-always-on;
+};
+
+&vreg_l23a_2p8 {
+	/delete-property/ regulator-always-on;
+};
+
+&vreg_l25a_1p1 {
+	/delete-property/ regulator-always-on;
+};
+
+&vreg_l29a_2p8 {
+	/delete-property/ regulator-always-on;
+};
+
+&tlmm {
+	cam_rear_default: cam-rear-default-state {
+		mclk-pins {
+			pins = "gpio13";
+			function = "cam_mclk0";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio92";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		/* The module works with its standby line low */
+		standby-pins {
+			pins = "gpio91";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	cam_front_default: cam-front-default-state {
+		mclk-pins {
+			pins = "gpio15";
+			function = "cam_mclk2";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		ctrl-pins {
+			pins = "gpio104", "gpio105";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
 };

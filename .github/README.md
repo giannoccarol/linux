@@ -13,8 +13,9 @@ modem starts and the GPS gets a fix. System suspend works and the Wi-Fi stays
 connected meanwhile. It needs `CONFIG_PCIEPORTBUS=y`: without the port driver
 the resume hangs on the PCIe controller. The Type-C port can be a USB host and
 has the DisplayPort alternate mode: picture and sound reach the bridge, no dock or
-monitor tried yet. The audio path of the calls is in, also for Bluetooth
-headsets, not tried with a SIM. The iris camera is missing.
+monitor tried yet. Mobile data, SMS and VoLTE calls work with a SIM (one
+operator tried); the audio path of the calls is in for Bluetooth headsets too, not
+tried. The iris camera is missing.
 
 ## Changes of this branch
 
@@ -34,6 +35,7 @@ the Lumia and its device tree unless a line says otherwise.
 | Calls, Bluetooth voice, HDMI sound | `1ba00424943` `a1de45f5974` `a964a5ace1f` `c1c23c0648b` `ee832c4b4f3` `11ed6902188` `8536e3cc347` | PCM interfaces of the ADSP, mute of the microphone in a call, voice links of the sound card, audio of the monitor only while it shows a picture | calls on the ADSP of davigamer987; ports, clocks and pins of the 3.10 kernel |
 | USB bandwidth | `24ae21b89be` `8ca37ce880e` `b4216cfc2ca` | routes between the CPUs and the USB controller in the bus map, bus votes for its data only while a cable is attached | bus levels of the 3.10 kernel |
 | USB accessory | `a9983ee3e20` | accessory mode of Android, for Android Auto through the cable | the `f_accessory` function and its hooks are Google's, from the Android Common Kernel `android17-6.18` |
+| Android's own parts | `4d2de188e8e` `ba4a6ba924e` `33dc0d98011` | named byte quotas (data limit, data saver and background limits on mobile data), uevents when a network becomes active or idle, CPU time of every app at every frequency for the battery usage | `xt_quota2` is the one of the Android Common Kernel `android17-6.18`, written by Sam Johnston and Jan Engelhardt for xtables-addons; the uevents of `xt_IDLETIMER` follow the same kernel; the counting of the CPU time is a short version of Google's `cpufreq_times.c` |
 | SMMUs | `fb894ac2d51` `1c3fc701849` `1fb7a90c49f` `3d91447ecb0` | the one of the GPU stays off until its rail is voted; the same pages invalidated in each context; big ranges invalidated with one command, their page table entries cleaned together | one invalidation for the whole context, as in the 3.10 kernel |
 | Smoothness | `2b277c7eda6` `9f2d656d2db` | display commits at real-time priority; a worker prepares and releases the memory of the windows | real-time commits come from a series of Rob Clark of 2020 and from the display thread of the 3.10 kernel |
 | Storage | `de680c11945` `70537adec16` | bus and supply votes of the SD controllers (without them the eMMC read at a third of its speed), HS400 for the eMMC | bus levels of the 3.10 kernel |
@@ -93,7 +95,11 @@ Almost everything here is the work of others. The commits keep their authors.
 - **Jie Zhang**: drm/msm scheduler priority fix. **Isaac J. Manjarres** and
   **Lee Jones** (Android Common Kernel): ashmem shim and USB gadget uevents.
 - **Google**, [Android Common Kernel](https://android.googlesource.com/kernel/common):
-  the USB accessory function (`android_f_accessory.c`) and its hooks.
+  the USB accessory function (`android_f_accessory.c`) and its hooks, the uevents
+  of `xt_IDLETIMER`, the CPU time of the uids (`cpufreq_times.c`).
+- **Sam Johnston** and **Jan Engelhardt**
+  ([xtables-addons](https://inai.de/projects/xtables-addons/)): the `xt_quota2`
+  match, in the version of the Android Common Kernel.
 - **LineageOS** ([kernel configs](https://github.com/LineageOS/android_kernel_mainline_configs))
   and the **Android Open Source Project**: the configuration fragments used for
   the Android build.

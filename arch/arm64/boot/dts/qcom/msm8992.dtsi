@@ -15,6 +15,32 @@
 	compatible = "qcom,gcc-msm8992";
 };
 
+&gpu {
+	compatible = "qcom,adreno-418.0", "qcom,adreno";
+};
+
+/* The power levels of the vendor kernel */
+&gpu_opp_table {
+	/delete-node/ opp-400000000;
+	/delete-node/ opp-150000000;
+
+	opp-490000000 {
+		opp-hz = /bits/ 64 <490000000>;
+	};
+
+	opp-450000000 {
+		opp-hz = /bits/ 64 <450000000>;
+	};
+
+	opp-367000000 {
+		opp-hz = /bits/ 64 <367000000>;
+	};
+
+	opp-180000000 {
+		opp-hz = /bits/ 64 <180000000>;
+	};
+};
+
 &mmcc {
 	compatible = "qcom,mmcc-msm8992";
 
@@ -25,16 +51,96 @@
 			       <800000000>;
 };
 
+/* 1 MiB: half for the graphics, half for the video codec */
+/delete-node/ &gmu_sram;
+/delete-node/ &venus_sram;
+
 &ocmem {
 	reg = <0xfdd00000 0x2000>, <0xfec00000 0x100000>;
+	ranges = <0 0xfec00000 0x100000>;
 
-	gmu-sram@0 {
+	gmu_sram: gmu-sram@0 {
 		reg = <0x0 0x80000>;
+	};
+
+	venus_sram: venus-sram@80000 {
+		reg = <0x80000 0x80000>;
 	};
 };
 
 &rpmcc {
 	compatible = "qcom,rpmcc-msm8992", "qcom,rpmcc";
+};
+
+&soc {
+	/* The only PCIe controller, on the pins that PCIe 1 has on the MSM8994 */
+	pcie0: pcie@fc520000 {
+		compatible = "qcom,pcie-msm8994";
+		reg = <0xfc520000 0x2000>,
+		      <0xff000000 0xf1d>,
+		      <0xff000f20 0xa8>,
+		      <0xff100000 0x2000>;
+		reg-names = "parf", "dbi", "elbi", "config";
+		device_type = "pci";
+		linux,pci-domain = <0>;
+		bus-range = <0x00 0xff>;
+		num-lanes = <1>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges = <0x01000000 0x0 0x00000000 0xff200000 0x0 0x00100000>,
+			 <0x02000000 0x0 0xff300000 0xff300000 0x0 0x00d00000>;
+		interrupts = <GIC_SPI 243 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "msi";
+		#interrupt-cells = <1>;
+		interrupt-map-mask = <0 0 0 0x7>;
+		interrupt-map = <0 0 0 1 &intc GIC_SPI 244 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 2 &intc GIC_SPI 245 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 3 &intc GIC_SPI 247 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 4 &intc GIC_SPI 248 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&gcc GCC_PCIE_0_CFG_AHB_CLK>,
+			 <&gcc GCC_PCIE_0_MSTR_AXI_CLK>,
+			 <&gcc GCC_PCIE_0_SLV_AXI_CLK>,
+			 <&gcc GCC_PCIE_0_AUX_CLK>;
+		clock-names = "iface", "master_bus", "slave_bus", "aux";
+		assigned-clocks = <&gcc GCC_PCIE_0_AUX_CLK>;
+		assigned-clock-rates = <1011000>;
+		resets = <&gcc PCIE_0_RESET>;
+		reset-names = "core";
+		power-domains = <&gcc PCIE_0_GDSC>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pcie1_default>;
+		status = "disabled";
+
+		pcie0_port: pcie@0 {
+			device_type = "pci";
+			reg = <0x0 0x0 0x0 0x0 0x0>;
+			bus-range = <0x01 0xff>;
+			#address-cells = <3>;
+			#size-cells = <2>;
+			ranges;
+			phys = <&pcie0_phy>;
+		};
+	};
+
+	pcie0_phy: phy@fc526000 {
+		compatible = "qcom,msm8994-qmp-pcie-phy";
+		reg = <0xfc526000 0x1000>;
+		clocks = <&gcc GCC_PCIE_0_CFG_AHB_CLK>,
+			 <&rpmcc RPM_SMD_LN_BB_CLK>,
+			 <&gcc PCIE_0_PHY_LDO>,
+			 <&gcc GCC_PCIE_0_PIPE_CLK>;
+		clock-names = "cfg_ahb",
+			      "ref",
+			      "ldo",
+			      "pipe";
+		clock-output-names = "pcie_0_pipe_clk";
+		#clock-cells = <0>;
+		#phy-cells = <0>;
+		power-domains = <&gcc PCIE_0_GDSC>;
+		resets = <&gcc PCIE_PHY_0_PHY_RESET>, <&gcc PCIE_PHY_0_RESET>;
+		reset-names = "phy", "common";
+		status = "disabled";
+	};
 };
 
 &timer {
@@ -88,4 +194,348 @@
 	      <0xfd996500 0x280>,
 	      <0xfd994780 0x30>;
 	reg-names = "dsi_pll", "dsi_phy", "dsi_phy_regulator";
+};
+
+/delete-node/ &apc0_cpr_quot1;
+/delete-node/ &apc0_cpr_quot2;
+/delete-node/ &apc0_cpr_quot3;
+/delete-node/ &apc0_cpr_init_voltage1;
+/delete-node/ &apc0_cpr_init_voltage2;
+/delete-node/ &apc0_cpr_init_voltage3;
+/delete-node/ &apc0_cpr_ring_osc;
+/delete-node/ &apc1_cpr_quot1;
+/delete-node/ &apc1_cpr_quot2;
+/delete-node/ &apc1_cpr_quot3;
+/delete-node/ &apc1_cpr_init_voltage1;
+/delete-node/ &apc1_cpr_init_voltage2;
+/delete-node/ &apc1_cpr_init_voltage3;
+/delete-node/ &apc1_cpr_ring_osc;
+
+&qfprom {
+	a53_speed_bin: a53-speed-bin@b7,0 {
+		reg = <0xb7 0x1>;
+		bits = <0 2>;
+	};
+
+	cpr_fuse_revision: cpr-fuse-revision@44c,2 {
+		reg = <0x44c 0x1>;
+		bits = <2 3>;
+	};
+
+	apc0_cpr_quot3: apc0-cpr-quot3@457,7 {
+		reg = <0x457 0x2>;
+		bits = <7 8>;
+	};
+
+	apc0_cpr_quot2: apc0-cpr-quot2@458,7 {
+		reg = <0x458 0x2>;
+		bits = <7 8>;
+	};
+
+	apc0_cpr_quot1: apc0-cpr-quot1@459,7 {
+		reg = <0x459 0x2>;
+		bits = <7 8>;
+	};
+
+	apc0_cpr_quot4: apc0-cpr-quot4@45a,7 {
+		reg = <0x45a 0x2>;
+		bits = <7 8>;
+	};
+
+	apc0_cpr_ring_osc3: apc0-cpr-ring-osc3@45b,7 {
+		reg = <0x45b 0x2>;
+		bits = <7 3>;
+	};
+
+	apc0_cpr_ring_osc1: apc0-cpr-ring-osc1@45c,2 {
+		reg = <0x45c 0x1>;
+		bits = <2 3>;
+	};
+
+	apc0_cpr_ring_osc4: apc0-cpr-ring-osc4@45c,5 {
+		reg = <0x45c 0x1>;
+		bits = <5 3>;
+	};
+
+	apc0_cpr_init_voltage3: apc0-cpr-init-voltage3@45d,0 {
+		reg = <0x45d 0x1>;
+		bits = <0 6>;
+	};
+
+	apc0_cpr_init_voltage1: apc0-cpr-init-voltage1@45d,6 {
+		reg = <0x45d 0x2>;
+		bits = <6 6>;
+	};
+
+	apc0_cpr_init_voltage4: apc0-cpr-init-voltage4@45e,4 {
+		reg = <0x45e 0x2>;
+		bits = <4 6>;
+	};
+
+	apc1_cpr_quot2: apc1-cpr-quot2@461,1 {
+		reg = <0x461 0x2>;
+		bits = <1 8>;
+	};
+
+	apc1_cpr_quot1: apc1-cpr-quot1@462,1 {
+		reg = <0x462 0x2>;
+		bits = <1 8>;
+	};
+
+	apc1_cpr_quot3: apc1-cpr-quot3@463,1 {
+		reg = <0x463 0x2>;
+		bits = <1 8>;
+	};
+
+	apc1_cpr_ring_osc2: apc1-cpr-ring-osc2@464,1 {
+		reg = <0x464 0x1>;
+		bits = <1 3>;
+	};
+
+	apc1_cpr_ring_osc1: apc1-cpr-ring-osc1@464,4 {
+		reg = <0x464 0x1>;
+		bits = <4 3>;
+	};
+
+	apc1_cpr_ring_osc3: apc1-cpr-ring-osc3@464,7 {
+		reg = <0x464 0x2>;
+		bits = <7 3>;
+	};
+
+	apc1_cpr_init_voltage2: apc1-cpr-init-voltage2@465,2 {
+		reg = <0x465 0x1>;
+		bits = <2 6>;
+	};
+
+	apc1_cpr_init_voltage1: apc1-cpr-init-voltage1@466,0 {
+		reg = <0x466 0x1>;
+		bits = <0 6>;
+	};
+
+	apc1_cpr_init_voltage3: apc1-cpr-init-voltage3@466,6 {
+		reg = <0x466 0x2>;
+		bits = <6 6>;
+	};
+};
+
+/*
+ * The Cortex-A53 rail has a CPU frequency in its lowest fuse corner here, the
+ * Cortex-A57 rail has not. The limits are the ones of the vendor kernel for
+ * every corner, with the 0.7 V where it stops.
+ */
+&apc0_cpr {
+	compatible = "qcom,msm8992-apc0-cpr", "qcom,cpr";
+	nvmem-cells = <&cpr_fuse_revision>, <&a53_speed_bin>,
+		      <&apc0_cpr_init_voltage1>, <&apc0_cpr_init_voltage1>,
+		      <&apc0_cpr_init_voltage3>, <&apc0_cpr_init_voltage4>,
+		      <&apc0_cpr_quot1>, <&apc0_cpr_quot2>,
+		      <&apc0_cpr_quot3>, <&apc0_cpr_quot4>,
+		      <&apc0_cpr_ring_osc1>, <&apc0_cpr_ring_osc1>,
+		      <&apc0_cpr_ring_osc3>, <&apc0_cpr_ring_osc4>;
+	nvmem-cell-names = "cpr_fuse_revision", "cpr_speed_bin",
+			   "cpr_init_voltage1", "cpr_init_voltage2",
+			   "cpr_init_voltage3", "cpr_init_voltage4",
+			   "cpr_quotient1", "cpr_quotient2",
+			   "cpr_quotient3", "cpr_quotient4",
+			   "cpr_ring_osc1", "cpr_ring_osc2",
+			   "cpr_ring_osc3", "cpr_ring_osc4";
+};
+
+&apc1_cpr {
+	compatible = "qcom,msm8992-apc1-cpr", "qcom,cpr";
+	nvmem-cells = <&cpr_fuse_revision>,
+		      <&apc1_cpr_init_voltage1>, <&apc1_cpr_init_voltage2>,
+		      <&apc1_cpr_init_voltage3>,
+		      <&apc1_cpr_quot1>, <&apc1_cpr_quot2>, <&apc1_cpr_quot3>,
+		      <&apc1_cpr_ring_osc1>, <&apc1_cpr_ring_osc2>,
+		      <&apc1_cpr_ring_osc3>;
+	nvmem-cell-names = "cpr_fuse_revision",
+			   "cpr_init_voltage1", "cpr_init_voltage2",
+			   "cpr_init_voltage3",
+			   "cpr_quotient1", "cpr_quotient2", "cpr_quotient3",
+			   "cpr_ring_osc1", "cpr_ring_osc2",
+			   "cpr_ring_osc3";
+};
+
+/delete-node/ &apc0_cpr_opp10;
+
+&apc0_cpr_opp1 {
+	qcom,opp-fuse-level = <1>;
+	qcom,opp-voltage-limits-microvolt = <700000 800000>;
+};
+
+&apc0_cpr_opp2 {
+	qcom,opp-fuse-level = <2>;
+	qcom,opp-voltage-limits-microvolt = <700000 900000>;
+};
+
+&apc0_cpr_opp3 {
+	qcom,opp-fuse-level = <2>;
+	qcom,opp-voltage-limits-microvolt = <735000 900000>;
+};
+
+&apc0_cpr_opp4 {
+	qcom,opp-fuse-level = <3>;
+	qcom,opp-voltage-limits-microvolt = <800000 1000000>;
+};
+
+&apc0_cpr_opp5 {
+	qcom,opp-fuse-level = <3>;
+	qcom,opp-voltage-limits-microvolt = <835000 1000000>;
+};
+
+&apc0_cpr_opp6 {
+	qcom,opp-fuse-level = <4>;
+	qcom,opp-voltage-limits-microvolt = <850000 1115000>;
+};
+
+&apc0_cpr_opp7 {
+	qcom,opp-fuse-level = <4>;
+	qcom,opp-voltage-limits-microvolt = <875000 1115000>;
+};
+
+&apc0_cpr_opp8 {
+	qcom,opp-fuse-level = <4>;
+	qcom,opp-voltage-limits-microvolt = <950000 1180000>;
+};
+
+&apc0_cpr_opp9 {
+	qcom,opp-fuse-level = <4>;
+	qcom,opp-voltage-limits-microvolt = <1000000 1180000>;
+};
+
+&apc1_cpr_opp1 {
+	qcom,opp-voltage-limits-microvolt = <735000 900000>;
+};
+
+&apc1_cpr_opp2 {
+	qcom,opp-voltage-limits-microvolt = <735000 900000>;
+};
+
+&apc1_cpr_opp3 {
+	qcom,opp-voltage-limits-microvolt = <735000 900000>;
+};
+
+&apc1_cpr_opp4 {
+	qcom,opp-voltage-limits-microvolt = <745000 1000000>;
+};
+
+&apc1_cpr_opp5 {
+	qcom,opp-voltage-limits-microvolt = <770000 1000000>;
+};
+
+&apc1_cpr_opp6 {
+	qcom,opp-voltage-limits-microvolt = <785000 1000000>;
+};
+
+&apc1_cpr_opp7 {
+	qcom,opp-voltage-limits-microvolt = <850000 1115000>;
+};
+
+&apc1_cpr_opp8 {
+	qcom,opp-voltage-limits-microvolt = <860000 1115000>;
+};
+
+&apc1_cpr_opp9 {
+	qcom,opp-voltage-limits-microvolt = <880000 1115000>;
+};
+
+&apc1_cpr_opp10 {
+	qcom,opp-voltage-limits-microvolt = <900000 1115000>;
+};
+
+&apc1_cpr_opp11 {
+	qcom,opp-voltage-limits-microvolt = <920000 1115000>;
+};
+
+&apc1_cpr_opp12 {
+	qcom,opp-voltage-limits-microvolt = <935000 1115000>;
+};
+
+&apc1_cpr_opp13 {
+	qcom,opp-voltage-limits-microvolt = <1000000 1180000>;
+};
+
+&cpucc {
+	compatible = "qcom,msm8992-cpucc";
+};
+
+/* The sensors 6, 8 and 15 are not there, and their fuses have moved up */
+&tsens {
+	compatible = "qcom,msm8992-tsens", "qcom,tsens-v1";
+	nvmem-cells = <&tsens_mode>,
+		      <&tsens_base1>, <&tsens_base2>,
+		      <&tsens_s0>, <&tsens_s0>,
+		      <&tsens_s1>, <&tsens_s1>,
+		      <&tsens_s2>, <&tsens_s2>,
+		      <&tsens_s3>, <&tsens_s3>,
+		      <&tsens_s4>, <&tsens_s4>,
+		      <&tsens_s5>, <&tsens_s5>,
+		      <&tsens_s6>, <&tsens_s6>,
+		      <&tsens_s7>, <&tsens_s7>,
+		      <&tsens_s8>, <&tsens_s8>,
+		      <&tsens_s9>, <&tsens_s9>,
+		      <&tsens_s10>, <&tsens_s10>,
+		      <&tsens_s11>, <&tsens_s11>,
+		      <&tsens_s12>, <&tsens_s12>;
+	nvmem-cell-names = "mode",
+			   "base1", "base2",
+			   "s0_p1", "s0_p2",
+			   "s1_p1", "s1_p2",
+			   "s2_p1", "s2_p2",
+			   "s3_p1", "s3_p2",
+			   "s4_p1", "s4_p2",
+			   "s5_p1", "s5_p2",
+			   "s7_p1", "s7_p2",
+			   "s9_p1", "s9_p2",
+			   "s10_p1", "s10_p2",
+			   "s11_p1", "s11_p2",
+			   "s12_p1", "s12_p2",
+			   "s13_p1", "s13_p2",
+			   "s14_p1", "s14_p2";
+	#qcom,sensors = <13>;
+};
+
+/* TLMM 53 and 54 have the SPI on function 2, which is PCIe 0 on the MSM8994 */
+&blsp2_spi10_default {
+	default-pins {
+		pins = "gpio55";
+	};
+
+	data-pins {
+		pins = "gpio53", "gpio54";
+		function = "pci_e0";
+		drive-strength = <10>;
+		bias-pull-down;
+	};
+};
+
+/* Two cores in place of three */
+&venus {
+	compatible = "qcom,msm8992-venus";
+	clocks = <&mmcc VENUS0_VCODEC0_CLK>,
+		 <&mmcc VENUS0_AHB_CLK>,
+		 <&mmcc VENUS0_AXI_CLK>,
+		 <&mmcc VENUS0_OCMEMNOC_CLK>,
+		 <&mmcc VENUS0_CORE0_VCODEC_CLK>,
+		 <&mmcc VENUS0_CORE1_VCODEC_CLK>;
+	clock-names = "core",
+		      "iface",
+		      "bus",
+		      "ocmem",
+		      "vcodec0_core",
+		      "vcodec1_core";
+	power-domains = <&mmcc VENUS_GDSC>,
+			<&mmcc VENUS_CORE0_GDSC>,
+			<&mmcc VENUS_CORE1_GDSC>,
+			<&rpmpd MSM8994_VDDCX>;
+	power-domain-names = "venus", "vcodec0", "vcodec1", "cx";
+};
+
+&venus_opp_table {
+	/delete-node/ opp-240000000;
+};
+
+&vfe_iommu {
+	compatible = "qcom,msm8992-vfe-iommu";
 };

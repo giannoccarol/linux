@@ -28,6 +28,9 @@
 #include <linux/kobject.h>
 #include <linux/workqueue.h>
 #include <linux/sysfs.h>
+#include <linux/suspend.h>
+#include <net/inet_sock.h>
+#include <net/sock.h>
 
 struct idletimer_tg {
 	struct list_head entry;
@@ -40,12 +43,76 @@ struct idletimer_tg {
 
 	unsigned int refcnt;
 	u8 timer_type;
+
+	/* Only for timers that send uevents, under timestamp_lock */
+	bool send_nl_msg;
+	bool active;
+	bool work_pending;
+	bool suspend_time_valid;
+	unsigned int timeout;
+	uid_t uid;
+	struct timespec64 delayed_timer_trigger;
+	struct timespec64 last_modified_timer;
+	struct timespec64 last_suspend_time;
+	struct notifier_block pm_nb;
 };
 
 static LIST_HEAD(idletimer_tg_list);
 static DEFINE_MUTEX(list_mutex);
+static DEFINE_SPINLOCK(timestamp_lock);
 
 static struct kobject *idletimer_tg_kobj;
+
+/*
+ * State of the timer when the work runs, and since when. If packets came back
+ * before the end of the activity was told, tell that one first.
+ */
+static bool idletimer_check_state(struct idletimer_tg *timer,
+				  struct timespec64 *ts)
+{
+	const struct timespec64 timeout = { .tv_sec = timer->timeout };
+	bool state;
+
+	spin_lock_bh(&timestamp_lock);
+	timer->work_pending = false;
+	if (timer->delayed_timer_trigger.tv_sec) {
+		state = false;
+		*ts = timespec64_add(timer->delayed_timer_trigger, timeout);
+		timer->delayed_timer_trigger.tv_sec = 0;
+		timer->work_pending = true;
+		schedule_work(&timer->work);
+	} else if (ts->tv_sec - timer->last_modified_timer.tv_sec > timer->timeout) {
+		state = false;
+		*ts = timespec64_add(timer->last_modified_timer, timeout);
+	} else {
+		state = timer->active;
+	}
+	spin_unlock_bh(&timestamp_lock);
+
+	return state;
+}
+
+/* Android follows the activity of its networks with these uevents */
+static void idletimer_send_uevent(struct idletimer_tg *timer)
+{
+	struct timespec64 ts = ktime_to_timespec64(ktime_get_boottime());
+	char iface[sizeof("INTERFACE=") + MAX_IDLETIMER_LABEL_SIZE];
+	char state[sizeof("STATE=inactive")];
+	char time[sizeof("TIME_NS=") + 20];
+	char uid[sizeof("UID=") + 10];
+	char *envp[] = { iface, state, time, uid, NULL };
+	bool active = idletimer_check_state(timer, &ts);
+
+	snprintf(iface, sizeof(iface), "INTERFACE=%s", timer->attr.attr.name);
+	snprintf(state, sizeof(state), "STATE=%s", active ? "active" : "inactive");
+	snprintf(time, sizeof(time), "TIME_NS=%llu", timespec64_to_ns(&ts));
+	if (active)
+		snprintf(uid, sizeof(uid), "UID=%u", timer->uid);
+	else
+		snprintf(uid, sizeof(uid), "UID=");
+
+	kobject_uevent_env(idletimer_tg_kobj, KOBJ_CHANGE, envp);
+}
 
 static
 struct idletimer_tg *__idletimer_tg_find_by_label(const char *label)
@@ -96,13 +163,88 @@ static void idletimer_tg_work(struct work_struct *work)
 						  work);
 
 	sysfs_notify(idletimer_tg_kobj, NULL, timer->attr.attr.name);
+
+	if (timer->send_nl_msg)
+		idletimer_send_uevent(timer);
 }
 
 static void idletimer_tg_expired(struct timer_list *t)
 {
 	struct idletimer_tg *timer = timer_container_of(timer, t, timer);
 
+	spin_lock_bh(&timestamp_lock);
+	timer->active = false;
+	timer->work_pending = true;
 	schedule_work(&timer->work);
+	spin_unlock_bh(&timestamp_lock);
+}
+
+/* A packet went by on a timer that sends uevents */
+static void idletimer_reset(struct idletimer_tg *timer, unsigned int timeout,
+			    struct sk_buff *skb)
+{
+	unsigned long now = jiffies;
+
+	spin_lock_bh(&timestamp_lock);
+	if (!timer->active || time_before(timer->timer.expires, now)) {
+		struct sock *sk = skb ? skb_to_full_sk(skb) : NULL;
+
+		/* The uid that woke the radio up */
+		if (sk)
+			timer->uid = from_kuid_munged(&init_user_ns, sk_uid(sk));
+
+		/* The end of the last activity has not been told yet */
+		if (timer->work_pending) {
+			timer->delayed_timer_trigger = timer->last_modified_timer;
+		} else {
+			timer->work_pending = true;
+			schedule_work(&timer->work);
+		}
+	}
+	timer->active = true;
+	timer->last_modified_timer = ktime_to_timespec64(ktime_get_boottime());
+	mod_timer(&timer->timer, secs_to_jiffies(timeout) + now);
+	spin_unlock_bh(&timestamp_lock);
+}
+
+/* The time spent asleep counts as idle, but jiffies stand still in suspend */
+static int idletimer_pm_notify(struct notifier_block *nb, unsigned long event,
+			       void *unused)
+{
+	struct idletimer_tg *timer = container_of(nb, struct idletimer_tg, pm_nb);
+	unsigned long slept, now = jiffies;
+	struct timespec64 ts;
+
+	switch (event) {
+	case PM_SUSPEND_PREPARE:
+		timer->last_suspend_time = ktime_to_timespec64(ktime_get_boottime());
+		timer->suspend_time_valid = true;
+		break;
+	case PM_POST_SUSPEND:
+		if (!timer->suspend_time_valid)
+			break;
+		timer->suspend_time_valid = false;
+
+		spin_lock_bh(&timestamp_lock);
+		if (timer->active && time_after(timer->timer.expires, now)) {
+			ts = ktime_to_timespec64(ktime_get_boottime());
+			ts = timespec64_sub(ts, timer->last_suspend_time);
+			slept = timespec64_to_jiffies(&ts);
+			if (time_after(timer->timer.expires, now + slept)) {
+				mod_timer_pending(&timer->timer,
+						  timer->timer.expires - slept);
+			} else {
+				timer_delete(&timer->timer);
+				timer->active = false;
+				timer->work_pending = true;
+				schedule_work(&timer->work);
+			}
+		}
+		spin_unlock_bh(&timestamp_lock);
+		break;
+	}
+
+	return NOTIFY_DONE;
 }
 
 static void idletimer_tg_alarmproc(struct alarm *alarm, ktime_t now)
@@ -196,7 +338,7 @@ static int idletimer_tg_create_v1(struct idletimer_tg_info_v1 *info)
 {
 	int ret;
 
-	info->timer = kmalloc_obj(*info->timer);
+	info->timer = kzalloc_obj(*info->timer);
 	if (!info->timer) {
 		ret = -ENOMEM;
 		goto out;
@@ -227,6 +369,10 @@ static int idletimer_tg_create_v1(struct idletimer_tg_info_v1 *info)
 	list_add(&info->timer->entry, &idletimer_tg_list);
 	info->timer->timer_type = info->timer_type;
 	info->timer->refcnt = 1;
+	info->timer->send_nl_msg = info->send_nl_msg;
+	info->timer->active = true;
+	info->timer->timeout = info->timeout;
+	info->timer->last_modified_timer = ktime_to_timespec64(ktime_get_boottime());
 
 	INIT_WORK(&info->timer->work, idletimer_tg_work);
 
@@ -239,6 +385,11 @@ static int idletimer_tg_create_v1(struct idletimer_tg_info_v1 *info)
 		timer_setup(&info->timer->timer, idletimer_tg_expired, 0);
 		mod_timer(&info->timer->timer,
 				secs_to_jiffies(info->timeout) + jiffies);
+	}
+
+	if (info->timer->send_nl_msg) {
+		info->timer->pm_nb.notifier_call = idletimer_pm_notify;
+		register_pm_notifier(&info->timer->pm_nb);
 	}
 
 	return 0;
@@ -275,6 +426,8 @@ static unsigned int idletimer_tg_target_v1(struct sk_buff *skb,
 
 	if (info->timer->timer_type & XT_IDLETIMER_ALARM) {
 		idletimer_start_alarm_sec(info->timer, info->timeout);
+	} else if (info->timer->send_nl_msg) {
+		idletimer_reset(info->timer, info->timeout, skb);
 	} else {
 		mod_timer(&info->timer->timer,
 				secs_to_jiffies(info->timeout) + jiffies);
@@ -341,9 +494,6 @@ static int idletimer_tg_checkentry_v1(const struct xt_tgchk_param *par)
 	struct idletimer_tg_info_v1 *info = par->targinfo;
 	int ret;
 
-	if (info->send_nl_msg)
-		return -EOPNOTSUPP;
-
 	ret = idletimer_tg_helper((struct idletimer_tg_info *)info);
 	if(ret < 0)
 		return -EINVAL;
@@ -351,11 +501,16 @@ static int idletimer_tg_checkentry_v1(const struct xt_tgchk_param *par)
 	if (info->timer_type > XT_IDLETIMER_ALARM)
 		return -EINVAL;
 
+	/* The uevents need the time of the last packet */
+	if (info->send_nl_msg > 1 || (info->send_nl_msg && info->timer_type))
+		return -EOPNOTSUPP;
+
 	mutex_lock(&list_mutex);
 
 	info->timer = __idletimer_tg_find_by_label(info->label);
 	if (info->timer) {
-		if (info->timer->timer_type != info->timer_type) {
+		if (info->timer->timer_type != info->timer_type ||
+		    info->timer->send_nl_msg != info->send_nl_msg) {
 			mutex_unlock(&list_mutex);
 			pr_info_ratelimited("Adding/Replacing rule with same label and different timer type is not allowed\n");
 			return -EINVAL;
@@ -369,6 +524,8 @@ static int idletimer_tg_checkentry_v1(const struct xt_tgchk_param *par)
 
 			if (ktimespec.tv_sec > 0)
 				idletimer_start_alarm_ktime(info->timer, tout);
+		} else if (info->send_nl_msg) {
+			idletimer_reset(info->timer, info->timeout, NULL);
 		} else {
 				mod_timer(&info->timer->timer,
 					secs_to_jiffies(info->timeout) + jiffies);
@@ -420,6 +577,8 @@ static void idletimer_tg_destroy_v1(const struct xt_tgdtor_param *par)
 	list_del(&info->timer->entry);
 	mutex_unlock(&list_mutex);
 
+	if (info->timer->send_nl_msg)
+		unregister_pm_notifier(&info->timer->pm_nb);
 	if (info->timer->timer_type & XT_IDLETIMER_ALARM) {
 		alarm_cancel(&info->timer->alarm);
 	} else {

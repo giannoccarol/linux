@@ -122,6 +122,10 @@
 #define UC120_VDM_BUSY_TRIES		10
 #define UC120_HARD_RESETS		3
 
+/* A source that resets this often in this time is taken without USB PD */
+#define UC120_SINK_RESETS		2
+#define UC120_SINK_RESETS_MS		10000
+
 static bool pd = true;
 module_param(pd, bool, 0644);
 MODULE_PARM_DESC(pd, "USB PD, as source and as sink");
@@ -220,6 +224,9 @@ struct uc120 {
 	unsigned int rx_head, rx_tail;
 	int tx_code;			/* -1: not sent yet */
 	unsigned int tx_id;
+
+	unsigned int sink_resets;	/* Hard resets of the source */
+	unsigned long sink_reset;
 	bool messages;			/* PD messages get an answer */
 	bool swapping;			/* The CC changes are ours */
 	bool swap_failed;
@@ -1036,8 +1043,15 @@ static void uc120_request(struct uc120 *uc, const struct pd_message *caps)
 			break;
 		msleep(100);
 	}
-	if (ret <= 0 || !uc120_is_ctrl(&msg, PD_CTRL_ACCEPT)) {
-		dev_info(&uc->spi->dev, "USB PD request %08x not accepted (%d)\n", rdo, ret);
+	if (ret <= 0) {
+		dev_info(&uc->spi->dev, "USB PD request %08x not answered (%d)\n", rdo, ret);
+		return;
+	}
+	if (!uc120_is_ctrl(&msg, PD_CTRL_ACCEPT)) {
+		dev_info(&uc->spi->dev, "USB PD request %08x not accepted (%04x)\n", rdo,
+			 le16_to_cpu(msg.header));
+		/* A soft reset wants an answer, or a hard one follows */
+		uc120_handle_message(uc, &msg);
 		return;
 	}
 	ret = uc120_wait_ctrl(uc, PD_CTRL_PS_RDY, 600);
@@ -1279,6 +1293,13 @@ static void uc120_attach(struct uc120 *uc, enum typec_role pwr_role,
 	uc120_register_partner(uc, accessory);
 }
 
+/* The source keeps sending hard resets instead of making a contract */
+static bool uc120_sink_reset_loop(struct uc120 *uc)
+{
+	return uc->sink_resets >= UC120_SINK_RESETS &&
+	       time_before(jiffies, uc->sink_reset + msecs_to_jiffies(UC120_SINK_RESETS_MS));
+}
+
 static void uc120_attach_sink(struct uc120 *uc, bool vconn)
 {
 	uc120_attach(uc, TYPEC_SINK, TYPEC_ACCESSORY_NONE);
@@ -1291,8 +1312,19 @@ static void uc120_attach_sink(struct uc120 *uc, bool vconn)
 	if (!pd || !uc->pd)
 		return;
 
+	if (uc120_sink_reset_loop(uc)) {
+		dev_info(&uc->spi->dev, "no USB PD with a source that keeps resetting\n");
+		return;
+	}
+
 	/* The FPGA lets go of the source when this comes at once */
 	msleep(UC120_CC_DEBOUNCE_MS);
+	/*
+	 * It has not acknowledged the messages of the meantime. The source sends
+	 * them again, and takes an answer to the old ones for an error.
+	 */
+	uc120_poll(uc);
+	uc120_clear_rx(uc);
 	uc120_update_ctrl(uc, 0, UC120_CTRL_PD_EN);
 	uc->messages = true;
 }
@@ -1359,6 +1391,11 @@ static void uc120_hard_reset(struct uc120 *uc)
 		return;
 	}
 
+	if (time_after(jiffies, uc->sink_reset + msecs_to_jiffies(UC120_SINK_RESETS_MS)))
+		uc->sink_resets = 0;
+	uc->sink_resets++;
+	uc->sink_reset = jiffies;
+
 	/* The source takes VBUS away for a while and starts over */
 	uc120_leave_dp(uc);
 	uc120_set_lanes(uc, UC120_LANES_USB);
@@ -1368,6 +1405,10 @@ static void uc120_hard_reset(struct uc120 *uc)
 	uc->contract_ua = -1;
 	uc->tx_id = 0;
 	uc120_clear_rx(uc);
+	if (uc120_sink_reset_loop(uc)) {
+		uc120_update_ctrl(uc, UC120_CTRL_PD_EN, 0);
+		uc->messages = false;
+	}
 	typec_set_pwr_opmode(uc->port, uc120_opmode(uc->rp));
 	uc120_update_current(uc);
 }

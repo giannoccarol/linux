@@ -7,7 +7,7 @@ Lumia 950 XL, MSM8994. It is a fork of
 documentation is in [README](../README).
 
 Work in progress: Android boots on it with display, touch, GPU, Wi-Fi, CPU
-scaling, audio, sensors, vibration, charging, hardware video decoding and
+scaling, audio, sensors, vibration, USB-C and Qi charging, hardware video decoding and
 encoding, double tap to wake, NFC, the microSD card and the two cameras. The
 modem starts and the GPS gets a fix. System suspend works and the Wi-Fi stays
 connected meanwhile. It needs `CONFIG_PCIEPORTBUS=y`: without the port driver
@@ -41,7 +41,7 @@ the Lumia and its device tree unless a line says otherwise.
 | Storage | `de680c11945` `70537adec16` | bus and supply votes of the SD controllers (without them the eMMC read at a third of its speed), HS400 for the eMMC | bus levels of the 3.10 kernel |
 | Speed | `1420917964b` `6061687fc7b` | LSE atomics optional again, boot parameters built into the kernel | |
 | Restart | `dcbe0cc819e` | no deadlock in the emergency remount, which kept a restart waiting for minutes | |
-| Charging and battery | `38b650e9c3d` `7a2a1d09381` `73ba4fc798c` | USB-C current from the UC120, temperature limits, battery gauge ready in 0.25 s instead of 20 | UC120, charger and gauge drivers of Android4Lumia950 |
+| Charging and battery | `38b650e9c3d` `7a2a1d09381` `73ba4fc798c` `62b3dc957bc` `d7c89cb02f0` `b9705340231` | USB-C current from the UC120, temperature limits, battery gauge ready in 0.25 s instead of 20; Qi charging, seen by Android and with its own current limit; the contract with USB Power Delivery ports and chargers | UC120, charger and gauge drivers of Android4Lumia950; the Qi settings are those of the Qualcomm 3.10 charger driver, with the limit from the device tree of sonic011gamer (Android4Lumia950) |
 | Display | `ddb3f7bc8a3` `d0d32bd1f8c` `4c0864582cc` `e3e207fb196` `8cc57f7bedd` `2810c369427` `d06f66859e3` | brightness range, link speed, end of a frame, low power mode for the always-on display, 50 ms less to switch the display on | panel driver of sonic011gamer |
 | Sensors and vibration | `22f29935a1c` `dcc0949ee42` | power of the sensors, drive and brake of the motor | haptics driver of davigamer987 |
 | NFC | `1032dec49b8` `50d38a11948` | `/dev/pn54x` for the PN547 | the interface is the one of the NXP `nq-nci` and `pn54x` drivers |

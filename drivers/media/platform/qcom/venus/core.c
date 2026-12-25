@@ -680,15 +680,28 @@ static __maybe_unused int venus_runtime_resume(struct device *dev)
 
 	ret = icc_set_bw(core->cpucfg_path, kbps_to_icc(1000), 0);
 	if (ret)
-		return ret;
+		goto err_video_path;
 
 	if (pm_ops->core_power) {
 		ret = pm_ops->core_power(core, POWER_ON);
 		if (ret)
-			return ret;
+			goto err_cpucfg_path;
 	}
 
-	return hfi_core_resume(core, false);
+	ret = hfi_core_resume(core, false);
+	if (ret)
+		goto err_core_power;
+
+	return 0;
+
+err_core_power:
+	if (pm_ops->core_power)
+		pm_ops->core_power(core, POWER_OFF);
+err_cpucfg_path:
+	icc_set_bw(core->cpucfg_path, 0, 0);
+err_video_path:
+	icc_set_bw(core->video_path, 0, 0);
+	return ret;
 }
 
 static const struct dev_pm_ops venus_pm_ops = {

@@ -338,6 +338,7 @@ static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 	case CAMSS_8x16:
 	case CAMSS_8x39:
 	case CAMSS_8x53:
+	case CAMSS_8x92:
 	case CAMSS_8x94:
 		switch (sink_code) {
 		case MEDIA_BUS_FMT_YUYV8_1X16:
@@ -775,10 +776,11 @@ static void vfe_reset_output_maps(struct vfe_device *vfe)
 
 int vfe_reserve_wm(struct vfe_device *vfe, enum vfe_line_id line_id)
 {
+	unsigned int num = vfe->res->wm_num ?: ARRAY_SIZE(vfe->wm_output_map);
 	int ret = -EBUSY;
 	int i;
 
-	for (i = 0; i < ARRAY_SIZE(vfe->wm_output_map); i++) {
+	for (i = 0; i < num; i++) {
 		if (vfe->wm_output_map[i] == VFE_LINE_NONE) {
 			vfe->wm_output_map[i] = line_id;
 			ret = i;
@@ -1975,7 +1977,11 @@ int msm_vfe_subdev_init(struct camss *camss, struct vfe_device *vfe,
 		return PTR_ERR(vfe->base);
 	}
 
-	if (vfe->res->has_vbif) {
+	if (vfe->res->has_vbif && id > 0 && camss->vfe[0].vbif_base &&
+	    !strcmp(vfe->res->vbif_name, camss->vfe[0].res->vbif_name)) {
+		/* One bus interface for both */
+		vfe->vbif_base = camss->vfe[0].vbif_base;
+	} else if (vfe->res->has_vbif) {
 		vfe->vbif_base = devm_platform_ioremap_resource_byname(pdev,
 								       vfe->res->vbif_name);
 		if (IS_ERR(vfe->vbif_base)) {

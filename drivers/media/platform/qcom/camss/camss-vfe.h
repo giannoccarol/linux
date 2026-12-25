@@ -160,6 +160,8 @@ struct vfe_isr_ops {
 struct vfe_subdev_resources {
 	bool is_lite;
 	u8 line_num;
+	/* Image write masters to use, if fewer than MSM_VFE_IMAGE_MASTERS_NUM */
+	u8 wm_num;
 	bool has_pd;
 	char *pd_name;
 	bool has_vbif;
@@ -275,6 +277,7 @@ extern const struct camss_formats vfe_formats_rdi_845;
 extern const struct camss_formats vfe_formats_pix_845;
 
 extern const struct vfe_hw_ops vfe_ops_4_1;
+extern const struct vfe_hw_ops vfe_ops_4_4;
 extern const struct vfe_hw_ops vfe_ops_4_6;
 extern const struct vfe_hw_ops vfe_ops_4_7;
 extern const struct vfe_hw_ops vfe_ops_4_8;

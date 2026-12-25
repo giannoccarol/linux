@@ -172,7 +172,8 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 			       CAMSS_CSI_PHY_INTERRUPT_CLEARn(l));
 	}
 
-	if (csiphy->camss->res->version == CAMSS_8x94)
+	if (csiphy->camss->res->version == CAMSS_8x92 ||
+	    csiphy->camss->res->version == CAMSS_8x94)
 		csiphy_lanes_enable_20nm(csiphy, c, lane_mask);
 }
 

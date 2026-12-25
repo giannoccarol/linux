@@ -77,6 +77,8 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 			bool is_bonded_dsi, struct msm_dsi_phy *phy);
 int msm_dsi_host_power_off(struct mipi_dsi_host *host);
 bool msm_dsi_host_rest(struct mipi_dsi_host *host, bool rest);
+bool msm_dsi_host_end_frame(struct mipi_dsi_host *host,
+			    struct mipi_dsi_host *trigger);
 int msm_dsi_host_set_display_mode(struct mipi_dsi_host *host,
 				  const struct drm_display_mode *mode);
 enum drm_mode_status msm_dsi_host_check_dsc(struct mipi_dsi_host *host,

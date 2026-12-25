@@ -849,6 +849,16 @@ static void mdp5_crtc_atomic_begin(struct drm_crtc *crtc,
 	DBG("%s: begin", crtc->name);
 }
 
+/* The links count the lines: every frame has to find them at the top of it */
+static void mdp5_crtc_end_frame(struct drm_crtc *crtc)
+{
+	struct mdp5_pipeline *pipeline = mdp5_crtc_get_pipeline(crtc);
+	struct mdp5_kms *mdp5_kms = get_kms(crtc);
+
+	mdp5_intf_end_frame(mdp5_kms, pipeline->intf);
+	mdp5_intf_end_frame(mdp5_kms, pipeline->sintf);
+}
+
 static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 				   struct drm_atomic_commit *state)
 {
@@ -883,8 +893,10 @@ static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 	 * This is safe because no pp_done will happen before SW trigger
 	 * in command mode.
 	 */
-	if (mdp5_cstate->cmd_mode && crtc->state->active)
+	if (mdp5_cstate->cmd_mode && crtc->state->active) {
+		mdp5_crtc_end_frame(crtc);
 		request_pp_done_pending(crtc);
+	}
 
 	mdp5_crtc->flushed_mask = crtc_flush_all(crtc);
 
@@ -1305,6 +1317,7 @@ static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 		ret = mdp5_ctl_reset(mdp5_cstate->ctl, &mdp5_cstate->pipeline);
 		if (ret)
 			dev_err(dev->dev, "CTL reset failed: %d\n", ret);
+		mdp5_crtc_end_frame(crtc);
 
 		/* The display reset waits for the flip and the transfer */
 		if (atomic_fetch_andnot(PENDING_FLIP, &mdp5_crtc->pending) &

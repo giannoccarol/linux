@@ -8,6 +8,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/err.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/mfd/syscon.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
@@ -1579,6 +1580,30 @@ static int dsi_cmds2buf_tx(struct msm_dsi_host *msm_host,
 	return len;
 }
 
+/*
+ * The controller counts the lines of a frame. One that was cut short leaves it
+ * waiting for the rest: it would take the first lines of the next frame for
+ * them. From then on the panel shows every picture moved down and wrapped
+ * around, and the commands never find the gap between two frames that they wait
+ * for. Only a reset brings the controller back in step.
+ */
+static bool dsi_end_frame(struct msm_dsi_host *msm_host)
+{
+	u32 status;
+
+	/* What is left in the FIFO needs a moment to get out */
+	if (!read_poll_timeout(dsi_read, status,
+			       !(status & DSI_STATUS0_CMD_MODE_MDP_BUSY),
+			       20, 2000, false, msm_host, REG_DSI_STATUS0))
+		return false;
+
+	dev_warn_ratelimited(&msm_host->pdev->dev,
+			     "the last frame was not complete, resetting\n");
+	dsi_sw_reset(msm_host);
+
+	return true;
+}
+
 static void dsi_err_worker(struct work_struct *work)
 {
 	struct msm_dsi_host *msm_host =
@@ -2605,6 +2630,28 @@ unlock_ret:
 }
 
 /*
+ * To be called when no frame is running. @trigger is the host whose lock covers
+ * the commands of this one. Returns true if the last frame was not complete.
+ */
+bool msm_dsi_host_end_frame(struct mipi_dsi_host *host,
+			    struct mipi_dsi_host *trigger)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	if (!msm_host->enabled || msm_host->resting ||
+	    (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO))
+		return false;
+
+	if (!(dsi_read(msm_host, REG_DSI_STATUS0) &
+	      DSI_STATUS0_CMD_MODE_MDP_BUSY))
+		return false;
+
+	guard(mutex)(&to_msm_dsi_host(trigger)->cmd_mutex);
+
+	return dsi_end_frame(msm_host);
+}
+
+/*
  * With all lanes in LP-11 a panel in command mode does not notice that the
  * clocks of the link are gone. The controller keeps its registers for as long as
  * its power domain is on. Returns true if there was something to do.
@@ -2621,6 +2668,8 @@ bool msm_dsi_host_rest(struct mipi_dsi_host *host, bool rest)
 		return false;
 
 	if (rest) {
+		if (msm_host->enabled)
+			dsi_end_frame(msm_host);
 		cfg_hnd->ops->link_clk_disable(msm_host);
 		pm_runtime_put(&msm_host->pdev->dev);
 	} else {

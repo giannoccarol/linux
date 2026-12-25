@@ -339,6 +339,23 @@ static int get_dsi_id_from_intf(const struct mdp5_cfg_hw *hw_cfg, int intf_num)
 	return -EINVAL;
 }
 
+/* Returns true if the link was still waiting for the rest of a frame */
+bool mdp5_intf_end_frame(struct mdp5_kms *mdp5_kms, struct mdp5_interface *intf)
+{
+	struct msm_kms *kms = &mdp5_kms->base.base;
+	int id;
+
+	if (!intf || intf->type != INTF_DSI)
+		return false;
+
+	id = get_dsi_id_from_intf(mdp5_cfg_get_hw_config(mdp5_kms->cfg),
+				  intf->num);
+	if (id < 0 || id >= ARRAY_SIZE(kms->dsi) || !kms->dsi[id])
+		return false;
+
+	return msm_dsi_end_frame(kms->dsi[id]);
+}
+
 static int modeset_init_intf(struct mdp5_kms *mdp5_kms,
 			     struct mdp5_interface *intf)
 {

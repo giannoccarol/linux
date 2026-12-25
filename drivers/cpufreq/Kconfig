@@ -34,6 +34,16 @@ config CPU_FREQ_STAT
 
 	  If in doubt, say N.
 
+config CPU_FREQ_TIMES
+	bool "CPU time of the uids at every frequency"
+	depends on PROC_FS
+	help
+	  Count the CPU time of every uid at every CPU frequency and show it
+	  in /proc/uid_time_in_state. Android uses it for the battery usage
+	  of the apps.
+
+	  If in doubt, say N.
+
 choice
 	prompt "Default CPUFreq governor"
 	default CPU_FREQ_DEFAULT_GOV_USERSPACE if ARM_SA1110_CPUFREQ

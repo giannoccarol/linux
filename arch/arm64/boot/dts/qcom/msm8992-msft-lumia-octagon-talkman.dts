@@ -1113,12 +1113,12 @@
  * Front: "Ducati" module, ST VS6955 on CSIPHY2. The clock lane of the PHY is
  * always its lane 1. Both modules are turned by 180 degrees from the 950 XL's.
  *
- * Off for now: the MSM8992 has the VFE 4.4, which wants other QoS and bus
- * settings than the 4.6 of the MSM8994, and the driver only knows that one.
+ * Raw images only: the driver knows the memory interfaces of the VFE 4.4 of the
+ * MSM8992, not yet its image pipeline.
  */
 &camss {
 	vdda-supply = <&vreg_l2a_1p25>;
-	status = "disabled";
+	status = "okay";
 
 	ports {
 		port@0 {

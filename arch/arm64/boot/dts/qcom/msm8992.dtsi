@@ -536,6 +536,41 @@
 	/delete-node/ opp-240000000;
 };
 
+/* The same as on the MSM8994, but for the image front ends and their VBIF */
+&camss {
+	compatible = "qcom,msm8992-camss";
+	reg = <0xfda0ac00 0x200>,
+	      <0xfda00030 0x4>,
+	      <0xfda0b000 0x200>,
+	      <0xfda00038 0x4>,
+	      <0xfda0b400 0x200>,
+	      <0xfda00040 0x4>,
+	      <0xfda08000 0x400>,
+	      <0xfda08400 0x400>,
+	      <0xfda08800 0x400>,
+	      <0xfda08c00 0x100>,
+	      <0xfda0a000 0x500>,
+	      <0xfda00020 0x10>,
+	      <0xfda10000 0x1000>,
+	      <0xfda14000 0x1000>,
+	      <0xfda40000 0x200>;
+	reg-names = "csiphy0",
+		    "csiphy0_clk_mux",
+		    "csiphy1",
+		    "csiphy1_clk_mux",
+		    "csiphy2",
+		    "csiphy2_clk_mux",
+		    "csid0",
+		    "csid1",
+		    "csid2",
+		    "csid3",
+		    "ispif",
+		    "csi_clk_mux",
+		    "vfe0",
+		    "vfe1",
+		    "vfe_vbif";
+};
+
 &vfe_iommu {
 	compatible = "qcom,msm8992-vfe-iommu";
 };

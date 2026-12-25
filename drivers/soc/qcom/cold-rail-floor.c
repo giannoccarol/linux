@@ -3,14 +3,16 @@
  * Minimum performance levels for power domains at low temperature: while
  * any listed thermal zone is at or below the trigger temperature, each
  * domain is held on at its floor level, until all zones are at or above
- * the release temperature.
+ * the release temperature. Some chips also need a lowest CPU frequency.
  */
 
+#include <linux/cpufreq.h>
 #include <linux/limits.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
+#include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/thermal.h>
@@ -29,14 +31,45 @@ struct cold_floor {
 	int num_tzs;
 	u32 trigger;
 	u32 release;
+	u32 cpu_khz;
+	/* One per CPU, only the one of the first CPU of a policy is used */
+	struct freq_qos_request *cpu_reqs;
 	bool active;
 	struct delayed_work work;
 };
+
+/* The policies can come up after this driver: called again while the floors are on */
+static void cold_floor_cpus(struct cold_floor *cf, s32 khz)
+{
+	struct cpufreq_policy *policy;
+	struct freq_qos_request *req;
+	int cpu;
+
+	if (!cf->cpu_reqs)
+		return;
+
+	for_each_possible_cpu(cpu) {
+		req = &cf->cpu_reqs[cpu];
+		if (freq_qos_request_active(req)) {
+			freq_qos_update_request(req, khz);
+			continue;
+		}
+
+		policy = cpufreq_cpu_get(cpu);
+		if (!policy)
+			continue;
+		if (cpumask_first(policy->related_cpus) == cpu)
+			freq_qos_add_request(&policy->constraints, req,
+					     FREQ_QOS_MIN, khz);
+		cpufreq_cpu_put(policy);
+	}
+}
 
 static void cold_floor_release(struct cold_floor *cf, int num)
 {
 	int i;
 
+	cold_floor_cpus(cf, FREQ_QOS_MIN_DEFAULT_VALUE);
 	for (i = 0; i < num; i++) {
 		dev_pm_genpd_set_performance_state(cf->pds->pd_devs[i], 0);
 		pm_runtime_put(cf->pds->pd_devs[i]);
@@ -89,6 +122,8 @@ static void cold_floor_work(struct work_struct *work)
 			cf->active = false;
 			dev_info(cf->dev, "floors off at %d mC\n", min);
 		}
+		if (cf->active)
+			cold_floor_cpus(cf, cf->cpu_khz);
 		if (min > (int)cf->release + COLD_FLOOR_FAR_MC)
 			delay_ms = COLD_FLOOR_POLL_FAR_MS;
 	}
@@ -148,6 +183,13 @@ static int cold_floor_probe(struct platform_device *pdev)
 	    of_property_read_u32(dev->of_node, "qcom,release-millicelsius", &cf->release))
 		return dev_err_probe(dev, -EINVAL, "missing trigger or release temperature\n");
 
+	if (!of_property_read_u32(dev->of_node, "qcom,cpu-floor-khz", &cf->cpu_khz)) {
+		cf->cpu_reqs = devm_kcalloc(dev, nr_cpu_ids, sizeof(*cf->cpu_reqs),
+					    GFP_KERNEL);
+		if (!cf->cpu_reqs)
+			return -ENOMEM;
+	}
+
 	INIT_DELAYED_WORK(&cf->work, cold_floor_work);
 	platform_set_drvdata(pdev, cf);
 	queue_delayed_work(system_freezable_power_efficient_wq, &cf->work, 0);
@@ -158,11 +200,28 @@ static int cold_floor_probe(struct platform_device *pdev)
 static void cold_floor_remove(struct platform_device *pdev)
 {
 	struct cold_floor *cf = platform_get_drvdata(pdev);
+	int cpu;
 
 	cancel_delayed_work_sync(&cf->work);
 	if (cf->active)
 		cold_floor_release(cf, cf->pds->num_pds);
+	if (cf->cpu_reqs)
+		for_each_possible_cpu(cpu)
+			if (freq_qos_request_active(&cf->cpu_reqs[cpu]))
+				freq_qos_remove_request(&cf->cpu_reqs[cpu]);
 }
+
+/* The phone can have cooled down while it slept */
+static int cold_floor_resume(struct device *dev)
+{
+	struct cold_floor *cf = dev_get_drvdata(dev);
+
+	mod_delayed_work(system_freezable_power_efficient_wq, &cf->work, 0);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(cold_floor_pm_ops, NULL, cold_floor_resume);
 
 static const struct of_device_id cold_floor_of_match[] = {
 	{ .compatible = "qcom,cold-rail-floor" },
@@ -176,6 +235,7 @@ static struct platform_driver cold_floor_driver = {
 	.driver = {
 		.name = "qcom-cold-rail-floor",
 		.of_match_table = cold_floor_of_match,
+		.pm = pm_sleep_ptr(&cold_floor_pm_ops),
 	},
 };
 module_platform_driver(cold_floor_driver);

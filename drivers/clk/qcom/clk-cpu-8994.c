@@ -865,12 +865,15 @@ static int cpu_8994_probe(struct platform_device *pdev)
 		data->hws[i] = &c->hw;
 
 		if (i == 1) {
-			c->mem_acc = &cpu_8994_a57_mem_acc;
-			ret = cpu_8994_set_mem_acc(c, clk_hw_get_rate(&c->hw) <=
-						      c->mem_acc->low_max);
-			if (ret)
-				return dev_err_probe(dev, ret,
-						     "cannot set the mem-acc\n");
+			c->mem_acc = of_device_get_match_data(dev);
+			if (c->mem_acc) {
+				ret = cpu_8994_set_mem_acc(c,
+						clk_hw_get_rate(&c->hw) <=
+						c->mem_acc->low_max);
+				if (ret)
+					return dev_err_probe(dev, ret,
+						"cannot set the mem-acc\n");
+			}
 
 			/* Something has to keep running to park on */
 			c->aux = devm_clk_get_optional_enabled(dev, "aux");
@@ -894,7 +897,9 @@ static int cpu_8994_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id cpu_8994_match[] = {
-	{ .compatible = "qcom,msm8994-cpucc" },
+	/* The memory accelerator of the MSM8992 stays as the firmware set it */
+	{ .compatible = "qcom,msm8992-cpucc" },
+	{ .compatible = "qcom,msm8994-cpucc", .data = &cpu_8994_a57_mem_acc },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cpu_8994_match);

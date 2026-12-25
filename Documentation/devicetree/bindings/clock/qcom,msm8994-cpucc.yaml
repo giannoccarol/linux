@@ -10,15 +10,17 @@ maintainers:
   - Bjorn Andersson <andersson@kernel.org>
 
 description: |
-  The CPU clock controller of MSM8994 drives the two CPU clusters, each from
-  a pair of PLLs and a pair of muxes.
+  The CPU clock controller of MSM8994 and MSM8992 drives the two CPU clusters,
+  each from a pair of PLLs and a pair of muxes.
 
   Clock specifier: 0 for the Cortex-A53 cluster, 1 for the Cortex-A57
   cluster.
 
 properties:
   compatible:
-    const: qcom,msm8994-cpucc
+    enum:
+      - qcom,msm8992-cpucc
+      - qcom,msm8994-cpucc
 
   reg:
     minItems: 3
@@ -30,12 +32,16 @@ properties:
       - description: CCI block, holding the CCI mux and divider
 
   clocks:
+    minItems: 1
     items:
       - description: XO source
+      - description: GPLL0, the auxiliary source of the MSM8992 muxes
 
   clock-names:
+    minItems: 1
     items:
       - const: xo
+      - const: aux
 
   '#clock-cells':
     const: 1

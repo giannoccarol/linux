@@ -2940,6 +2940,9 @@ static int sdhci_msm_runtime_suspend(struct device *dev)
 	host->runtime_suspended = true;
 	spin_unlock_irqrestore(&host->lock, flags);
 
+	/* Its handler reads registers that are gone without the clocks */
+	disable_irq(msm_host->pwr_irq);
+
 	/* Drop the performance vote */
 	dev_pm_opp_set_rate(dev, 0);
 	clk_bulk_disable_unprepare(ARRAY_SIZE(msm_host->bulk_clks),
@@ -2975,6 +2978,8 @@ static int sdhci_msm_runtime_resume(struct device *dev)
 	ret = sdhci_msm_ice_resume(msm_host);
 	if (ret)
 		return ret;
+
+	enable_irq(msm_host->pwr_irq);
 
 	spin_lock_irqsave(&host->lock, flags);
 	host->runtime_suspended = false;

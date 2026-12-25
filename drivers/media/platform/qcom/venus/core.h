@@ -161,6 +161,7 @@ struct venus_format {
  * @iommu:	the IOMMU, where it shares the power domain of the core
  * @power_nb:	notifier of the power domain shared with the IOMMU
  * @power_lost:	the power was cut since the core was suspended
+ * @last_active:	time of the last message to or from the firmware, in jiffies
  * @opp_pmdomain: an OPP power-domain
  * @resets: an array of reset signals
  * @vdev_dec:	a reference to video device structure for decoder instances
@@ -221,6 +222,7 @@ struct venus_core {
 	struct device *iommu;
 	struct notifier_block power_nb;
 	bool power_lost;
+	unsigned long last_active;
 	struct dev_pm_domain_list *opp_pmdomain;
 	struct reset_control *resets[VIDC_RESETS_NUM_MAX];
 	struct video_device *vdev_dec;

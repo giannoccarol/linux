@@ -796,7 +796,25 @@ err_video_path:
 	return ret;
 }
 
+/*
+ * The firmware agrees to lose its power with frames under way too, and never
+ * gives those back. It gets no new ones here, the tasks are frozen: wait until
+ * it has been quiet for longer than a frame takes.
+ */
+static __maybe_unused int venus_prepare(struct device *dev)
+{
+	struct venus_core *core = dev_get_drvdata(dev);
+	unsigned long timeout = jiffies + HZ;
+
+	while (pm_runtime_active(dev) && time_before(jiffies, timeout) &&
+	       time_before(jiffies, core->last_active + HZ / 10))
+		msleep(20);
+
+	return 0;
+}
+
 static const struct dev_pm_ops venus_pm_ops = {
+	.prepare = pm_sleep_ptr(venus_prepare),
 	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
 				pm_runtime_force_resume)
 	SET_RUNTIME_PM_OPS(venus_runtime_suspend, venus_runtime_resume, NULL)

@@ -404,6 +404,7 @@ static int venus_iface_cmdq_write_nolock(struct venus_hfi_device *hdev,
 
 	cmd_packet = (struct hfi_pkt_hdr *)pkt;
 	hdev->last_packet_type = cmd_packet->pkt_type;
+	hdev->core->last_active = jiffies;
 
 	queue = &hdev->queues[IFACEQ_CMD_IDX];
 
@@ -1101,7 +1102,7 @@ static irqreturn_t venus_isr_thread(struct venus_core *core)
 
 	res = hdev->core->res;
 	pkt = hdev->pkt_buf;
-
+	core->last_active = jiffies;
 
 	while (!venus_iface_msgq_read(hdev, pkt)) {
 		msg_ret = hfi_process_msg_packet(core, pkt);

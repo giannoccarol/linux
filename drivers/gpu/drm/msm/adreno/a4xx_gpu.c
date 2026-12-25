@@ -25,12 +25,18 @@ extern bool hang_debug;
 static void a4xx_dump(struct msm_gpu *gpu);
 static bool a4xx_idle(struct msm_gpu *gpu);
 
+/* The A430 and the A418 of the same generation switch the SP/TP off on their own */
+static bool a4xx_has_sptp_pc(const struct adreno_gpu *adreno_gpu)
+{
+	return adreno_is_a430(adreno_gpu) || adreno_is_a418(adreno_gpu);
+}
+
 static void a4xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 {
 	struct msm_ringbuffer *ring = submit->ring;
 	unsigned int i;
 
-	if (adreno_is_a430(to_adreno_gpu(gpu))) {
+	if (a4xx_has_sptp_pc(to_adreno_gpu(gpu))) {
 		unsigned int pwr;
 		int err;
 
@@ -233,7 +239,7 @@ static int a4xx_hw_init(struct msm_gpu *gpu)
 	uint32_t *ptr, len;
 	int i, ret;
 
-	if (adreno_is_a430(adreno_gpu))
+	if (a4xx_has_sptp_pc(adreno_gpu))
 		a430_reset_retained(gpu);
 
 	if (adreno_is_a405(adreno_gpu)) {
@@ -247,7 +253,7 @@ static int a4xx_hw_init(struct msm_gpu *gpu)
 		gpu_write(gpu, REG_A4XX_VBIF_IN_WR_LIM_CONF0, 0x18181818);
 		gpu_write(gpu, REG_A4XX_VBIF_IN_WR_LIM_CONF1, 0x00000018);
 		gpu_write(gpu, REG_A4XX_VBIF_ROUND_ROBIN_QOS_ARB, 0x00000003);
-	} else if (adreno_is_a430(adreno_gpu)) {
+	} else if (a4xx_has_sptp_pc(adreno_gpu)) {
 		gpu_write(gpu, REG_A4XX_VBIF_GATE_OFF_WRREQ_EN, 0x00000001);
 		gpu_write(gpu, REG_A4XX_VBIF_IN_RD_LIM_CONF0, 0x18181818);
 		gpu_write(gpu, REG_A4XX_VBIF_IN_RD_LIM_CONF1, 0x00000018);
@@ -313,7 +319,7 @@ static int a4xx_hw_init(struct msm_gpu *gpu)
 	 */
 	gpu_write(gpu, REG_A4XX_CP_PERFCTR_CP_SEL_0, CP_ALWAYS_COUNT);
 
-	if (adreno_is_a430(adreno_gpu))
+	if (a4xx_has_sptp_pc(adreno_gpu))
 		gpu_write(gpu, REG_A4XX_UCHE_CACHE_WAYS_VFD, 0x07);
 
 	/* Disable L2 bypass to avoid UCHE out of bounds errors */
@@ -629,7 +635,7 @@ static struct msm_gpu_state *a4xx_gpu_state_get(struct msm_gpu *gpu)
 	 * a4xx_registers includes VMIDMT/XPU ranges. Reading them
 	 * SEAs on A430 (TZ). Snapshot the CP/RBBM window only.
 	 */
-	if (adreno_is_a430(to_adreno_gpu(gpu))) {
+	if (a4xx_has_sptp_pc(to_adreno_gpu(gpu))) {
 		struct msm_ringbuffer *ring = gpu->rb[0];
 
 		kref_init(&state->ref);
@@ -711,7 +717,7 @@ static int a4xx_pm_resume(struct msm_gpu *gpu) {
 		return ret;
 	}
 
-	if (adreno_is_a430(adreno_gpu)) {
+	if (a4xx_has_sptp_pc(adreno_gpu)) {
 		unsigned int reg;
 		/* Set the default register values; set SW_COLLAPSE to 0 */
 		gpu_write(gpu, REG_A4XX_RBBM_POWER_CNTL_IP, 0x778000);
@@ -728,7 +734,7 @@ static int a4xx_pm_suspend(struct msm_gpu *gpu) {
 	struct a4xx_gpu *a4xx_gpu = to_a4xx_gpu(adreno_gpu);
 	int ret;
 
-	if (adreno_is_a430(adreno_gpu)) {
+	if (a4xx_has_sptp_pc(adreno_gpu)) {
 		/* Set the default register values; set SW_COLLAPSE to 1 */
 		gpu_write(gpu, REG_A4XX_RBBM_POWER_CNTL_IP, 0x778001);
 	}

@@ -11,6 +11,7 @@
 
 #include <linux/firmware.h>
 #include <linux/iopoll.h>
+#include <linux/of.h>
 
 #include <linux/soc/qcom/ubwc.h>
 
@@ -361,6 +362,11 @@ static inline int adreno_is_a405(const struct adreno_gpu *gpu)
 	return adreno_is_revn(gpu, 405);
 }
 
+static inline int adreno_is_a418(const struct adreno_gpu *gpu)
+{
+	return adreno_is_revn(gpu, 418);
+}
+
 static inline int adreno_is_a420(const struct adreno_gpu *gpu)
 {
 	return adreno_is_revn(gpu, 420);
@@ -369,6 +375,14 @@ static inline int adreno_is_a420(const struct adreno_gpu *gpu)
 static inline int adreno_is_a430(const struct adreno_gpu *gpu)
 {
 	return adreno_is_revn(gpu, 430);
+}
+
+/* The A430 of the MSM8994 and the A418 of the MSM8992 are wired up the same way */
+static inline bool adreno_is_msm899x(const struct adreno_gpu *gpu)
+{
+	return (adreno_is_a430(gpu) || adreno_is_a418(gpu)) &&
+	       (of_machine_is_compatible("qcom,msm8994") ||
+		of_machine_is_compatible("qcom,msm8992"));
 }
 
 static inline int adreno_is_a505(const struct adreno_gpu *gpu)

@@ -108,8 +108,7 @@ struct msm_gpu *adreno_load_gpu(struct drm_device *dev)
 	 * tbu=gfx3d). 3.10 kgsl_pwrctrl_enable does rails then clocks.
 	 * Do not put OXILI_GX_GDSC on &gpu.
 	 */
-	if (adreno_is_a430(adreno_gpu) &&
-	    of_machine_is_compatible("qcom,msm8994")) {
+	if (adreno_is_msm899x(adreno_gpu)) {
 		ret = msm8994_oxili_pre_gpu_power();
 		if (ret)
 			return NULL;
@@ -137,8 +136,7 @@ struct msm_gpu *adreno_load_gpu(struct drm_device *dev)
 		goto err_put_rpm;
 	}
 
-	if (adreno_is_a430(adreno_gpu) &&
-	    of_machine_is_compatible("qcom,msm8994")) {
+	if (adreno_is_msm899x(adreno_gpu)) {
 		msm8994_oxili_mark_gpu_live();
 	}
 	pm_runtime_put_autosuspend(&pdev->dev);

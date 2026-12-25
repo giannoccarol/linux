@@ -61,6 +61,10 @@
 #define CORE_DLL_RST		BIT(30)
 #define CORE_CMD_DAT_TRACK_SEL	BIT(0)
 
+/* In the second vendor function register */
+#define CORE_HC_SW_RST_WAIT_IDLE_DIS	BIT(20)
+#define CORE_HC_SW_RST_REQ		BIT(21)
+
 #define CORE_DDR_CAL_EN		BIT(0)
 #define CORE_FLL_CYCLE_CNT	BIT(18)
 #define CORE_DLL_CLOCK_DISABLE	BIT(21)
@@ -134,6 +138,9 @@
 
 /* Timeout value to avoid infinite waiting for pwr_irq */
 #define MSM_PWR_IRQ_TIMEOUT_MS 5000
+
+/* A reset of the whole controller takes some microseconds */
+#define MSM_RESET_TIMEOUT_MS 50
 
 /* Max load for eMMC Vdd supply */
 #define MMC_VMMC_MAX_LOAD_UA	570000
@@ -299,6 +306,7 @@ struct sdhci_msm_host {
 	u32 curr_io_level;
 	wait_queue_head_t pwr_irq_wait;
 	bool pwr_irq_flag;
+	bool reset_unstuck;
 	u32 caps_0;
 	bool mci_removed;
 	bool restore_dll_config;
@@ -1589,6 +1597,37 @@ static inline void sdhci_msm_complete_pwr_irq_wait(
  * power irq is expected to be triggered based on the current IO line state
  * and expected IO line state.
  */
+/*
+ * A reset of the whole controller waits for the end of its transfers on the
+ * bus, and at times for one that is not there: it never ends, and the power
+ * interrupt that comes with it does not come. Ask the controller to drop its
+ * transfers, or else to reset without waiting for them.
+ */
+static void sdhci_msm_unstick_reset(struct sdhci_host *host)
+{
+	struct sdhci_msm_host *msm_host = sdhci_pltfm_priv(sdhci_priv(host));
+	void __iomem *func2 = host->ioaddr +
+			      msm_host->offset->core_vendor_spec_func2;
+	u32 val;
+	int ret;
+
+	val = readl_relaxed(func2);
+	writel_relaxed(val | CORE_HC_SW_RST_REQ, func2);
+	ret = readl_relaxed_poll_timeout(func2, val,
+					 !(val & CORE_HC_SW_RST_REQ), 10,
+					 100 * USEC_PER_MSEC);
+	if (ret) {
+		writel_relaxed(val | CORE_HC_SW_RST_WAIT_IDLE_DIS, func2);
+		msm_host->reset_unstuck = true;
+	}
+
+	dev_warn(mmc_dev(host->mmc), "%s: the reset is stuck, %s\n",
+		 mmc_hostname(host->mmc),
+		 ret ? "not waiting for the bus" : "transfers dropped");
+
+	writeb_relaxed(SDHCI_RESET_ALL, host->ioaddr + SDHCI_SOFTWARE_RESET);
+}
+
 static void sdhci_msm_check_power_status(struct sdhci_host *host, u32 req_type)
 {
 	struct sdhci_pltfm_host *pltfm_host = sdhci_priv(host);
@@ -1644,6 +1683,13 @@ static void sdhci_msm_check_power_status(struct sdhci_host *host, u32 req_type)
 	 * not wait.
 	 */
 	if (!done) {
+		if (!wait_event_timeout(msm_host->pwr_irq_wait,
+				msm_host->pwr_irq_flag,
+				msecs_to_jiffies(MSM_RESET_TIMEOUT_MS)) &&
+		    (readb_relaxed(host->ioaddr + SDHCI_SOFTWARE_RESET) &
+		     SDHCI_RESET_ALL))
+			sdhci_msm_unstick_reset(host);
+
 		if (!wait_event_timeout(msm_host->pwr_irq_wait,
 				msm_host->pwr_irq_flag,
 				msecs_to_jiffies(MSM_PWR_IRQ_TIMEOUT_MS)))
@@ -2561,8 +2607,23 @@ static const struct of_device_id sdhci_msm_dt_match[] = {
 
 MODULE_DEVICE_TABLE(of, sdhci_msm_dt_match);
 
+static void sdhci_msm_reset(struct sdhci_host *host, u8 mask)
+{
+	struct sdhci_msm_host *msm_host = sdhci_pltfm_priv(sdhci_priv(host));
+	void __iomem *func2 = host->ioaddr +
+			      msm_host->offset->core_vendor_spec_func2;
+
+	sdhci_and_cqhci_reset(host, mask);
+
+	if (msm_host->reset_unstuck) {
+		msm_host->reset_unstuck = false;
+		writel_relaxed(readl_relaxed(func2) &
+			       ~CORE_HC_SW_RST_WAIT_IDLE_DIS, func2);
+	}
+}
+
 static const struct sdhci_ops sdhci_msm_ops = {
-	.reset = sdhci_and_cqhci_reset,
+	.reset = sdhci_msm_reset,
 	.set_clock = sdhci_msm_set_clock,
 	.get_min_clock = sdhci_msm_get_min_clock,
 	.get_max_clock = sdhci_msm_get_max_clock,

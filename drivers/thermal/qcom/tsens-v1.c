@@ -66,7 +66,7 @@ static int calibrate_v1(struct tsens_priv *priv)
 	return 0;
 }
 
-/* v1.x: msm8956,8976,8994,qcs404,405 */
+/* v1.x: msm8956,8976,8992,8994,qcs404,405 */
 
 static struct tsens_features tsens_v1_feat = {
 	.ver_major	= VER_1_X,
@@ -269,6 +269,15 @@ static const struct tsens_ops ops_8994 = {
 struct tsens_plat_data data_8994 = {
 	.num_sensors	= 16,
 	.ops		= &ops_8994,
+	.feat		= &tsens_8994_feat,
+	.fields		= tsens_v1_regfields,
+};
+
+/* The block of the MSM8994 without the sensors 6, 8 and 15 */
+struct tsens_plat_data data_8992 = {
+	.num_sensors	= 13,
+	.ops		= &ops_8994,
+	.hw_ids		= (unsigned int []){ 0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 12, 13, 14 },
 	.feat		= &tsens_8994_feat,
 	.fields		= tsens_v1_regfields,
 };

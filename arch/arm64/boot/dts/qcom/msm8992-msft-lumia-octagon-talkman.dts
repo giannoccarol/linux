@@ -93,6 +93,11 @@
 	};
 };
 
+/* Read from the modem partition of the phone */
+&mss_pil {
+	firmware-name = "modem/mba.b00", "modem/modem.mdt";
+};
+
 &pmi8994_smbchg {
 	monitored-battery = <&battery>;
 

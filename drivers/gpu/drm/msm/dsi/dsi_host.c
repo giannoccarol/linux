@@ -1604,6 +1604,35 @@ static bool dsi_end_frame(struct msm_dsi_host *msm_host)
 	return true;
 }
 
+static int dsi_wait_clk_lane(struct msm_dsi_host *msm_host)
+{
+	u32 status;
+
+	return read_poll_timeout(dsi_read, status,
+				 status & DSI_LANE_STATUS_CLKLN_STOPSTATE,
+				 20, 2000, false, msm_host, REG_DSI_LANE_STATUS);
+}
+
+/*
+ * On the MSM8994 the clock lane may fail to leave high speed after a frame, and
+ * the ones that follow stall. The way out is to force it to stop.
+ */
+static void dsi_stop_clk_lane(struct msm_dsi_host *msm_host)
+{
+	u32 ctrl;
+
+	if (!dsi_wait_clk_lane(msm_host))
+		return;
+
+	ctrl = dsi_read(msm_host, REG_DSI_LANE_CTRL);
+	dsi_write(msm_host, REG_DSI_LANE_CTRL,
+		  ctrl | DSI_LANE_CTRL_CLKLN_FORCE_TX_STOP);
+	dev_warn_ratelimited(&msm_host->pdev->dev,
+			     "the clock lane did not stop, forcing it: %s\n",
+			     dsi_wait_clk_lane(msm_host) ? "failed" : "done");
+	dsi_write(msm_host, REG_DSI_LANE_CTRL, ctrl);
+}
+
 static void dsi_err_worker(struct work_struct *work)
 {
 	struct msm_dsi_host *msm_host =
@@ -2637,18 +2666,26 @@ bool msm_dsi_host_end_frame(struct mipi_dsi_host *host,
 			    struct mipi_dsi_host *trigger)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	bool stuck, ret;
 
 	if (!msm_host->enabled || msm_host->resting ||
 	    (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO))
 		return false;
 
-	if (!(dsi_read(msm_host, REG_DSI_STATUS0) &
-	      DSI_STATUS0_CMD_MODE_MDP_BUSY))
+	stuck = (msm_host->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS) &&
+		!(dsi_read(msm_host, REG_DSI_LANE_STATUS) &
+		  DSI_LANE_STATUS_CLKLN_STOPSTATE);
+	if (!stuck && !(dsi_read(msm_host, REG_DSI_STATUS0) &
+			DSI_STATUS0_CMD_MODE_MDP_BUSY))
 		return false;
 
 	guard(mutex)(&to_msm_dsi_host(trigger)->cmd_mutex);
 
-	return dsi_end_frame(msm_host);
+	ret = dsi_end_frame(msm_host);
+	if (stuck)
+		dsi_stop_clk_lane(msm_host);
+
+	return ret;
 }
 
 /*

@@ -947,6 +947,9 @@
 };
 
 &pmi8994_smbchg {
+	/* The Qi receiver, with the limit of the 3.10 kernel */
+	qcom,wireless-input-current-microamp = <900000>;
+
 	status = "okay";
 
 	otg_vbus: otg-vbus {

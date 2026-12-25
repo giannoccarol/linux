@@ -1,3 +1,22 @@
+# Linux for the Lumia 950 (talkman), branch `lineage-24-talkman`
+
+Mainline-based kernel for LineageOS 24 (Android 17) on the Microsoft Lumia 950,
+MSM8992: the branch of the Lumia 950 XL, described below, with the smaller chip and
+the board of the 950 on top. **It has never been started on a phone yet.** It builds,
+and its voltages, clocks and limits were compared with the ones of the 3.10 kernel that
+the phone runs today.
+
+| Area | Commits | Change | Where it comes from |
+|---|---|---|---|
+| Temperatures | `1273890c8e1` `7b3a38948f1` | sensors of the MSM8992 and their calibration, limits of the board | thresholds of the 3.10 build |
+| CPU | `a465bf9d898` `38498dc15b3` | four Cortex-A53 up to 1440 MHz and two Cortex-A57 up to 1824, with the voltages measured by the chip | clock and CPR drivers of davigamer987; fuses, corners and corrections of the 3.10 kernel |
+| GPU | `5ae086577af` `26f9b8c0798` | Adreno 418 and its rail | Adreno 430 work of sonic011gamer and davigamer987, on the a4xx driver of Rob Clark |
+| Video codec, camera IOMMU | `c74d5dc724e` `2d95ae2094d` | the ones of the MSM8992 | Venus and IOMMU drivers of davigamer987 and Dmitry Baryshkov |
+| Device trees | `dafb9a28a0d` `dd51a4d3ef0` `865c584bcc6` | what the chip has of its own; battery, haptics, sensors, touch, Wi-Fi, memory of the firmwares; modem firmware from its partition | first device trees of Konrad Dybcio and Gustave Monce; panel, display controller and battery of sonic011gamer; supply and pins of the Wi-Fi of EpicLPer (Stefan Kern) in [`octagon-next`](https://github.com/EpicLPer/linux/tree/octagon-next) (`a0f402939701`), who also had the first picture on this screen with a 7.x kernel |
+| Cameras | `4aafd3f3225` `3f76046ada6` | the image front end of the MSM8992 (VFE 4.4), raw frames only | CAMSS driver of davigamer987 and of Linaro; the registers are the ones of its VFE 4.1, the bus settings the ones of the 3.10 kernel |
+
+The rest of this page is the one of the Lumia 950 XL, whose work this branch is made of.
+
 # Linux for the Lumia 950 XL (cityman), branch `lineage-24-cityman`
 
 Mainline-based kernel used for LineageOS 24 (Android 17) on the Microsoft

@@ -434,6 +434,22 @@ static const struct mdp5_cfg_hw msm8x36_config = {
 	.max_clk = 366670000,
 };
 
+static const struct mdp5_reg_val msm8x94_qos_init[] = {
+	{ 0x17c, 0x0000ffff },	/* FIFO levels where a pipe asks for help */
+	{ 0x184, 0xc000ff00 },	/* ... and where it can do without */
+	{ 0x1e0, 0x000000a4 },
+	{ 0x1e4, 0x00000000 },
+	/* clock gating of the pipes */
+	{ 0x2ac, 0xc0000ccc },
+	{ 0x2b4, 0xc0000ccc },
+	{ 0x2bc, 0x00cccccc },
+	{ 0x2c4, 0x000000cc },
+	{ 0x3a8, 0x0cccc0c0 },
+	{ 0x3b0, 0xccccc0c0 },
+	{ 0x3b8, 0xccccc0c0 },
+	{ 0x3d0, 0x00ccc000 },
+};
+
 static const struct mdp5_cfg_hw msm8x94_config = {
 	.name = "msm8x94",
 	.mdp = {
@@ -531,6 +547,12 @@ static const struct mdp5_cfg_hw msm8x94_config = {
 		.ab_inefficiency = 100,
 		.ib_inefficiency = 100,
 		.clk_inefficiency = 105
+	},
+	.qos = {
+		.init = msm8x94_qos_init,
+		.init_count = ARRAY_SIZE(msm8x94_qos_init),
+		.panic_ctrl = 0x178,
+		.vbif_prio = { 1, 2, 2, 2 },
 	},
 	.pp_split = {
 		.split_display_en = 0x2f4,

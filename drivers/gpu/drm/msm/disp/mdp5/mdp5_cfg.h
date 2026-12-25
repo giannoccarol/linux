@@ -93,6 +93,19 @@ struct mdp5_perf_block {
 	u32 clk_inefficiency;
 };
 
+struct mdp5_reg_val {
+	u32 reg;
+	u32 val;
+};
+
+/* How the reads of the display compete with those of everybody else */
+struct mdp5_qos_block {
+	const struct mdp5_reg_val *init;
+	int init_count;
+	u32 panic_ctrl;		/* one bit for each pipe that may ask for help */
+	u8 vbif_prio[4];	/* what each urgency of the MDP is worth */
+};
+
 struct mdp5_cfg_hw {
 	char  *name;
 
@@ -112,6 +125,7 @@ struct mdp5_cfg_hw {
 	struct mdp5_wb_block wb;
 	struct mdp5_intf_block intf;
 	struct mdp5_perf_block perf;
+	struct mdp5_qos_block qos;
 
 	struct {
 		u32 split_display_en;

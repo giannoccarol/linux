@@ -20,6 +20,8 @@
 #include "msm_mmu.h"
 #include "mdp5_kms.h"
 
+#define VBIF_QOS_REMAP(level)	(0x20 + 4 * (level))
+
 static int mdp5_hw_init(struct msm_kms *kms)
 {
 	struct mdp5_kms *mdp5_kms = to_mdp5_kms(to_mdp_kms(kms));
@@ -284,6 +286,53 @@ static int mdp5_disable(struct mdp5_kms *mdp5_kms)
 	return 0;
 }
 
+/*
+ * A pipe that is running out of data may ask for precedence in the memory. That
+ * is off after a reset, and nothing of this survives without power.
+ */
+static void mdp5_qos_init(struct mdp5_kms *mdp5_kms)
+{
+	const struct mdp5_cfg_hw *hw;
+	int i;
+
+	/* Before the revision is known */
+	if (!mdp5_kms->cfg)
+		return;
+
+	hw = mdp5_cfg_get_hw_config(mdp5_kms->cfg);
+	for (i = 0; i < hw->qos.init_count; i++)
+		mdp5_write(mdp5_kms, hw->qos.init[i].reg, hw->qos.init[i].val);
+
+	if (!mdp5_kms->vbif || !hw->qos.vbif_prio[0])
+		return;
+
+	/* Two bits for each client */
+	for (i = 0; i < ARRAY_SIZE(hw->qos.vbif_prio); i++)
+		writel(hw->qos.vbif_prio[i] * 0x55555555,
+		       mdp5_kms->vbif + VBIF_QOS_REMAP(i));
+}
+
+/* Those that feed a panel: they have a deadline to meet */
+void mdp5_set_panic_pipes(struct mdp5_kms *mdp5_kms, u32 pipes)
+{
+	const struct mdp5_cfg_hw *hw = mdp5_cfg_get_hw_config(mdp5_kms->cfg);
+	u32 mask = 0;
+
+	if (!hw->qos.panic_ctrl)
+		return;
+
+	/* VIG 0-3, RGB 0-3, DMA 0-1 */
+	mask |= (pipes >> SSPP_VIG0) & GENMASK(2, 0);
+	if (pipes & BIT(SSPP_VIG3))
+		mask |= BIT(3);
+	mask |= ((pipes >> SSPP_RGB0) & GENMASK(2, 0)) << 4;
+	if (pipes & BIT(SSPP_RGB3))
+		mask |= BIT(7);
+	mask |= ((pipes >> SSPP_DMA0) & GENMASK(1, 0)) << 8;
+
+	mdp5_write(mdp5_kms, hw->qos.panic_ctrl, mask);
+}
+
 static int mdp5_enable(struct mdp5_kms *mdp5_kms)
 {
 	DBG("");
@@ -298,6 +347,8 @@ static int mdp5_enable(struct mdp5_kms *mdp5_kms)
 	clk_prepare_enable(mdp5_kms->tbu_rt_clk);
 
 	mdp5_set_bw(mdp5_kms, MBps_to_icc(6400));
+
+	mdp5_qos_init(mdp5_kms);
 
 	if (mdp5_kms->base.funcs)
 		mdp_irq_update(&mdp5_kms->base);
@@ -913,6 +964,12 @@ static int mdp5_dev_probe(struct platform_device *pdev)
 	mdp5_kms->mmio = msm_ioremap(pdev, "mdp_phys");
 	if (IS_ERR(mdp5_kms->mmio))
 		return PTR_ERR(mdp5_kms->mmio);
+
+	/* optional, a resource of the parent */
+	mdp5_kms->vbif = msm_ioremap_mdss(to_platform_device(pdev->dev.parent),
+					  pdev, "vbif_phys");
+	if (IS_ERR(mdp5_kms->vbif))
+		mdp5_kms->vbif = NULL;
 
 	/* mandatory clocks: */
 	ret = get_clk(pdev, &mdp5_kms->axi_clk, "bus", true);

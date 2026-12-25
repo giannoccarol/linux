@@ -33,6 +33,7 @@ struct mdp5_crtc {
 	int id;
 	bool enabled;
 	bool rests;		/* the MDP may suspend between two frames */
+	u32 pipes;		/* the ones in the last frame */
 
 	spinlock_t lm_lock;     /* protect REG_MDP5_LM_* registers */
 
@@ -87,6 +88,21 @@ static struct mdp5_kms *get_kms(struct drm_crtc *crtc)
 {
 	struct msm_drm_private *priv = crtc->dev->dev_private;
 	return to_mdp5_kms(to_mdp_kms(priv->kms));
+}
+
+/* One register for all the CRTCs */
+static void mdp5_crtc_set_pipes(struct drm_crtc *crtc, u32 pipes)
+{
+	struct mdp5_kms *mdp5_kms = get_kms(crtc);
+	struct drm_crtc *other;
+
+	guard(spinlock_irqsave)(&mdp5_kms->resource_lock);
+
+	to_mdp5_crtc(crtc)->pipes = pipes;
+	pipes = 0;
+	drm_for_each_crtc(other, crtc->dev)
+		pipes |= to_mdp5_crtc(other)->pipes;
+	mdp5_set_panic_pipes(mdp5_kms, pipes);
 }
 
 static void request_pending(struct drm_crtc *crtc, uint32_t pending)
@@ -544,6 +560,7 @@ static void mdp5_crtc_atomic_disable(struct drm_crtc *crtc,
 	mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->vblank);
 	atomic_set(&mdp5_crtc->pending, 0);
 	mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->err);
+	mdp5_crtc_set_pipes(crtc, 0);
 	pm_runtime_put_sync(dev);
 
 	if (crtc->state->event && !crtc->state->active) {
@@ -870,7 +887,9 @@ static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
 	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
 	struct drm_device *dev = crtc->dev;
+	struct drm_plane *plane;
 	unsigned long flags;
+	u32 pipes = 0;
 
 	DBG("%s: event: %p", crtc->name, crtc->state->event);
 
@@ -891,6 +910,12 @@ static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 		return;
 
 	blend_setup(crtc);
+
+	drm_atomic_crtc_for_each_plane(plane, crtc)
+		if (plane->state->visible)
+			pipes |= BIT(mdp5_plane_pipe(plane)) |
+				 BIT(mdp5_plane_right_pipe(plane));
+	mdp5_crtc_set_pipes(crtc, pipes);
 
 	/* PP_DONE irq is only used by command mode for now.
 	 * It is better to request pending before FLUSH and START trigger

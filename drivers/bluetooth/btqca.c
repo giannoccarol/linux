@@ -4,6 +4,7 @@
  *
  *  Copyright (c) 2015 The Linux Foundation. All rights reserved.
  */
+#include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/firmware.h>
 #include <linux/vmalloc.h>
@@ -660,7 +661,7 @@ int qca_set_bdaddr_rome(struct hci_dev *hdev, const bdaddr_t *bdaddr)
 {
 	struct sk_buff *skb;
 	u8 cmd[9];
-	int err;
+	int err, i;
 
 	cmd[0] = EDL_NVM_ACCESS_SET_REQ_CMD;
 	cmd[1] = 0x02; 			/* TAG ID */
@@ -675,6 +676,15 @@ int qca_set_bdaddr_rome(struct hci_dev *hdev, const bdaddr_t *bdaddr)
 	}
 
 	kfree_skb(skb);
+
+	/*
+	 * A Command Complete without an opcode follows the vendor event. Let
+	 * it be handled before the next command, which is a reset: the core
+	 * does not count it once HCI_RESET is set, and would never send the
+	 * reset.
+	 */
+	for (i = 0; i < 100 && !atomic_read(&hdev->cmd_cnt); i++)
+		usleep_range(100, 200);
 
 	return 0;
 }

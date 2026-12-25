@@ -62,6 +62,7 @@
 #define SMBCHG_DC_CHGPTH_RT_STS			0x410
 #define SMBCHG_DC_CHGPTH_IL_CFG			0x4f2
 #define SMBCHG_DC_CHGPTH_AICL_CFG		0x4f3
+#define SMBCHG_DC_CHGPTH_AICL_CFG2		0x4f4
 #define SMBCHG_DC_CHGPTH_AICL_WL_SEL_CFG	0x4f5
 
 /* MISC */
@@ -146,6 +147,7 @@
 #define USBIN_MODE_HC_BIT		BIT(0)
 #define USB51_MODE_BIT			BIT(1)
 #define ICL_OVERRIDE_BIT		BIT(2)
+#define DCIN_SUSPEND_BIT		BIT(3)
 #define USBIN_SUSPEND_BIT		BIT(4)
 
 /* USB_CHGPTH_IL_CFG bits */
@@ -159,6 +161,19 @@
 
 /* USB_CHGPTH_APSD_CFG bits */
 #define USB_CHGPTH_APSD_EN		BIT(0)
+
+/* DC_CHGPTH_RT_STS bits */
+#define DCIN_UV_BIT			BIT(0)
+#define DCIN_OV_BIT			BIT(1)
+
+/* DC_CHGPTH_IL_CFG bits */
+#define DCIN_INPUT_MASK			GENMASK(4, 0)
+
+/* DC_CHGPTH_AICL_CFG2 bits */
+#define AICL_THRESHOLD_5V_BIT		BIT(0)
+
+/* DC_CHGPTH_AICL_WL_SEL_CFG bits */
+#define AICL_WL_SEL_MASK		GENMASK(1, 0)
 
 /* MISC_IDEV_STS bits */
 #define FMB_STS_MASK			GENMASK(3, 0)
@@ -198,6 +213,9 @@
 /* CHGR_CFG values */
 #define RCHG_THRESH_100MV		0
 #define RCHG_THRESH_200MV		BIT(0)
+
+/* DC_CHGPTH_AICL_WL_SEL_CFG values */
+#define AICL_WL_SEL_45S			0
 
 /* USB_CHGPTH_INPUT_STS values */
 #define USBIN_9V			BIT(5)
@@ -256,6 +274,12 @@ struct smbchg_chip {
 
 	struct power_supply_battery_info *batt_info;
 	struct power_supply *usb_psy;
+
+	/* A wireless charging receiver on the DC input; no limit: none */
+	struct power_supply *dc_psy;
+	struct delayed_work dc_det_work;
+	u32 dc_icl_ua;
+	bool dc_present;
 
 	struct regulator_desc otg_rdesc;
 	struct regulator_dev *otg_reg;

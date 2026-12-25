@@ -36,6 +36,10 @@
 #define SMBCHG_SEC_ACCESS	0xd0
 #define SMBCHG_SEC_UNLOCK	0xa5
 
+/* What 3.10 qpnp-smbcharger takes for the DC input */
+#define DC_ILIM_MIN_UA		300000
+#define DC_ILIM_MAX_UA		2000000
+
 static int smbchg_sec_write(struct smbchg_chip *chip, u16 addr, u8 val)
 {
 	unsigned long flags;
@@ -486,6 +490,64 @@ static int smbchg_usb_aicl_enable(struct smbchg_chip *chip, int ceiling_ua)
 	return smbchg_sec_masked_write(chip,
 				       chip->base + SMBCHG_USB_CHGPTH_AICL_CFG,
 		USB_CHGPTH_AICL_EN, USB_CHGPTH_AICL_EN);
+}
+
+/* The receiver of a wireless charger feeds DCIN: neither under nor over */
+static bool smbchg_dc_detected(struct smbchg_chip *chip)
+{
+	u32 value;
+	int ret;
+
+	ret = regmap_read(chip->regmap, chip->base + SMBCHG_DC_CHGPTH_RT_STS,
+			  &value);
+	if (ret) {
+		dev_err(chip->dev,
+			"Failed to read DC charge path real-time status: %pe\n",
+			ERR_PTR(ret));
+		return false;
+	}
+
+	return !(value & (DCIN_UV_BIT | DCIN_OV_BIT));
+}
+
+/*
+ * Wireless charging: the input current limit, the AICL settings of 3.10
+ * qpnp-smbcharger (run again every 45 s, 5 V adapter threshold for a float
+ * voltage above 4.25 V) and the path itself, that a bootloader may suspend.
+ */
+static int smbchg_dc_init(struct smbchg_chip *chip)
+{
+	int ilim_index = smbchg_closest_below(chip->dc_icl_ua,
+					      chip->data->ilim_table,
+					      chip->data->ilim_table_len);
+	int ret;
+
+	ret = smbchg_sec_masked_write(chip,
+				      chip->base + SMBCHG_DC_CHGPTH_AICL_WL_SEL_CFG,
+				      AICL_WL_SEL_MASK, AICL_WL_SEL_45S);
+	if (!ret)
+		ret = smbchg_sec_masked_write(chip,
+					      chip->base + SMBCHG_DC_CHGPTH_AICL_CFG2,
+					      AICL_THRESHOLD_5V_BIT,
+					      AICL_THRESHOLD_5V_BIT);
+	if (!ret)
+		ret = smbchg_sec_masked_write(chip,
+					      chip->base + SMBCHG_DC_CHGPTH_IL_CFG,
+					      DCIN_INPUT_MASK, ilim_index);
+	if (!ret)
+		ret = regmap_update_bits(chip->regmap,
+					 chip->base + SMBCHG_USB_CHGPTH_CMD_IL,
+					 DCIN_SUSPEND_BIT, 0);
+	if (ret)
+		dev_err(chip->dev, "Failed to set the DC charge path: %pe\n",
+			ERR_PTR(ret));
+	return ret;
+}
+
+/* Something charges the battery: a cable or a wireless charger */
+static bool smbchg_input_present(struct smbchg_chip *chip)
+{
+	return chip->usb_present || chip->dc_present;
 }
 
 /**
@@ -1024,6 +1086,7 @@ static irqreturn_t smbchg_handle_batt_presence(int irq, void *data)
 
 #define APSD_SETTLE_MS		300
 #define SRC_DET_DEBOUNCE_MS	150
+#define DC_DET_DEBOUNCE_MS	300
 #define SDP_FLOAT_MS		8000
 #define SDP_HOST_ICL_UA		500000
 #define DEFAULT_WALL_UA		1800000
@@ -1199,7 +1262,7 @@ static void smbchg_temp_apply(struct smbchg_chip *chip)
 	int vmax = chip->batt_info->constant_charge_voltage_max_uv;
 	int temp, zone, ret, fv, fcc;
 
-	if (!chip->nzones || !chip->usb_present)
+	if (!chip->nzones || !smbchg_input_present(chip))
 		return;
 	if (vmax == -EINVAL)
 		vmax = chip->batt_info->voltage_max_design_uv;
@@ -1253,7 +1316,7 @@ static void smbchg_temp_work(struct work_struct *work)
 	bool present;
 
 	mutex_lock(&chip->lock);
-	present = chip->usb_present;
+	present = smbchg_input_present(chip);
 	if (!present)
 		chip->temp_zone = -1;
 	smbchg_temp_apply(chip);
@@ -1448,6 +1511,45 @@ static void smbchg_src_det_work(struct work_struct *work)
 		mod_delayed_work(system_dfl_wq, &chip->temp_work, 0);
 
 	smbchg_notify(chip);
+}
+
+static void smbchg_dc_det_work(struct work_struct *work)
+{
+	struct smbchg_chip *chip = container_of(work, struct smbchg_chip,
+						dc_det_work.work);
+	bool present, changed;
+
+	mutex_lock(&chip->lock);
+	present = smbchg_dc_detected(chip);
+	changed = present != chip->dc_present;
+	chip->dc_present = present;
+	if (changed && present && !chip->usb_present)
+		smbchg_charging_enable(chip, !chip->temp_inhibit);
+	mutex_unlock(&chip->lock);
+
+	if (!changed)
+		return;
+
+	dev_info(chip->dev, "wireless charger %s\n", present ? "present" : "gone");
+	if (chip->nzones)
+		mod_delayed_work(system_dfl_wq, &chip->temp_work, 0);
+
+	/* The battery takes its status from the USB supply */
+	power_supply_changed(chip->dc_psy);
+	power_supply_changed(chip->usb_psy);
+}
+
+static void smbchg_queue_dc_det(struct smbchg_chip *chip)
+{
+	pm_wakeup_event(chip->dev, DC_DET_DEBOUNCE_MS + 500);
+	mod_delayed_work(system_dfl_wq, &chip->dc_det_work,
+			 msecs_to_jiffies(DC_DET_DEBOUNCE_MS));
+}
+
+static irqreturn_t smbchg_handle_dcin(int irq, void *data)
+{
+	smbchg_queue_dc_det(data);
+	return IRQ_HANDLED;
 }
 
 static void smbchg_sdp_float_work(struct work_struct *work)
@@ -1657,8 +1759,8 @@ const struct smbchg_irq smbchg_irqs[] = {
 	{ "otg-fail", smbchg_handle_otg_fail },
 	{ "otg-oc", smbchg_handle_otg_oc },
 	{ "aicl-done", smbchg_handle_aicl_done },
-	{ "dcin-uv", NULL },
-	{ "dcin-ov", NULL },
+	{ "dcin-uv", smbchg_handle_dcin },
+	{ "dcin-ov", smbchg_handle_dcin },
 	{ "power-ok", NULL },
 	{ "temp-shutdown", smbchg_handle_temp_shutdown },
 	{ "wdog-timeout", NULL },
@@ -1750,10 +1852,10 @@ static int smbchg_get_status(struct smbchg_chip *chip)
 	int value, ret;
 
 	/* src-det, not INPUT_STS: AICL UV can clear LV while charging. */
-	if (!smbchg_usb_src_detected(chip))
+	if (!smbchg_usb_src_detected(chip) && !READ_ONCE(chip->dc_present))
 		return POWER_SUPPLY_STATUS_DISCHARGING;
 
-	/* charge_behaviour inhibit-charge: powered from USB, battery idle */
+	/* charge_behaviour inhibit-charge: powered from the input, battery idle */
 	if (chip->user_inhibit)
 		return POWER_SUPPLY_STATUS_NOT_CHARGING;
 
@@ -2031,6 +2133,45 @@ static const struct power_supply_desc smbchg_usb_psy_desc = {
 
 static char *smbchg_supplied_to[] = { "battery" };
 
+static int smbchg_dc_get_property(struct power_supply *psy,
+				  enum power_supply_property psp,
+				  union power_supply_propval *val)
+{
+	struct smbchg_chip *chip = power_supply_get_drvdata(psy);
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_PRESENT:
+		val->intval = READ_ONCE(chip->dc_present);
+		break;
+	case POWER_SUPPLY_PROP_ONLINE:
+		/* With a cable in as well, the charger takes the cable */
+		val->intval = READ_ONCE(chip->dc_present) &&
+			      !smbchg_usb_src_detected(chip);
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		val->intval = chip->dc_icl_ua;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static const enum power_supply_property smbchg_dc_props[] = {
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+};
+
+static const struct power_supply_desc smbchg_dc_psy_desc = {
+	.name = "qcom-smbchg-dc",
+	.type = POWER_SUPPLY_TYPE_WIRELESS,
+	.properties = smbchg_dc_props,
+	.num_properties = ARRAY_SIZE(smbchg_dc_props),
+	.get_property = smbchg_dc_get_property,
+};
+
 /**
  * @brief smbchg_init() - Main initialization routine
  *
@@ -2142,14 +2283,22 @@ static int smbchg_init(struct smbchg_chip *chip)
 		return ret;
 	}
 
-	/* Enable periodic AICL rerun on the USB charge path */
+	/* Enable periodic AICL rerun on the charge paths in use */
 	ret = smbchg_sec_masked_write(chip,
-					 chip->base + SMBCHG_MISC_TRIM_OPT_15_8,
-					 AICL_RERUN_MASK, AICL_RERUN_USB_BIT);
+				      chip->base + SMBCHG_MISC_TRIM_OPT_15_8,
+				      AICL_RERUN_MASK,
+				      AICL_RERUN_USB_BIT |
+				      (chip->dc_icl_ua ? AICL_RERUN_DC_BIT : 0));
 	if (ret) {
 		dev_err(chip->dev, "Failed to enable AICL rerun: %pe\n",
 			ERR_PTR(ret));
 		return ret;
+	}
+
+	if (chip->dc_icl_ua) {
+		ret = smbchg_dc_init(chip);
+		if (ret)
+			return ret;
 	}
 
 	/* Apply input policy once USB is already present at probe. */
@@ -2205,9 +2354,19 @@ static int smbchg_probe(struct platform_device *pdev)
 	INIT_DELAYED_WORK(&chip->src_det_work, smbchg_src_det_work);
 	INIT_DELAYED_WORK(&chip->sdp_float_work, smbchg_sdp_float_work);
 	INIT_DELAYED_WORK(&chip->temp_work, smbchg_temp_work);
+	INIT_DELAYED_WORK(&chip->dc_det_work, smbchg_dc_det_work);
 	ret = smbchg_temp_parse(chip);
 	if (ret)
 		return dev_err_probe(chip->dev, ret, "bad qcom,temp-zones\n");
+
+	/* A wireless charging receiver on the DC input, and what to take from it */
+	of_property_read_u32(chip->dev->of_node,
+			     "qcom,wireless-input-current-microamp",
+			     &chip->dc_icl_ua);
+	if (chip->dc_icl_ua && (chip->dc_icl_ua < DC_ILIM_MIN_UA ||
+				chip->dc_icl_ua > DC_ILIM_MAX_UA))
+		return dev_err_probe(chip->dev, -EINVAL,
+				     "bad wireless input current\n");
 
 	/* Initialize OTG regulator */
 	chip->otg_rdesc.id = -1;
@@ -2242,6 +2401,16 @@ static int smbchg_probe(struct platform_device *pdev)
 		dev_err(chip->dev, "Failed to register USB power supply: %pe\n",
 			chip->usb_psy);
 		return PTR_ERR(chip->usb_psy);
+	}
+
+	if (chip->dc_icl_ua) {
+		/* The USB supply wakes the system for both */
+		supply_config.no_wakeup_source = true;
+		chip->dc_psy = devm_power_supply_register(
+			chip->dev, &smbchg_dc_psy_desc, &supply_config);
+		if (IS_ERR(chip->dc_psy))
+			return dev_err_probe(chip->dev, PTR_ERR(chip->dc_psy),
+					     "Failed to register wireless power supply\n");
 	}
 
 	ret = power_supply_get_battery_info(chip->usb_psy, &chip->batt_info);
@@ -2310,6 +2479,8 @@ static int smbchg_probe(struct platform_device *pdev)
 		/* IRQ unused */
 		if (!smbchg_irqs[i].handler)
 			continue;
+		if (smbchg_irqs[i].handler == smbchg_handle_dcin && !chip->dc_psy)
+			continue;
 
 		irq = of_irq_get_byname(pdev->dev.of_node, smbchg_irqs[i].name);
 		if (irq < 0) {
@@ -2339,10 +2510,13 @@ static int smbchg_probe(struct platform_device *pdev)
 	 * not connect until the cable is replugged.
 	 */
 	smbchg_queue_src_det(chip);
+	if (chip->dc_psy)
+		smbchg_queue_dc_det(chip);
 	return 0;
 
 put_batt_info:
 	wakeup_source_unregister(chip->host_ws);
+	cancel_delayed_work_sync(&chip->dc_det_work);
 	cancel_delayed_work_sync(&chip->temp_work);
 	if (chip->temp_batt)
 		power_supply_put(chip->temp_batt);
@@ -2356,6 +2530,7 @@ static void smbchg_remove(struct platform_device *pdev)
 	struct smbchg_chip *chip = platform_get_drvdata(pdev);
 
 	cancel_delayed_work_sync(&chip->src_det_work);
+	cancel_delayed_work_sync(&chip->dc_det_work);
 	cancel_delayed_work_sync(&chip->sdp_float_work);
 	cancel_delayed_work_sync(&chip->temp_work);
 	wakeup_source_unregister(chip->host_ws);

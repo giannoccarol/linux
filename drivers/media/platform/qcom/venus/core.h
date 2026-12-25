@@ -158,6 +158,9 @@ struct venus_format {
  * @video_path: an interconnect handle to video to/from memory path
  * @cpucfg_path: an interconnect handle to cpu configuration path
  * @pmdomains:	a pointer to a list of pmdomains
+ * @iommu:	the IOMMU, where it shares the power domain of the core
+ * @power_nb:	notifier of the power domain shared with the IOMMU
+ * @power_lost:	the power was cut since the core was suspended
  * @opp_pmdomain: an OPP power-domain
  * @resets: an array of reset signals
  * @vdev_dec:	a reference to video device structure for decoder instances
@@ -215,6 +218,9 @@ struct venus_core {
 	struct icc_path *video_path;
 	struct icc_path *cpucfg_path;
 	struct dev_pm_domain_list *pmdomains;
+	struct device *iommu;
+	struct notifier_block power_nb;
+	bool power_lost;
 	struct dev_pm_domain_list *opp_pmdomain;
 	struct reset_control *resets[VIDC_RESETS_NUM_MAX];
 	struct video_device *vdev_dec;

@@ -393,6 +393,56 @@ static int venus_ocmem_get(struct venus_core *core)
 	return 0;
 }
 
+static int venus_power_notify(struct notifier_block *nb, unsigned long action, void *data)
+{
+	struct venus_core *core = container_of(nb, struct venus_core, power_nb);
+
+	if (action == GENPD_NOTIFY_OFF)
+		core->power_lost = true;
+
+	return NOTIFY_OK;
+}
+
+static int venus_iommu_get(struct venus_core *core)
+{
+	struct platform_device *pdev;
+	struct device_node *np;
+	int ret;
+
+	core->power_lost = true;
+	if (!core->res->regs_hold_iommu)
+		return 0;
+
+	np = of_parse_phandle(core->dev->of_node, "iommus", 0);
+	if (!np)
+		return -ENODEV;
+
+	pdev = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!pdev)
+		return -ENODEV;
+
+	core->power_nb.notifier_call = venus_power_notify;
+	ret = dev_pm_genpd_add_notifier(core->pmdomains->pd_devs[0], &core->power_nb);
+	if (ret) {
+		put_device(&pdev->dev);
+		return ret;
+	}
+	core->iommu = &pdev->dev;
+
+	return 0;
+}
+
+static void venus_iommu_put(struct venus_core *core)
+{
+	if (!core->iommu)
+		return;
+
+	dev_pm_genpd_remove_notifier(core->pmdomains->pd_devs[0]);
+	put_device(core->iommu);
+	core->iommu = NULL;
+}
+
 static int venus_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -457,9 +507,13 @@ static int venus_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	ret = dma_set_mask_and_coherent(dev, core->res->dma_mask);
+	ret = venus_iommu_get(core);
 	if (ret)
 		goto err_core_put;
+
+	ret = dma_set_mask_and_coherent(dev, core->res->dma_mask);
+	if (ret)
+		goto err_iommu_put;
 
 	dma_set_max_seg_size(dev, UINT_MAX);
 
@@ -470,13 +524,13 @@ static int venus_probe(struct platform_device *pdev)
 
 	ret = hfi_create(core, &venus_core_ops);
 	if (ret)
-		goto err_core_put;
+		goto err_iommu_put;
 
 	ret = devm_request_threaded_irq(dev, core->irq, hfi_isr, venus_isr_thread,
 					IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
 					"venus", core);
 	if (ret)
-		goto err_core_put;
+		goto err_iommu_put;
 
 	venus_assign_register_offsets(core);
 
@@ -561,6 +615,8 @@ err_runtime_disable:
 	v4l2_device_unregister(&core->v4l2_dev);
 err_hfi_destroy:
 	hfi_destroy(core);
+err_iommu_put:
+	venus_iommu_put(core);
 err_core_put:
 	if (core->pm_ops->core_put)
 		core->pm_ops->core_put(core);
@@ -591,6 +647,7 @@ static void venus_remove(struct platform_device *pdev)
 	pm_runtime_put_sync(dev);
 	pm_runtime_disable(dev);
 
+	venus_iommu_put(core);
 	if (pm_ops->core_put)
 		pm_ops->core_put(core);
 
@@ -613,6 +670,32 @@ static void venus_core_shutdown(struct platform_device *pdev)
 	pm_runtime_put_sync(core->dev);
 }
 
+/*
+ * TZ starts the firmware again only after a power collapse. The IOMMU may still
+ * hold the power domain when the core is resumed: it is suspended after the core,
+ * by a work. The reference it got for this resume is the last one, then: drop it
+ * for a moment.
+ */
+static int venus_power_cycle(struct venus_core *core)
+{
+	int i, ret;
+
+	for (i = 0; i < 100; i++) {
+		pm_runtime_put_sync_suspend(core->iommu);
+		ret = pm_runtime_get_sync(core->iommu);
+		if (ret < 0)
+			return ret;
+
+		if (core->power_lost)
+			return 0;
+
+		/* Someone else was at it, a buffer being unmapped */
+		usleep_range(50, 100);
+	}
+
+	return -EBUSY;
+}
+
 static __maybe_unused int venus_runtime_suspend(struct device *dev)
 {
 	struct venus_core *core = dev_get_drvdata(dev);
@@ -622,6 +705,8 @@ static __maybe_unused int venus_runtime_suspend(struct device *dev)
 	ret = hfi_core_suspend(core);
 	if (ret)
 		return ret;
+
+	core->power_lost = false;
 
 	if (pm_ops->core_power) {
 		ret = pm_ops->core_power(core, POWER_OFF);
@@ -674,6 +759,12 @@ static __maybe_unused int venus_runtime_resume(struct device *dev)
 	const struct venus_pm_ops *pm_ops = core->pm_ops;
 	int ret;
 
+	if (core->iommu && !core->power_lost) {
+		ret = venus_power_cycle(core);
+		if (ret)
+			return ret;
+	}
+
 	ret = icc_set_bw(core->video_path, kbps_to_icc(20000), 0);
 	if (ret)
 		return ret;
@@ -695,6 +786,7 @@ static __maybe_unused int venus_runtime_resume(struct device *dev)
 	return 0;
 
 err_core_power:
+	core->power_lost = false;
 	if (pm_ops->core_power)
 		pm_ops->core_power(core, POWER_OFF);
 err_cpucfg_path:

@@ -7,6 +7,8 @@
 
 #include "mac.h"
 
+#include <linux/ip.h>
+#include <linux/ipv6.h>
 #include <net/addrconf.h>
 #include <net/if_inet6.h>
 #include <net/mac80211.h>
@@ -19,7 +21,7 @@
 static bool ath10k_wow_unicast;
 module_param_named(wow_unicast, ath10k_wow_unicast, bool, 0644);
 MODULE_PARM_DESC(wow_unicast,
-		 "Wake up on any frame for a connected station and when the connection is lost, in addition to the configured triggers");
+		 "Wake up on the packets for a connected station and when the connection is lost, in addition to the configured triggers");
 
 static const struct wiphy_wowlan_support ath10k_wowlan_support = {
 	.flags = WIPHY_WOWLAN_DISCONNECT |
@@ -317,6 +319,143 @@ static int ath10k_vif_wow_add_pattern(struct ath10k_vif *arvif,
 	return ret;
 }
 
+/* A pattern for the frames to the station of type @proto (any type if it is 0)
+ * that have, @offset bytes after the Ethernet header, @len bytes equal to @data
+ */
+static int ath10k_vif_wow_add_frame(struct ath10k_vif *arvif, int pattern_id,
+				    __be16 proto, int offset, const void *data,
+				    int len)
+{
+	u8 frame[ETH_HLEN + sizeof(struct ipv6hdr)] = {};
+	u8 mask[DIV_ROUND_UP(sizeof(frame), BITS_PER_BYTE)] = {};
+	struct cfg80211_pkt_pattern pattern = {
+		.pattern = frame,
+		.mask = mask,
+		.pattern_len = ETH_ALEN,
+	};
+	int i;
+
+	memcpy(frame, arvif->vif->addr, ETH_ALEN);
+	for (i = 0; i < ETH_ALEN; i++)
+		mask[i / BITS_PER_BYTE] |= BIT(i % BITS_PER_BYTE);
+
+	if (proto) {
+		memcpy(frame + 2 * ETH_ALEN, &proto, sizeof(proto));
+		for (i = 2 * ETH_ALEN; i < ETH_HLEN; i++)
+			mask[i / BITS_PER_BYTE] |= BIT(i % BITS_PER_BYTE);
+		pattern.pattern_len = ETH_HLEN;
+	}
+
+	if (len) {
+		offset += ETH_HLEN;
+		memcpy(frame + offset, data, len);
+		for (i = offset; i < offset + len; i++)
+			mask[i / BITS_PER_BYTE] |= BIT(i % BITS_PER_BYTE);
+		pattern.pattern_len = offset + len;
+	}
+
+	return ath10k_vif_wow_add_pattern(arvif, &pattern, pattern_id);
+}
+
+/* The different /64 networks of the station. An address used by a translator
+ * (464XLAT) is an anycast one. Returns how many they are, @max + 1 if they are
+ * more than @max
+ */
+static int ath10k_wow_get_ipv6_prefixes(struct ath10k_vif *arvif,
+					__be64 *prefixes, int max, bool *global)
+{
+	struct wireless_dev *wdev = ieee80211_vif_to_wdev(arvif->vif);
+	struct inet6_ifaddr *ifa;
+	struct ifacaddr6 *aca;
+	struct inet6_dev *idev;
+	__be64 prefix;
+	int n = 0, i;
+
+	if (!IS_ENABLED(CONFIG_IPV6) || !wdev || !wdev->netdev)
+		return 0;
+
+	rcu_read_lock();
+	idev = __in6_dev_get(wdev->netdev);
+	if (!idev)
+		goto out;
+
+	read_lock_bh(&idev->lock);
+	list_for_each_entry(ifa, &idev->addr_list, if_list) {
+		if (ifa->flags & IFA_F_DADFAILED)
+			continue;
+		if (!(ipv6_addr_type(&ifa->addr) & IPV6_ADDR_LINKLOCAL))
+			*global = true;
+		memcpy(&prefix, &ifa->addr, sizeof(prefix));
+		for (i = 0; i < n && prefixes[i] != prefix; i++)
+			;
+		if (i < n)
+			continue;
+		if (n == max) {
+			n++;
+			break;
+		}
+		prefixes[n++] = prefix;
+	}
+	read_unlock_bh(&idev->lock);
+
+	for (aca = rcu_dereference(idev->ac_list); aca && n <= max;
+	     aca = rcu_dereference(aca->aca_next)) {
+		memcpy(&prefix, &aca->aca_addr, sizeof(prefix));
+		for (i = 0; i < n && prefixes[i] != prefix; i++)
+			;
+		if (i < n)
+			continue;
+		if (n < max)
+			prefixes[n] = prefix;
+		n++;
+	}
+out:
+	rcu_read_unlock();
+	return n;
+}
+
+/* Wake up on what is sent to this station. The destination of the frame does
+ * not say it: many access points deliver broadcast and multicast packets to
+ * every station as unicast frames, and the announcements of a TV would wake the
+ * host every few seconds. Look at the destination of the packet too. The frames
+ * of the key handshakes have none.
+ */
+static int ath10k_vif_wow_add_unicast(struct ath10k_vif *arvif, int pattern_id)
+{
+	const struct ieee80211_vif_cfg *cfg = &arvif->vif->cfg;
+	struct ath10k *ar = arvif->ar;
+	__be64 prefixes[8];
+	bool global = false;
+	int ret, i, n;
+
+	n = ath10k_wow_get_ipv6_prefixes(arvif, prefixes, ARRAY_SIZE(prefixes),
+					 &global);
+
+	/* No address yet, or too many of them: any frame */
+	if ((!cfg->arp_addr_cnt && !global) || n > ARRAY_SIZE(prefixes) ||
+	    cfg->arp_addr_cnt > IEEE80211_BSS_ARP_ADDR_LIST_LEN ||
+	    pattern_id + 1 + cfg->arp_addr_cnt + n > ar->wow.max_num_patterns)
+		return ath10k_vif_wow_add_frame(arvif, pattern_id, 0, 0, NULL, 0);
+
+	ret = ath10k_vif_wow_add_frame(arvif, pattern_id++, htons(ETH_P_PAE),
+				       0, NULL, 0);
+
+	for (i = 0; !ret && i < cfg->arp_addr_cnt; i++)
+		ret = ath10k_vif_wow_add_frame(arvif, pattern_id++,
+					       htons(ETH_P_IP),
+					       offsetof(struct iphdr, daddr),
+					       &cfg->arp_addr_list[i],
+					       sizeof(cfg->arp_addr_list[i]));
+
+	for (i = 0; !ret && i < n; i++)
+		ret = ath10k_vif_wow_add_frame(arvif, pattern_id++,
+					       htons(ETH_P_IPV6),
+					       offsetof(struct ipv6hdr, daddr),
+					       &prefixes[i], sizeof(prefixes[i]));
+
+	return ret;
+}
+
 static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
 				      struct cfg80211_wowlan *wowlan)
 {
@@ -389,14 +528,7 @@ static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
 
 	if (ath10k_wow_unicast && arvif->vdev_type == WMI_VDEV_TYPE_STA &&
 	    arvif->is_up && pattern_id < ar->wow.max_num_patterns) {
-		static const u8 mask = GENMASK(ETH_ALEN - 1, 0);
-		const struct cfg80211_pkt_pattern unicast = {
-			.pattern = arvif->vif->addr,
-			.mask = &mask,
-			.pattern_len = ETH_ALEN,
-		};
-
-		ret = ath10k_vif_wow_add_pattern(arvif, &unicast, pattern_id);
+		ret = ath10k_vif_wow_add_unicast(arvif, pattern_id);
 		if (ret)
 			return ret;
 

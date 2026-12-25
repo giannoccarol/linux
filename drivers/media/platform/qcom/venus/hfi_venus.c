@@ -1509,26 +1509,34 @@ static int venus_suspend_1xx(struct venus_core *core)
 	ret = venus_prepare_power_collapse(hdev, true);
 	if (ret) {
 		dev_err(dev, "prepare for power collapse fail (%d)\n", ret);
-		return ret;
+		/*
+		 * The firmware is gone: neither the core nor the system could
+		 * be suspended until it is started again.
+		 */
+		venus_set_state(hdev, VENUS_STATE_DEINIT);
+		if (!test_bit(0, &core->sys_error))
+			core->core_ops->event_notify(core, EVT_SYS_ERROR);
+		return -EBUSY;
 	}
 
+	/* If it has something to do again it stays on, and needs no other word */
 	mutex_lock(&hdev->lock);
 
 	if (hdev->last_packet_type != HFI_CMD_SYS_PC_PREP) {
 		mutex_unlock(&hdev->lock);
-		return -EINVAL;
+		return -EBUSY;
 	}
 
 	ret = venus_are_queues_empty(hdev);
 	if (ret < 0 || !ret) {
 		mutex_unlock(&hdev->lock);
-		return -EINVAL;
+		return -EBUSY;
 	}
 
 	ctrl_status = readl(cpu_cs_base + CPU_CS_SCIACMDARG0);
 	if (!(ctrl_status & CPU_CS_SCIACMDARG0_PC_READY)) {
 		mutex_unlock(&hdev->lock);
-		return -EINVAL;
+		return -EBUSY;
 	}
 
 	ret = venus_power_off(hdev);

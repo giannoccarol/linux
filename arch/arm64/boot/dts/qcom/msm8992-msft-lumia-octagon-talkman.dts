@@ -1100,6 +1100,7 @@
 				<&rpmpd MSM8994_VDDGFX>;
 		power-domain-names = "cx", "gfx";
 		qcom,floor-levels = <4 4>;
+		qcom,cpu-floor-khz = <768000>;
 		qcom,thermal-zones = "cpu0-thermal", "cpu2-thermal", "cpu3-thermal",
 				     "cpu4-thermal", "cpu5-thermal", "gpu-thermal",
 				     "popmem-thermal";

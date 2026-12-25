@@ -2746,15 +2746,13 @@ static int mmcc_msm8994_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	if (of_device_is_compatible(pdev->dev.of_node, "qcom,mmcc-msm8994")) {
-		oxili_gfx3d_src = clk_hw_get_clk(&oxili_gfx3d_clk.clkr.hw,
-						 "oxili-gx");
-		oxili_gx_hw_power_on = oxili_gx->pd.power_on;
-		if (oxili_gx_hw_power_on)
-			oxili_gx->pd.power_on = oxili_gx_pd_power_on;
-		raw_notifier_chain_register(&oxili_cx_gdsc.pd.power_notifiers,
-					    &oxili_cx_nb);
-	}
+	oxili_gfx3d_src = clk_hw_get_clk(&oxili_gfx3d_clk.clkr.hw, "oxili-gx");
+	oxili_gx_hw_power_on = oxili_gx->pd.power_on;
+	if (oxili_gx_hw_power_on)
+		oxili_gx->pd.power_on = oxili_gx_pd_power_on;
+	raw_notifier_chain_register(&oxili_cx_gdsc.pd.power_notifiers,
+				    &oxili_cx_nb);
+
 	return 0;
 }
 

@@ -173,6 +173,7 @@ static void a4xx_enable_hwcg(struct msm_gpu *gpu)
 
 static bool a4xx_me_init(struct msm_gpu *gpu)
 {
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct msm_ringbuffer *ring = gpu->rb[0];
 
 	OUT_PKT3(ring, CP_ME_INIT, 17);
@@ -190,12 +191,32 @@ static bool a4xx_me_init(struct msm_gpu *gpu)
 	OUT_RING(ring, 0x00000001);
 	OUT_RING(ring, 0x00000000);
 	OUT_RING(ring, 0x00000000);
-	OUT_RING(ring, 0x00000000);
+	/* Enable protected mode registers */
+	OUT_RING(ring, adreno_is_a430(adreno_gpu) ? 0x20000000 : 0x00000000);
 	OUT_RING(ring, 0x00000000);
 	OUT_RING(ring, 0x00000000);
 
 	adreno_flush(gpu, ring, REG_A4XX_CP_RB_WPTR);
 	return a4xx_idle(gpu);
+}
+
+static void a430_sptp_power_on(struct msm_gpu *gpu)
+{
+	u32 pwr;
+
+	/*
+	 * If the registers were kept, the CP may still be allowed to switch
+	 * SP/TP off, and with nothing to do it would not switch them on again
+	 */
+	gpu_write(gpu, REG_A4XX_CP_POWER_COLLAPSE_CNTL, 0);
+
+	/* Set the default register values; set SW_COLLAPSE to 0 */
+	gpu_write(gpu, REG_A4XX_RBBM_POWER_CNTL_IP, 0x778000);
+	if (read_poll_timeout(gpu_read, pwr,
+			      pwr & A4XX_RBBM_POWER_CNTL_IP_SP_TP_PWR_ON,
+			      5, 100000, false, gpu, REG_A4XX_RBBM_POWER_STATUS))
+		DRM_DEV_ERROR(gpu->dev->dev,
+			      "A430 SP/TP power-on timeout status=0x%08x\n", pwr);
 }
 
 /*
@@ -209,8 +230,6 @@ static bool a4xx_me_init(struct msm_gpu *gpu)
  */
 static void a430_reset_retained(struct msm_gpu *gpu)
 {
-	u32 pwr;
-
 	if (gpu_read(gpu, REG_A4XX_CP_ME_CNTL) & AXXX_CP_ME_CNTL_HALT)
 		return;
 
@@ -218,12 +237,7 @@ static void a430_reset_retained(struct msm_gpu *gpu)
 	gpu_read(gpu, REG_A4XX_RBBM_SW_RESET_CMD);
 	gpu_write(gpu, REG_A4XX_RBBM_SW_RESET_CMD, 0);
 
-	gpu_write(gpu, REG_A4XX_RBBM_POWER_CNTL_IP, 0x778000);
-	if (read_poll_timeout(gpu_read, pwr,
-			      pwr & A4XX_RBBM_POWER_CNTL_IP_SP_TP_PWR_ON,
-			      5, 100000, false, gpu, REG_A4XX_RBBM_POWER_STATUS))
-		DRM_DEV_ERROR(gpu->dev->dev,
-			      "A430 SP/TP power-on timeout status=0x%08x\n", pwr);
+	a430_sptp_power_on(gpu);
 }
 
 static int a4xx_hw_init(struct msm_gpu *gpu)
@@ -320,8 +334,10 @@ static int a4xx_hw_init(struct msm_gpu *gpu)
 	gpu_write(gpu, REG_A4XX_UCHE_TRAP_BASE_LO, lower_32_bits(adreno_gpu->uche_trap_base));
 	gpu_write(gpu, REG_A4XX_UCHE_TRAP_BASE_HI, upper_32_bits(adreno_gpu->uche_trap_base));
 
+	/* Bit 14: do not use the faster bootstrap of the A430 */
 	gpu_write(gpu, REG_A4XX_CP_DEBUG, (1 << 25) |
-			(adreno_is_a420(adreno_gpu) ? (1 << 29) : 0));
+			(adreno_is_a420(adreno_gpu) ? (1 << 29) : 0) |
+			(adreno_is_a430(adreno_gpu) ? (1 << 14) : 0));
 
 	/* On A430 enable SP regfile sleep for power savings */
 	/* TODO downstream does this for !420, so maybe applies for 405 too? */
@@ -410,7 +426,14 @@ static int a4xx_hw_init(struct msm_gpu *gpu)
 	/* clear ME_HALT to start micro engine */
 	gpu_write(gpu, REG_A4XX_CP_ME_CNTL, 0);
 
-	return a4xx_me_init(gpu) ? 0 : -EINVAL;
+	if (!a4xx_me_init(gpu))
+		return -EINVAL;
+
+	/* Let the CP switch SP/TP off when they have nothing to do */
+	if (adreno_is_a430(adreno_gpu) && adreno_patchid(adreno_gpu) >= 2)
+		gpu_write(gpu, REG_A4XX_CP_POWER_COLLAPSE_CNTL, 0x00400010);
+
+	return 0;
 }
 
 static void a4xx_recover(struct msm_gpu *gpu)
@@ -711,15 +734,9 @@ static int a4xx_pm_resume(struct msm_gpu *gpu) {
 		return ret;
 	}
 
-	if (adreno_is_a430(adreno_gpu)) {
-		unsigned int reg;
-		/* Set the default register values; set SW_COLLAPSE to 0 */
-		gpu_write(gpu, REG_A4XX_RBBM_POWER_CNTL_IP, 0x778000);
-		do {
-			udelay(5);
-			reg = gpu_read(gpu, REG_A4XX_RBBM_POWER_STATUS);
-		} while (!(reg & A4XX_RBBM_POWER_CNTL_IP_SP_TP_PWR_ON));
-	}
+	if (adreno_is_a430(adreno_gpu))
+		a430_sptp_power_on(gpu);
+
 	return 0;
 }
 

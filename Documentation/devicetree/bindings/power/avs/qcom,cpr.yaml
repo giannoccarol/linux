@@ -21,6 +21,8 @@ properties:
   compatible:
     items:
       - enum:
+          - qcom,msm8992-apc0-cpr
+          - qcom,msm8992-apc1-cpr
           - qcom,msm8994-apc0-cpr
           - qcom,msm8994-apc1-cpr
           - qcom,qcs404-cpr
@@ -58,11 +60,11 @@ properties:
 
   nvmem-cells:
     minItems: 9
-    maxItems: 13
+    maxItems: 14
 
   nvmem-cell-names:
     minItems: 9
-    maxItems: 13
+    maxItems: 14
 
 required:
   - compatible
@@ -118,6 +120,84 @@ allOf:
 
       required:
         - acc-syscon
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: qcom,msm8992-apc0-cpr
+    then:
+      properties:
+        acc-syscon: false
+
+        nvmem-cells:
+          items:
+            - description: CPR fuse revision
+            - description: Speed bin
+            - description: Corner 1 initial voltage
+            - description: Corner 2 initial voltage
+            - description: Corner 3 initial voltage
+            - description: Corner 4 initial voltage
+            - description: Corner 1 quotient
+            - description: Corner 2 quotient
+            - description: Corner 3 quotient
+            - description: Corner 4 quotient
+            - description: Corner 1 ring oscillator
+            - description: Corner 2 ring oscillator
+            - description: Corner 3 ring oscillator
+            - description: Corner 4 ring oscillator
+
+        nvmem-cell-names:
+          items:
+            - const: cpr_fuse_revision
+            - const: cpr_speed_bin
+            - const: cpr_init_voltage1
+            - const: cpr_init_voltage2
+            - const: cpr_init_voltage3
+            - const: cpr_init_voltage4
+            - const: cpr_quotient1
+            - const: cpr_quotient2
+            - const: cpr_quotient3
+            - const: cpr_quotient4
+            - const: cpr_ring_osc1
+            - const: cpr_ring_osc2
+            - const: cpr_ring_osc3
+            - const: cpr_ring_osc4
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: qcom,msm8992-apc1-cpr
+    then:
+      properties:
+        acc-syscon: false
+
+        nvmem-cells:
+          items:
+            - description: CPR fuse revision
+            - description: Corner 1 initial voltage
+            - description: Corner 2 initial voltage
+            - description: Corner 3 initial voltage
+            - description: Corner 1 quotient
+            - description: Corner 2 quotient
+            - description: Corner 3 quotient
+            - description: Corner 1 ring oscillator
+            - description: Corner 2 ring oscillator
+            - description: Corner 3 ring oscillator
+
+        nvmem-cell-names:
+          items:
+            - const: cpr_fuse_revision
+            - const: cpr_init_voltage1
+            - const: cpr_init_voltage2
+            - const: cpr_init_voltage3
+            - const: cpr_quotient1
+            - const: cpr_quotient2
+            - const: cpr_quotient3
+            - const: cpr_ring_osc1
+            - const: cpr_ring_osc2
+            - const: cpr_ring_osc3
 
   - if:
       properties:

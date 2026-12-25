@@ -158,6 +158,18 @@ struct cpr_fuses {
 	struct fuse_corner_data *fuse_corner_data;
 };
 
+/*
+ * What a fuse revision adds to the voltages and the quotients that the fuses
+ * of its parts give, for each fuse corner. In a speed bin of its own if the
+ * bin has a say in it.
+ */
+struct cpr_fuse_revision {
+	u32 revision;
+	u32 speed_bin;
+	const int *uV_adjust;
+	const int *quot_adjust;
+};
+
 struct corner_data {
 	unsigned int fuse_corner;
 	unsigned long freq;
@@ -180,6 +192,9 @@ struct cpr_desc {
 	unsigned int		clamp_timer_interval;
 
 	struct cpr_fuses cpr_fuses;
+	/* If there are any, a part with another revision is refused */
+	const struct cpr_fuse_revision *fuse_revisions;
+	unsigned int num_fuse_revisions;
 	int vdd_apc_step_uV;	/* if the regulator has no single step */
 	bool reduce_to_fuse_uV;
 	bool reduce_to_corner_uV;
@@ -245,6 +260,7 @@ struct cpr_drv {
 	const struct cpr_desc *desc;
 	const struct acc_desc *acc_desc;
 	const struct cpr_fuse *cpr_fuses;
+	const struct cpr_fuse_revision *fuse_revision;
 
 	struct dentry *debugfs;
 
@@ -891,6 +907,8 @@ static int cpr_fuse_corner_init(struct cpr_drv *drv)
 				      step_volt, drv);
 		if (uV < 0)
 			return uV;
+		if (drv->fuse_revision)
+			uV += drv->fuse_revision->uV_adjust[i];
 
 		fuse->min_uV = fdata->min_uV;
 		fuse->max_uV = fdata->max_uV;
@@ -914,6 +932,8 @@ static int cpr_fuse_corner_init(struct cpr_drv *drv)
 		fuse->quot *= fdata->quot_scale;
 		fuse->quot += fdata->quot_offset;
 		fuse->quot += fdata->quot_adjust;
+		if (drv->fuse_revision)
+			fuse->quot += drv->fuse_revision->quot_adjust[i];
 		fuse->step_quot = desc->step_quot[fuse->ring_osc_idx];
 
 		/* Populate acc settings */
@@ -1582,6 +1602,158 @@ static const struct cpr_acc_desc msm8994_apc1_cpr_acc_desc = {
 	.acc_desc = &msm8994_acc_desc,
 };
 
+/*
+ * MSM8992. The Cortex-A53 rail uses the four fuse corners. The lowest one of
+ * the Cortex-A57 rail has no CPU frequency and is left out, as on the MSM8994.
+ * The parts of the fuse revisions 0 and 1 run without a closed loop in the
+ * vendor kernel, and the speed bin 0 of the Cortex-A53 cluster ends at 1248 MHz:
+ * neither is here yet.
+ */
+static const struct cpr_fuse_revision msm8992_apc0_fuse_revisions[] = {
+	{
+		.revision = 2,
+		.speed_bin = 1,
+		.uV_adjust = (const int []){ 0, -15000, -35000, 95000 },
+		.quot_adjust = (const int []){ 20, -60, -90, 140 },
+	}, {
+		.revision = 3,
+		.speed_bin = 1,
+		.uV_adjust = (const int []){ 0, -15000, -25000, 45000 },
+		.quot_adjust = (const int []){ -70, -100, -100, 110 },
+	}, {
+		.revision = 4,
+		.speed_bin = 1,
+		.uV_adjust = (const int []){ 0, -15000, -25000, 0 },
+		.quot_adjust = (const int []){ -70, -100, -100, 0 },
+	},
+};
+
+static const struct cpr_desc msm8992_apc0_cpr_desc = {
+	.num_fuse_corners = 4,
+	.vdd_apc_step_uV = 5000,
+	.step_quot = (int []){ 12, 12, 12, 12, 12, 12, 12, 12 },
+	.timer_delay_us = 5000,
+	.timer_cons_up = 0,
+	.timer_cons_down = 2,
+	.up_threshold = 2,
+	.down_threshold = 4,
+	.idle_clocks = 15,
+	.gcnt_us = 1,
+	.vdd_apc_step_up_limit = 1,
+	.vdd_apc_step_down_limit = 1,
+	.cpr_fuses = {
+		.init_voltage_step = 10000,
+		.init_voltage_width = 6,
+		.fuse_corner_data = (struct fuse_corner_data[]){
+			{
+				.ref_uV = 900000,
+				.max_uV = 900000,
+				.min_uV = 700000,
+				.quot_scale = 10,
+			},
+			{
+				.ref_uV = 900000,
+				.max_uV = 900000,
+				.min_uV = 700000,
+				.max_quot_scale = 2000,
+				.quot_scale = 10,
+			},
+			{
+				.ref_uV = 1000000,
+				.max_uV = 1000000,
+				.min_uV = 800000,
+				.max_volt_scale = 2000,
+				.max_quot_scale = 2000,
+				.quot_scale = 10,
+			},
+			{
+				.ref_uV = 1230000,
+				.max_uV = 1180000,
+				.min_uV = 850000,
+				.max_volt_scale = 2000,
+				.max_quot_scale = 2000,
+				.quot_scale = 10,
+			},
+		},
+	},
+	.fuse_revisions = msm8992_apc0_fuse_revisions,
+	.num_fuse_revisions = ARRAY_SIZE(msm8992_apc0_fuse_revisions),
+	.reduce_to_corner_uV = true,
+};
+
+static const struct cpr_fuse_revision msm8992_apc1_fuse_revisions[] = {
+	{
+		.revision = 2,
+		.uV_adjust = (const int []){ 0, 30000, -5000 },
+		.quot_adjust = (const int []){ -21, 21, -42 },
+	}, {
+		.revision = 3,
+		.uV_adjust = (const int []){ 30000, -20000, -20000 },
+		.quot_adjust = (const int []){ 12, -84, -24 },
+	}, {
+		.revision = 4,
+		.uV_adjust = (const int []){ 30000, -20000, -20000 },
+		.quot_adjust = (const int []){ 12, -84, -24 },
+	},
+};
+
+static const struct cpr_desc msm8992_apc1_cpr_desc = {
+	.num_fuse_corners = 3,
+	.vdd_apc_step_uV = 5000,
+	.step_quot = (int []){ 12, 12, 12, 12, 12, 12, 12, 12 },
+	.timer_delay_us = 5000,
+	.timer_cons_up = 0,
+	.timer_cons_down = 2,
+	.up_threshold = 2,
+	.down_threshold = 4,
+	.idle_clocks = 15,
+	.gcnt_us = 1,
+	.vdd_apc_step_up_limit = 1,
+	.vdd_apc_step_down_limit = 1,
+	.clamp_timer_interval = 1,
+	.cpr_fuses = {
+		.init_voltage_step = 10000,
+		.init_voltage_width = 6,
+		.fuse_corner_data = (struct fuse_corner_data[]){
+			{
+				.ref_uV = 900000,
+				.max_uV = 900000,
+				.min_uV = 700000,
+				.quot_scale = 10,
+			},
+			{
+				.ref_uV = 1000000,
+				.max_uV = 1000000,
+				.min_uV = 745000,
+				.max_volt_scale = 2000,
+				.max_quot_scale = 2000,
+				.quot_scale = 10,
+			},
+			{
+				.ref_uV = 1230000,
+				.max_uV = 1180000,
+				.min_uV = 850000,
+				.max_volt_scale = 2000,
+				.max_quot_scale = 2000,
+				.quot_scale = 10,
+			},
+		},
+	},
+	.fuse_revisions = msm8992_apc1_fuse_revisions,
+	.num_fuse_revisions = ARRAY_SIZE(msm8992_apc1_fuse_revisions),
+	.reduce_to_corner_uV = true,
+};
+
+static const struct cpr_acc_desc msm8992_apc0_cpr_acc_desc = {
+	.cpr_desc = &msm8992_apc0_cpr_desc,
+	.acc_desc = &msm8994_acc_desc,
+};
+
+static const struct cpr_acc_desc msm8992_apc1_cpr_acc_desc = {
+	.cpr_desc = &msm8992_apc1_cpr_desc,
+	.acc_desc = &msm8994_acc_desc,
+};
+
 static int cpr_power_off(struct generic_pm_domain *domain)
 {
 	struct cpr_drv *drv = container_of(domain, struct cpr_drv, pd);
@@ -1763,6 +1935,33 @@ static void cpr_debugfs_init(struct cpr_drv *drv)
 			    drv, &cpr_debug_info_fops);
 }
 
+static int cpr_find_fuse_revision(struct cpr_drv *drv, u32 revision)
+{
+	const struct cpr_desc *desc = drv->desc;
+	unsigned int i;
+	u32 bin = 0;
+	int ret;
+
+	if (!desc->num_fuse_revisions)
+		return 0;
+
+	ret = nvmem_cell_read_variable_le_u32(drv->dev, "cpr_speed_bin", &bin);
+	if (ret && ret != -ENOENT)
+		return ret;
+
+	for (i = 0; i < desc->num_fuse_revisions; i++) {
+		if (desc->fuse_revisions[i].revision == revision &&
+		    desc->fuse_revisions[i].speed_bin == bin) {
+			drv->fuse_revision = &desc->fuse_revisions[i];
+			return 0;
+		}
+	}
+
+	return dev_err_probe(drv->dev, -ENODEV,
+			     "no data for fuse revision %u, speed bin %u\n",
+			     revision, bin);
+}
+
 static int cpr_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1822,6 +2021,10 @@ static int cpr_probe(struct platform_device *pdev)
 		if (ret)
 			return ret;
 	}
+
+	ret = cpr_find_fuse_revision(drv, cpr_rev);
+	if (ret)
+		return ret;
 
 	drv->cpr_fuses = cpr_get_fuses(drv);
 	if (IS_ERR(drv->cpr_fuses))
@@ -1888,6 +2091,8 @@ static void cpr_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id cpr_match_table[] = {
+	{ .compatible = "qcom,msm8992-apc0-cpr", .data = &msm8992_apc0_cpr_acc_desc },
+	{ .compatible = "qcom,msm8992-apc1-cpr", .data = &msm8992_apc1_cpr_acc_desc },
 	{ .compatible = "qcom,msm8994-apc0-cpr", .data = &msm8994_apc0_cpr_acc_desc },
 	{ .compatible = "qcom,msm8994-apc1-cpr", .data = &msm8994_apc1_cpr_acc_desc },
 	{ .compatible = "qcom,qcs404-cpr", .data = &qcs404_cpr_acc_desc },

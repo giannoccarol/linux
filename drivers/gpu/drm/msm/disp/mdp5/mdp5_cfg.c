@@ -1107,6 +1107,7 @@ static const struct mdp5_cfg_hw msm8992_config = {
 		.caps = MDP_PIPE_CAP_HFLIP | MDP_PIPE_CAP_VFLIP |
 				MDP_PIPE_CAP_CURSOR,
 	},
+	.max_pipe_width = 2048,
 	.lm = {
 		.count = 2,
 		.base = { 0x44000, 0x45000 },

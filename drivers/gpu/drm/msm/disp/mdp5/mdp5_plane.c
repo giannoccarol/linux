@@ -249,7 +249,7 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 	if (turned)
 		swap(src_w, src_h);
 
-	max_width = config->hw->lm.max_width << 16;
+	max_width = (config->hw->max_pipe_width ?: config->hw->lm.max_width) << 16;
 	max_height = config->hw->lm.max_height << 16;
 
 	/* Make sure source dimensions are within bounds. */

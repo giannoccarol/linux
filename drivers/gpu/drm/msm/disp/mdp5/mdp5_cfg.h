@@ -128,6 +128,7 @@ struct mdp5_cfg_hw {
 	struct mdp5_pipe_block pipe_rgb;
 	struct mdp5_pipe_block pipe_dma;
 	struct mdp5_pipe_block pipe_cursor;
+	uint32_t max_pipe_width;	/* of an image, when the mixers take more */
 	struct mdp5_lm_block  lm;
 	struct mdp5_sub_block dspp;
 	struct mdp5_sub_block ad;

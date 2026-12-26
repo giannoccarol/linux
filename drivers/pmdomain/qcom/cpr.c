@@ -241,6 +241,7 @@ struct cpr_drv {
 	unsigned long		flags;
 
 	struct corner		*corners;
+	unsigned int		early_state;	/* voted for before they were there */
 
 	const struct cpr_desc *desc;
 	const struct acc_desc *acc_desc;
@@ -751,19 +752,11 @@ static int cpr_config(struct cpr_drv *drv)
 	return 0;
 }
 
-static int cpr_set_performance_state(struct generic_pm_domain *domain,
-				     unsigned int state)
+static int cpr_set_corner(struct cpr_drv *drv, unsigned int state)
 {
-	struct cpr_drv *drv = container_of(domain, struct cpr_drv, pd);
 	struct corner *corner, *end;
 	enum voltage_change_dir dir;
 	int ret, new_uV;
-
-	guard(mutex)(&drv->lock);
-
-	/* The corners are set up once the CPU device has attached */
-	if (!drv->corners)
-		return -EAGAIN;
 
 	dev_dbg(drv->dev, "%s: setting perf state: %u (prev state: %u)\n",
 		__func__, state, cpr_get_cur_perf_state(drv));
@@ -807,6 +800,25 @@ static int cpr_set_performance_state(struct generic_pm_domain *domain,
 	drv->corner = corner;
 
 	return 0;
+}
+
+static int cpr_set_performance_state(struct generic_pm_domain *domain,
+				     unsigned int state)
+{
+	struct cpr_drv *drv = container_of(domain, struct cpr_drv, pd);
+
+	guard(mutex)(&drv->lock);
+
+	/*
+	 * The corners are set up once the CPU device has attached. The rail
+	 * stays as the boot loader left it until then: keep the vote.
+	 */
+	if (!drv->corners) {
+		drv->early_state = state;
+		return 0;
+	}
+
+	return cpr_set_corner(drv, state);
 }
 
 static int
@@ -1701,6 +1713,10 @@ static int cpr_pd_attach_dev(struct generic_pm_domain *domain,
 
 	dev_info(drv->dev, "driver initialized with %u OPPs\n",
 		 drv->num_corners);
+
+	/* genpd will not ask again for a level that it thinks is there */
+	if (drv->early_state)
+		return cpr_set_corner(drv, drv->early_state);
 
 	return 0;
 }

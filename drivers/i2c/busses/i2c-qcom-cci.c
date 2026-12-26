@@ -431,6 +431,14 @@ static int cci_i2c_write(struct cci *cci, u16 master,
 	return cci_run_queue(cci, master, queue);
 }
 
+static int cci_xfer_one(struct cci *cci, u16 master, struct i2c_msg *msg)
+{
+	if (msg->flags & I2C_M_RD)
+		return cci_i2c_read(cci, master, msg->addr, msg->buf, msg->len);
+
+	return cci_i2c_write(cci, master, msg->addr, msg->buf, msg->len);
+}
+
 static int cci_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
 {
 	struct cci_master *cci_master = i2c_get_adapdata(adap);
@@ -442,14 +450,16 @@ static int cci_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
 		goto err;
 
 	for (i = 0; i < num; i++) {
-		if (msgs[i].flags & I2C_M_RD)
-			ret = cci_i2c_read(cci, cci_master->master,
-					   msgs[i].addr, msgs[i].buf,
-					   msgs[i].len);
-		else
-			ret = cci_i2c_write(cci, cci_master->master,
-					    msgs[i].addr, msgs[i].buf,
-					    msgs[i].len);
+		ret = cci_xfer_one(cci, cci_master->master, &msgs[i]);
+
+		/*
+		 * The pull-ups of the bus are often on a supply of the sensors.
+		 * A master that is reset while it is off takes the low lines
+		 * for a busy bus, and its first transfer never ends. The
+		 * timeout has reset it again, now with the sensor on.
+		 */
+		if (ret == -ETIMEDOUT)
+			ret = cci_xfer_one(cci, cci_master->master, &msgs[i]);
 
 		if (ret < 0)
 			break;

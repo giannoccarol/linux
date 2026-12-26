@@ -539,6 +539,18 @@ restore_host0:
 	return ret;
 }
 
+/* Returns true if the link was still waiting for the rest of a frame */
+bool msm_dsi_end_frame(struct msm_dsi *msm_dsi)
+{
+	struct msm_dsi *trigger = msm_dsi;
+
+	/* The commands for both links go out with the lock of the second one */
+	if (IS_SYNC_NEEDED())
+		trigger = dsi_mgr_get_dsi(DSI_1);
+
+	return msm_dsi_host_end_frame(msm_dsi->host, trigger->host);
+}
+
 bool msm_dsi_manager_cmd_xfer_trigger(int id, u32 dma_base, u32 len)
 {
 	struct msm_dsi *msm_dsi = dsi_mgr_get_dsi(id);

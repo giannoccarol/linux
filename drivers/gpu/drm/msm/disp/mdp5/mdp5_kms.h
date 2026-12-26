@@ -47,6 +47,7 @@ struct mdp5_kms {
 
 	/* io/register spaces: */
 	void __iomem *mmio;
+	void __iomem *vbif;
 
 	struct clk *axi_clk;
 	struct clk *ahb_clk;
@@ -289,12 +290,15 @@ static inline uint32_t lm2ppdone(struct mdp5_hw_mixer *mixer)
 	return MDP5_IRQ_PING_PONG_0_DONE << mixer->pp;
 }
 
+void mdp5_set_panic_pipes(struct mdp5_kms *mdp5_kms, u32 pipes);
 void mdp5_set_irqmask(struct mdp_kms *mdp_kms, uint32_t irqmask,
 		uint32_t old_irqmask);
 void mdp5_irq_preinstall(struct msm_kms *kms);
 int mdp5_irq_postinstall(struct msm_kms *kms);
 void mdp5_irq_uninstall(struct msm_kms *kms);
 irqreturn_t mdp5_irq(struct msm_kms *kms);
+bool mdp5_intf_end_frame(struct mdp5_kms *mdp5_kms,
+			 struct mdp5_interface *intf);
 int mdp5_enable_vblank(struct msm_kms *kms, struct drm_crtc *crtc);
 void mdp5_disable_vblank(struct msm_kms *kms, struct drm_crtc *crtc);
 int mdp5_irq_domain_init(struct mdp5_kms *mdp5_kms);

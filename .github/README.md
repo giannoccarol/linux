@@ -47,6 +47,7 @@ the Lumia and its device tree unless a line says otherwise.
 | USB | `72831be739f` `1c321c1d8d5` `0f01d29e44f` | high-speed PHY setup, no LPM as a gadget, block held in reset in suspend | PHY support and node layout of davigamer987's OnePlus 2 |
 | Wi-Fi | `344ffffeb32` `d71e08b5516` `e3d9c1d6cad` | QCA6174A on PCIe1, pulse of the PCIe core reset, address of the phone given by userspace | sequencing of davigamer987's OnePlus 2; the reset was found by EpicLPer (Stefan Kern) in [`octagon-next`](https://github.com/EpicLPer/linux/tree/octagon-next) (`7bedb9e31385`, `003190c3e356`), from the ACPI tables of the phone |
 | CPU and GPU | `3adce9717b4` `93bb09ad66a` `a678c65665e` `694919f702d` `7ded1b5ad72` `66c0c898f95` `d118ba90edf` | frequencies per speed bin, idle states, power figures, GPU levels, interconnect of the clusters | CPR, cpufreq, CCI and cold rail drivers of davigamer987 |
+| GPU, revision 2 | `a8b92e83f34` `34a46b63c6c` `bb677d5bf87` | clock gating, power collapse of the shaders, protected mode and the right revision in the device tree: without them the GPU of an RM-1116 stopped after almost every rest; no wait for the shaders at every job | settings of the 3.10 kernel; EpicLPer measured on that phone which ones were missing |
 | Cost of a CPU frequency change | `69731e9d66f` `659f0059a8a` `2bdd6ef37e8` | requests to the RPM only when a bandwidth changes, bandwidth of the CPUs voted only while awake, `down_rate_limit_us` in schedutil | the vote while awake is the one of the 3.10 kernel; the name and the idea of the limit are those of the schedutil of the Android kernels (Steve Muckle, Linaro and Google) |
 | Supply of the multimedia blocks | `7d8a94c1aa5` | VDD_CX voted with the clocks of the display, cameras and video codec | levels of the 3.10 clock driver |
 | Audio | `67f4bbc7900` `8ea4247c0a8` `2c7a766fd07` `8ae49051577` | ADSP power, WCD9330 with its microphones, audio pool | codec and machine drivers of davigamer987 and Android4Lumia950 |
@@ -62,6 +63,7 @@ the Lumia and its device tree unless a line says otherwise.
 | Restart | `dcbe0cc819e` | no deadlock in the emergency remount, which kept a restart waiting for minutes | |
 | Charging and battery | `38b650e9c3d` `7a2a1d09381` `73ba4fc798c` `62b3dc957bc` `d7c89cb02f0` `b9705340231` | USB-C current from the UC120, temperature limits, battery gauge ready in 0.25 s instead of 20; Qi charging, seen by Android and with its own current limit; the contract with USB Power Delivery ports and chargers | UC120, charger and gauge drivers of Android4Lumia950; the Qi settings are those of the Qualcomm 3.10 charger driver, with the limit from the device tree of sonic011gamer (Android4Lumia950) |
 | Display | `ddb3f7bc8a3` `d0d32bd1f8c` `4c0864582cc` `e3e207fb196` `8cc57f7bedd` `2810c369427` `d06f66859e3` | brightness range, link speed, end of a frame, low power mode for the always-on display, 50 ms less to switch the display on | panel driver of sonic011gamer |
+| Stalled frames | `4cde4df0077` `cc371cee81f` `2d99e81223e` `3d64c959dd2` `4240f0d1803` | the DSI controller is in step before every frame, so the picture cannot stay shifted; a stalled frame is sent again before the display gets a reset; a clock lane that does not stop is forced to; memory priorities; no brightness commands while the panel is off | the recovery grows out of the one of davigamer987; controller reset, clock lane and priorities after the 3.10 kernel |
 | Sensors and vibration | `22f29935a1c` `dcc0949ee42` | power of the sensors, drive and brake of the motor | haptics driver of davigamer987 |
 | NFC | `1032dec49b8` `50d38a11948` | `/dev/pn54x` for the PN547 | the interface is the one of the NXP `nq-nci` and `pn54x` drivers |
 | Touch | `8e4509753b9` `19fb7faa288` `a297474acb9` `cb4569bcf92` `6f93c1c1c8f` `4c9fa11cc4e` `5c6890640fe` | double tap to wake, also with the always-on display; wakeup threshold of the 3.10 kernel, time between the taps settable from the device tree; no reset of the controller when the screen comes on, which lost the first touches | gesture support of davigamer987 |
@@ -93,7 +95,8 @@ Almost everything here is the work of others. The commits keep their authors.
   Lumia 950 and 950 XL.
 - **NXP**: the interface of the PN54x character device.
 - **EpicLPer** (Stefan Kern): IPA v2 driver and BAM DMA changes in this base,
-  and `octagon-next`, the reference for Wi-Fi on the Lumia.
+  `octagon-next`, the reference for Wi-Fi on the Lumia, and the tests on an RM-1116
+  behind the GPU and display fixes of December 26.
 - **Konrad Dybcio** and **Gustave Monce**: MSM8994 and Lumia 950/950 XL support
   in mainline Linux, with Krzysztof Kozlowski, Petr Vorel, Dang Huynh and the
   other contributors of those device trees.

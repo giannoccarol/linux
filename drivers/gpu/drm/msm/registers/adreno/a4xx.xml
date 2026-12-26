@@ -1510,6 +1510,7 @@ perhaps they should be taken with a grain of salt
 	<reg32 offset="0x022e" name="CP_DEBUG"/>
 	<reg32 offset="0x0231" name="CP_DEBUG_ECO_CONTROL"/>
 	<reg32 offset="0x0232" name="CP_DRAW_STATE_ADDR"/>
+	<reg32 offset="0x0234" name="CP_POWER_COLLAPSE_CNTL"/>
 	<array offset="0x0240" name="CP_PROTECT" stride="1" length="16">
 		<reg32 offset="0x0" name="REG" type="adreno_cp_protect"/>
 	</array>

@@ -5,7 +5,9 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
+#include <linux/iopoll.h>
 #include <linux/pm_domain.h>
+#include <linux/pm_runtime.h>
 #include <linux/sort.h>
 
 #include <drm/drm_atomic.h>
@@ -13,6 +15,7 @@
 #include <drm/drm_blend.h>
 #include <drm/drm_mode.h>
 #include <drm/drm_crtc.h>
+#include <drm/drm_drv.h>
 #include <drm/drm_flip_work.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_managed.h>
@@ -30,6 +33,7 @@ struct mdp5_crtc {
 	int id;
 	bool enabled;
 	bool rests;		/* the MDP may suspend between two frames */
+	u32 pipes;		/* the ones in the last frame */
 
 	spinlock_t lm_lock;     /* protect REG_MDP5_LM_* registers */
 
@@ -57,7 +61,9 @@ struct mdp5_crtc {
 	u32 pp_ended;
 	wait_queue_head_t pp_wait;
 
-	/* a stalled command-mode transfer: take the display down and back up */
+	/* a stalled command-mode transfer: once more, then a display reset */
+	struct mutex stall_lock;
+	unsigned long last_stall;
 	struct work_struct recover_work;
 	unsigned long last_recover;
 
@@ -82,6 +88,21 @@ static struct mdp5_kms *get_kms(struct drm_crtc *crtc)
 {
 	struct msm_drm_private *priv = crtc->dev->dev_private;
 	return to_mdp5_kms(to_mdp_kms(priv->kms));
+}
+
+/* One register for all the CRTCs */
+static void mdp5_crtc_set_pipes(struct drm_crtc *crtc, u32 pipes)
+{
+	struct mdp5_kms *mdp5_kms = get_kms(crtc);
+	struct drm_crtc *other;
+
+	guard(spinlock_irqsave)(&mdp5_kms->resource_lock);
+
+	to_mdp5_crtc(crtc)->pipes = pipes;
+	pipes = 0;
+	drm_for_each_crtc(other, crtc->dev)
+		pipes |= to_mdp5_crtc(other)->pipes;
+	mdp5_set_panic_pipes(mdp5_kms, pipes);
 }
 
 static void request_pending(struct drm_crtc *crtc, uint32_t pending)
@@ -539,6 +560,7 @@ static void mdp5_crtc_atomic_disable(struct drm_crtc *crtc,
 	mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->vblank);
 	atomic_set(&mdp5_crtc->pending, 0);
 	mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->err);
+	mdp5_crtc_set_pipes(crtc, 0);
 	pm_runtime_put_sync(dev);
 
 	if (crtc->state->event && !crtc->state->active) {
@@ -849,13 +871,25 @@ static void mdp5_crtc_atomic_begin(struct drm_crtc *crtc,
 	DBG("%s: begin", crtc->name);
 }
 
+/* The links count the lines: every frame has to find them at the top of it */
+static void mdp5_crtc_end_frame(struct drm_crtc *crtc)
+{
+	struct mdp5_pipeline *pipeline = mdp5_crtc_get_pipeline(crtc);
+	struct mdp5_kms *mdp5_kms = get_kms(crtc);
+
+	mdp5_intf_end_frame(mdp5_kms, pipeline->intf);
+	mdp5_intf_end_frame(mdp5_kms, pipeline->sintf);
+}
+
 static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 				   struct drm_atomic_commit *state)
 {
 	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
 	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
 	struct drm_device *dev = crtc->dev;
+	struct drm_plane *plane;
 	unsigned long flags;
+	u32 pipes = 0;
 
 	DBG("%s: event: %p", crtc->name, crtc->state->event);
 
@@ -877,14 +911,22 @@ static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 
 	blend_setup(crtc);
 
+	drm_atomic_crtc_for_each_plane(plane, crtc)
+		if (plane->state->visible)
+			pipes |= BIT(mdp5_plane_pipe(plane)) |
+				 BIT(mdp5_plane_right_pipe(plane));
+	mdp5_crtc_set_pipes(crtc, pipes);
+
 	/* PP_DONE irq is only used by command mode for now.
 	 * It is better to request pending before FLUSH and START trigger
 	 * to make sure no pp_done irq missed.
 	 * This is safe because no pp_done will happen before SW trigger
 	 * in command mode.
 	 */
-	if (mdp5_cstate->cmd_mode && crtc->state->active)
+	if (mdp5_cstate->cmd_mode && crtc->state->active) {
+		mdp5_crtc_end_frame(crtc);
 		request_pp_done_pending(crtc);
+	}
 
 	mdp5_crtc->flushed_mask = crtc_flush_all(crtc);
 
@@ -1270,12 +1312,27 @@ static void mdp5_crtc_pp_done_irq(struct mdp_irq *irq, uint32_t irqstatus)
 	mdp5_crtc_pp_end(mdp5_crtc);
 }
 
+/* Suspending the display does not reset the CTL */
+static int mdp5_crtc_abort_frame(struct drm_crtc *crtc)
+{
+	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
+	int ret;
+
+	ret = mdp5_ctl_reset(mdp5_cstate->ctl, &mdp5_cstate->pipeline);
+	if (ret)
+		dev_err(crtc->dev->dev, "CTL reset failed: %d\n", ret);
+	mdp5_crtc_end_frame(crtc);
+
+	return ret;
+}
+
 static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 {
 	struct drm_device *dev = crtc->dev;
 	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
 	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
 	struct mdp5_hw_mixer *mixer = mdp5_cstate->pipeline.mixer;
+	bool recover;
 	u32 kick;
 	int ret;
 
@@ -1294,17 +1351,37 @@ static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 		 * position in the panel for good. So wait for it to end; only
 		 * one that never does needs the reset.
 		 */
-		ret = mdp5_crtc_pp_wait(mdp5_crtc, kick, 500);
+		ret = mdp5_crtc_pp_wait(mdp5_crtc, kick, 100);
 		if (ret) {
 			dev_warn_ratelimited(dev->dev, "pp done %u ms late\n",
-					     jiffies_to_msecs(msecs_to_jiffies(500) - ret));
+					     jiffies_to_msecs(msecs_to_jiffies(100) - ret));
 			return;
 		}
 
-		/* Suspending the display does not reset the CTL */
-		ret = mdp5_ctl_reset(mdp5_cstate->ctl, &mdp5_cstate->pipeline);
-		if (ret)
-			dev_err(dev->dev, "CTL reset failed: %d\n", ret);
+		/* The end of a commit and the next one wait for the same one */
+		guard(mutex)(&mdp5_crtc->stall_lock);
+		if ((s32)(READ_ONCE(mdp5_crtc->pp_ended) - kick) >= 0)
+			return;
+
+		/*
+		 * The registers still hold the frame and the panel starts over
+		 * from its first line: it should be enough to send it once
+		 * more. When that does not help, or not for long, the whole
+		 * display needs a reset, unless it had one just now.
+		 */
+		recover = time_before(jiffies, mdp5_crtc->last_stall + 5 * HZ) &&
+			  time_after(jiffies, mdp5_crtc->last_recover + 5 * HZ);
+		mdp5_crtc->last_stall = jiffies;
+		ret = mdp5_crtc_abort_frame(crtc);
+		if (!ret && !recover) {
+			dev_warn_ratelimited(dev->dev, "%s: transfer stalled, sending the frame again\n",
+					     crtc->name);
+			mdp5_ctl_commit(mdp5_cstate->ctl, &mdp5_cstate->pipeline,
+					mdp5_crtc->flushed_mask, true);
+			if (mdp5_crtc_pp_wait(mdp5_crtc, kick, 100))
+				return;
+			mdp5_crtc_abort_frame(crtc);
+		}
 
 		/* The display reset waits for the flip and the transfer */
 		if (atomic_fetch_andnot(PENDING_FLIP, &mdp5_crtc->pending) &
@@ -1323,23 +1400,43 @@ static void mdp5_crtc_recover_worker(struct work_struct *work)
 {
 	struct mdp5_crtc *mdp5_crtc = container_of(work, struct mdp5_crtc,
 						   recover_work);
+	struct device *mdp = &get_kms(&mdp5_crtc->base)->pdev->dev;
 	struct drm_device *dev = mdp5_crtc->base.dev;
+	struct drm_modeset_acquire_ctx ctx;
 	struct drm_atomic_commit *state;
+	bool off;
 	int ret;
 
 	dev_warn(dev->dev, "%s: transfer stalled, resetting the display\n",
 		 mdp5_crtc->base.name);
 
-	state = drm_atomic_helper_suspend(dev);
+	/* A frame that comes in the meantime has to wait, not to fail */
+	DRM_MODESET_LOCK_ALL_BEGIN(dev, ctx, 0, ret);
+
+	state = drm_atomic_helper_duplicate_state(dev, &ctx);
 	if (IS_ERR(state)) {
-		dev_err(dev->dev, "display reset: suspend failed: %ld\n",
-			PTR_ERR(state));
-		return;
+		ret = PTR_ERR(state);
+		goto unlock;
 	}
 
-	ret = drm_atomic_helper_resume(dev, state);
+	ret = drm_atomic_helper_disable_all(dev, &ctx);
+	if (!ret) {
+		/*
+		 * Take the power away, so that nothing is left of what went
+		 * wrong: the autosuspend would not get to it in time.
+		 */
+		pm_runtime_suspend(mdp);
+		read_poll_timeout(pm_runtime_status_suspended, off, off, 1000,
+				  200000, false, mdp->parent);
+
+		ret = drm_atomic_helper_commit_duplicated_state(state, &ctx);
+	}
+	drm_atomic_commit_put(state);
+
+unlock:
+	DRM_MODESET_LOCK_ALL_END(dev, ctx, ret);
 	if (ret)
-		dev_err(dev->dev, "display reset: resume failed: %d\n", ret);
+		dev_err(dev->dev, "display reset failed: %d\n", ret);
 }
 
 static void mdp5_crtc_recover_cleanup(struct drm_device *dev, void *ptr)
@@ -1462,6 +1559,8 @@ struct drm_crtc *mdp5_crtc_init(struct drm_device *dev,
 	spin_lock_init(&mdp5_crtc->lm_lock);
 	spin_lock_init(&mdp5_crtc->cursor.lock);
 	init_waitqueue_head(&mdp5_crtc->pp_wait);
+	mutex_init(&mdp5_crtc->stall_lock);
+	mdp5_crtc->last_stall = jiffies - 5 * HZ;
 	INIT_WORK(&mdp5_crtc->recover_work, mdp5_crtc_recover_worker);
 	mdp5_crtc->last_recover = jiffies - 5 * HZ;
 

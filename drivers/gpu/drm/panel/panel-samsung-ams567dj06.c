@@ -347,6 +347,14 @@ static int ams567dj06_bl_update_status(struct backlight_device *bl)
 
 	guard(mutex)(&ctx->lock);
 
+	/*
+	 * The links may be on their way up or down, and a command that gets
+	 * stuck in them takes the next frames with it. The core sends the level
+	 * again when the panel is on.
+	 */
+	if (!ctx->on || ctx->held)
+		return 0;
+
 	/* The core turns the backlight off before the panel: not this time */
 	if (!brightness && ams567dj06_keep_on(ctx))
 		return 0;

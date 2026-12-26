@@ -134,6 +134,8 @@
 };
 
 &gpu {
+	/* These phones have the revision 2.1 of the chip */
+	compatible = "qcom,adreno-430.2", "qcom,adreno";
 	status = "okay";
 };
 

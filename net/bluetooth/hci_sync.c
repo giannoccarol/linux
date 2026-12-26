@@ -5273,6 +5273,13 @@ static int hci_dev_setup_sync(struct hci_dev *hdev)
 		}
 	}
 
+	/* A setup that failed says nothing about the address. A controller
+	 * which was given one stays configured, and the next open tries the
+	 * setup again: nobody would give it the address a second time.
+	 */
+	if (ret && bacmp(&hdev->public_addr, BDADDR_ANY))
+		return ret;
+
 	/* The transport driver can set these quirks before
 	 * creating the HCI device or in its setup callback.
 	 *

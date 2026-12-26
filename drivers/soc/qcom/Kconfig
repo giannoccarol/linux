@@ -68,7 +68,7 @@ config QCOM_LLCC
 	  Say yes here to enable LLCC slice driver.
 
 config QCOM_CCI_SCALING
-	tristate "Qualcomm MSM8994 CCI clock scaling"
+	bool "Qualcomm MSM8994 CCI clock scaling"
 	depends on CPU_FREQ && PM_GENERIC_DOMAINS && OF
 	default ARCH_QCOM
 	help

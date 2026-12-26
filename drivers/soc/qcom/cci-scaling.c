@@ -4,6 +4,10 @@
  * that the current frequencies of the CPU clusters map to, and votes on
  * the power domain of the rail it shares with a cluster for the level its
  * rate needs.
+ *
+ * Without that vote the rail goes as low as the cluster can bear, which is too
+ * low for the CCI at the rate that the boot loader leaves it at: cpufreq waits
+ * for this driver, and nobody can take it away again.
  */
 
 #include <linux/clk.h>
@@ -65,9 +69,8 @@ static unsigned int cci_cluster_khz(const struct cci_map *map)
 	return khz;
 }
 
-static void cci_scaling_work(struct work_struct *work)
+static int cci_scaling_update(struct cci_scaling *cs)
 {
-	struct cci_scaling *cs = container_of(work, struct cci_scaling, work);
 	unsigned long target = 0;
 	unsigned int level, khz;
 	int i, ret;
@@ -81,13 +84,16 @@ static void cci_scaling_work(struct work_struct *work)
 	}
 	guard(mutex)(&cs->lock);
 
-	/* Before cpufreq has a frequency, keep the rate and vote for it */
-	if (!target)
+	/*
+	 * Before cpufreq has a frequency the cluster on this rail does not vote
+	 * either: keep the rate, at a level that is enough for both.
+	 */
+	if (target) {
+		level = cci_lookup(cs->levels, cs->num_levels, target);
+	} else {
 		target = cs->cur_khz;
-	if (!target)
-		return;
-
-	level = cci_lookup(cs->levels, cs->num_levels, target);
+		level = cs->levels[cs->num_levels - 1];
+	}
 
 	/*
 	 * Up: the rail first, then the clock; down: the reverse.  A vote that
@@ -97,16 +103,16 @@ static void cci_scaling_work(struct work_struct *work)
 	if (target > cs->cur_khz) {
 		ret = dev_pm_genpd_set_performance_state(cs->dev, level);
 		if (ret)
-			return;
+			return ret;
 		cs->cur_level = level;
 		ret = clk_set_rate(cs->clk, target * 1000);
 		if (ret) {
 			dev_err_ratelimited(cs->dev, "CCI to %lu kHz failed: %d\n",
 					    target, ret);
-			return;
+			return ret;
 		}
 		cs->cur_khz = target;
-		return;
+		return 0;
 	}
 
 	if (target < cs->cur_khz) {
@@ -114,14 +120,24 @@ static void cci_scaling_work(struct work_struct *work)
 		if (ret) {
 			dev_err_ratelimited(cs->dev, "CCI to %lu kHz failed: %d\n",
 					    target, ret);
-			return;
+			return ret;
 		}
 		cs->cur_khz = target;
 	}
 
-	if (level != cs->cur_level &&
-	    !dev_pm_genpd_set_performance_state(cs->dev, level))
+	if (level != cs->cur_level) {
+		ret = dev_pm_genpd_set_performance_state(cs->dev, level);
+		if (ret)
+			return ret;
 		cs->cur_level = level;
+	}
+
+	return 0;
+}
+
+static void cci_scaling_work(struct work_struct *work)
+{
+	cci_scaling_update(container_of(work, struct cci_scaling, work));
 }
 
 static int cci_scaling_notifier(struct notifier_block *nb, unsigned long event,
@@ -203,7 +219,12 @@ static int cci_scaling_probe(struct platform_device *pdev)
 		return ret;
 
 	cs->cur_khz = clk_get_rate(cs->clk) / 1000;
-	platform_set_drvdata(pdev, cs);
+
+	ret = cci_scaling_update(cs);
+	if (ret) {
+		pm_runtime_put(dev);
+		return dev_err_probe(dev, ret, "no vote for the rail\n");
+	}
 
 	cs->nb.notifier_call = cci_scaling_notifier;
 	ret = cpufreq_register_notifier(&cs->nb, CPUFREQ_TRANSITION_NOTIFIER);
@@ -212,19 +233,10 @@ static int cci_scaling_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	/* Vote for the level of the rate the CCI runs at now */
+	/* For what cpufreq did in the meantime, should it be there already */
 	queue_work(system_highpri_wq, &cs->work);
 
 	return 0;
-}
-
-static void cci_scaling_remove(struct platform_device *pdev)
-{
-	struct cci_scaling *cs = platform_get_drvdata(pdev);
-
-	cpufreq_unregister_notifier(&cs->nb, CPUFREQ_TRANSITION_NOTIFIER);
-	cancel_work_sync(&cs->work);
-	pm_runtime_put(cs->dev);
 }
 
 static const struct of_device_id cci_scaling_of_match[] = {
@@ -235,13 +247,13 @@ MODULE_DEVICE_TABLE(of, cci_scaling_of_match);
 
 static struct platform_driver cci_scaling_driver = {
 	.probe = cci_scaling_probe,
-	.remove = cci_scaling_remove,
 	.driver = {
 		.name = "qcom-cci-scaling",
 		.of_match_table = cci_scaling_of_match,
+		.suppress_bind_attrs = true,
 	},
 };
-module_platform_driver(cci_scaling_driver);
+builtin_platform_driver(cci_scaling_driver);
 
 MODULE_DESCRIPTION("Qualcomm MSM8994 CCI clock scaling");
 MODULE_LICENSE("GPL");

@@ -14,6 +14,7 @@
 
 /delete-node/ &mpss_mem;
 /delete-node/ &adsp_mem;
+/delete-node/ &rmtfs_mem;
 
 / {
 	model = "Microsoft Lumia 950";
@@ -55,6 +56,24 @@
 		adsp_mem: memory@ce00000 {
 			reg = <0 0x0ce00000 0 0x1400000>;
 			no-map;
+		};
+
+		/*
+		 * The place of the Lumia 950 XL (0x6e80000) is part of the
+		 * firmware hole here: the phone resets as soon as the modem
+		 * uses it. It stays reserved.
+		 */
+		memory@6e80000 {
+			reg = <0 0x06e80000 0 0x180000>;
+			no-map;
+		};
+
+		rmtfs_mem: memory@dd800000 {
+			compatible = "qcom,rmtfs-mem";
+			reg = <0 0xdd800000 0 0x180000>;
+			no-map;
+
+			qcom,client-id = <1>;
 		};
 	};
 };

@@ -274,6 +274,11 @@
 	qcom,dsi-phy-regulator-ldo-mode;
 };
 
+&hdmi {
+	/* The common file has the address of the MSM8994 */
+	reg = <0xfd9a0000 0x38c>;
+};
+
 /*
  * QCA6174A Wi-Fi on PCIe0, wired as on the 950 XL and its PCIe1: the module's
  * 3.3 V LDO is enabled by PM8994 GPIO 9 (WLAN_LDO_3V_CTRL, shared with BT),

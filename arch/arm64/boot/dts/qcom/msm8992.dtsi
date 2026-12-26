@@ -196,6 +196,16 @@
 	reg-names = "dsi_pll", "dsi_phy", "dsi_phy_regulator";
 };
 
+&hdmi {
+	reg = <0xfd9a0000 0x38c>,
+	      <0xfc4b8000 0x6fff>;
+};
+
+&hdmi_phy {
+	reg = <0xfd9a0600 0xac4>,
+	      <0xfd9a1200 0x0cc>;
+};
+
 /delete-node/ &apc0_cpr_quot1;
 /delete-node/ &apc0_cpr_quot2;
 /delete-node/ &apc0_cpr_quot3;

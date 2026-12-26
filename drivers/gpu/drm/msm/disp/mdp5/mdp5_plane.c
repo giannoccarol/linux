@@ -47,6 +47,13 @@ static void mdp5_plane_install_properties(struct drm_plane *plane,
 					   DRM_MODE_ROTATE_180 |
 					   DRM_MODE_REFLECT_X |
 					   DRM_MODE_REFLECT_Y);
+	drm_plane_create_color_properties(plane,
+			BIT(DRM_COLOR_YCBCR_BT601) |
+			BIT(DRM_COLOR_YCBCR_BT709) |
+			BIT(DRM_COLOR_YCBCR_BT2020),
+			BIT(DRM_COLOR_YCBCR_LIMITED_RANGE) |
+			BIT(DRM_COLOR_YCBCR_FULL_RANGE),
+			DRM_COLOR_YCBCR_BT601, DRM_COLOR_YCBCR_LIMITED_RANGE);
 	drm_plane_create_alpha_property(plane);
 	drm_plane_create_blend_mode_property(plane,
 			BIT(DRM_MODE_BLEND_PIXEL_NONE) |
@@ -772,6 +779,7 @@ struct phase_step {
 static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
 				 struct mdp5_hw_pipe *hwpipe,
 				 struct drm_framebuffer *fb,
+				 struct csc_cfg *csc,
 				 struct phase_step *step,
 				 struct pixel_ext *pe,
 				 u32 scale_config, u32 hdecm, u32 vdecm,
@@ -857,9 +865,8 @@ static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
 	}
 
 	if (hwpipe->caps & MDP_PIPE_CAP_CSC) {
-		if (MSM_FORMAT_IS_YUV(format))
-			csc_enable(mdp5_kms, pipe,
-					mdp_get_default_csc_cfg(CSC_YUV2RGB));
+		if (csc)
+			csc_enable(mdp5_kms, pipe, csc);
 		else
 			csc_disable(mdp5_kms, pipe);
 	}
@@ -878,6 +885,7 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	struct mdp5_hw_pipe *right_hwpipe;
 	const struct msm_format *format;
 	uint32_t nplanes, config = 0;
+	struct csc_cfg *csc = NULL;
 	struct phase_step step = { { 0 } };
 	struct pixel_ext pe = { { 0 } };
 	uint32_t hdecm = 0, vdecm = 0;
@@ -970,13 +978,17 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	hflip = !!(rotation & DRM_MODE_REFLECT_X);
 	vflip = !!(rotation & DRM_MODE_REFLECT_Y);
 
-	mdp5_hwpipe_mode_set(mdp5_kms, hwpipe, fb, &step, &pe,
+	if (MSM_FORMAT_IS_YUV(format))
+		csc = mdp_get_yuv2rgb_csc_cfg(pstate->color_encoding,
+					      pstate->color_range);
+
+	mdp5_hwpipe_mode_set(mdp5_kms, hwpipe, fb, csc, &step, &pe,
 			     config, hdecm, vdecm, hflip, vflip,
 			     crtc_x, crtc_y, crtc_w, crtc_h,
 			     src_img_w, src_img_h,
 			     src_x, src_y, src_w, src_h);
 	if (right_hwpipe)
-		mdp5_hwpipe_mode_set(mdp5_kms, right_hwpipe, fb, &step, &pe,
+		mdp5_hwpipe_mode_set(mdp5_kms, right_hwpipe, fb, csc, &step, &pe,
 				     config, hdecm, vdecm, hflip, vflip,
 				     crtc_x + crtc_w, crtc_y, crtc_w, crtc_h,
 				     src_img_w, src_img_h,

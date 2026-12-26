@@ -44,6 +44,7 @@ the Lumia and its device tree unless a line says otherwise.
 | Restart | `dcbe0cc819e` | no deadlock in the emergency remount, which kept a restart waiting for minutes | |
 | Charging and battery | `38b650e9c3d` `7a2a1d09381` `73ba4fc798c` `62b3dc957bc` `d7c89cb02f0` `b9705340231` | USB-C current from the UC120, temperature limits, battery gauge ready in 0.25 s instead of 20; Qi charging, seen by Android and with its own current limit; the contract with USB Power Delivery ports and chargers | UC120, charger and gauge drivers of Android4Lumia950; the Qi settings are those of the Qualcomm 3.10 charger driver, with the limit from the device tree of sonic011gamer (Android4Lumia950) |
 | Display | `ddb3f7bc8a3` `d0d32bd1f8c` `4c0864582cc` `e3e207fb196` `8cc57f7bedd` `2810c369427` `d06f66859e3` | brightness range, link speed, end of a frame, low power mode for the always-on display, 50 ms less to switch the display on | panel driver of sonic011gamer |
+| Phone held sideways | `267df205946` `6da5af7e4b7` `63d9cce9ab8` `d5162127a54` | the planes of the display turn an image by 90 degrees through the rotator of the MDP, so a video does not need the GPU; each video converted with its own colours (BT.601, BT.709, BT.2020); a 4K video on two pipes has the memory for both | the rotator follows `mdss_mdp_rotator.c`, `mdss_mdp_intf_writeback.c` and `mdss_mdp_wb.c` of the Qualcomm 3.10 kernel (Code Aurora Forum): order of the registers, limits on the bus, clocks of the ports |
 | Stalled frames | `4cde4df0077` `cc371cee81f` `2d99e81223e` `3d64c959dd2` `4240f0d1803` | the DSI controller is in step before every frame, so the picture cannot stay shifted; a stalled frame is sent again before the display gets a reset; a clock lane that does not stop is forced to; memory priorities; no brightness commands while the panel is off | the recovery grows out of the one of davigamer987; controller reset, clock lane and priorities after the 3.10 kernel |
 | Sensors and vibration | `22f29935a1c` `dcc0949ee42` | power of the sensors, drive and brake of the motor | haptics driver of davigamer987 |
 | NFC | `1032dec49b8` `50d38a11948` | `/dev/pn54x` for the PN547 | the interface is the one of the NXP `nq-nci` and `pn54x` drivers |
@@ -75,6 +76,11 @@ Almost everything here is the work of others. The commits keep their authors.
 - **hraj9258**: the rear flash, the IMX230 and its lens on the 3.10 kernel of the
   Lumia 950 and 950 XL.
 - **NXP**: the interface of the PN54x character device.
+- **Qualcomm** and the **Code Aurora Forum** (Adrian Salido-Moreno, Sree Sesha
+  Aravind Vadrevu, Ujwal Patel, Ingrid Gallardo, Jayant Shekhar and others): the
+  display driver of the 3.10 kernel, `drivers/video/msm/mdss`, which the rotator
+  follows, and so do the recovery of the stalled frames and the memory priorities.
+- **Rob Clark** and the contributors of drm/msm: the MDP5 driver all this is written on.
 - **EpicLPer** (Stefan Kern): IPA v2 driver and BAM DMA changes in this base,
   `octagon-next`, the reference for Wi-Fi on the Lumia, and the tests on an RM-1116
   behind the GPU, display and camera fixes of December 26.

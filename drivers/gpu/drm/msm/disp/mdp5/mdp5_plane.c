@@ -5,6 +5,8 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
+#include <linux/string_choices.h>
+
 #include <drm/drm_atomic.h>
 #include <drm/drm_blend.h>
 #include <drm/drm_damage_helper.h>
@@ -40,13 +42,20 @@ static void mdp5_plane_install_properties(struct drm_plane *plane,
 		struct drm_mode_object *obj)
 {
 	unsigned int zpos;
+	unsigned int rotations = DRM_MODE_ROTATE_0 | DRM_MODE_ROTATE_180 |
+				 DRM_MODE_REFLECT_X | DRM_MODE_REFLECT_Y;
 
-	drm_plane_create_rotation_property(plane,
-					   DRM_MODE_ROTATE_0,
-					   DRM_MODE_ROTATE_0 |
-					   DRM_MODE_ROTATE_180 |
-					   DRM_MODE_REFLECT_X |
-					   DRM_MODE_REFLECT_Y);
+	if (get_kms(plane)->rot)
+		rotations |= DRM_MODE_ROTATE_90 | DRM_MODE_ROTATE_270;
+
+	drm_plane_create_rotation_property(plane, DRM_MODE_ROTATE_0, rotations);
+	drm_plane_create_color_properties(plane,
+			BIT(DRM_COLOR_YCBCR_BT601) |
+			BIT(DRM_COLOR_YCBCR_BT709) |
+			BIT(DRM_COLOR_YCBCR_BT2020),
+			BIT(DRM_COLOR_YCBCR_LIMITED_RANGE) |
+			BIT(DRM_COLOR_YCBCR_FULL_RANGE),
+			DRM_COLOR_YCBCR_BT601, DRM_COLOR_YCBCR_LIMITED_RANGE);
 	drm_plane_create_alpha_property(plane);
 	drm_plane_create_blend_mode_property(plane,
 			BIT(DRM_MODE_BLEND_PIXEL_NONE) |
@@ -78,6 +87,7 @@ mdp5_plane_atomic_print_state(struct drm_printer *p,
 	drm_printf(p, "\tnormalized_zpos=%u\n", pstate->base.normalized_zpos);
 	drm_printf(p, "\talpha=%u\n", pstate->base.alpha);
 	drm_printf(p, "\tstage=%s\n", stage2name(pstate->stage));
+	drm_printf(p, "\tturned=%s\n", str_yes_no(pstate->turned));
 }
 
 static void mdp5_plane_reset(struct drm_plane *plane)
@@ -110,6 +120,9 @@ mdp5_plane_duplicate_state(struct drm_plane *plane)
 
 	__drm_atomic_helper_plane_duplicate_state(plane, &mdp5_state->base);
 
+	/* Each state has its own, see mdp5_plane_prepare_fb() */
+	mdp5_state->turned = NULL;
+
 	return &mdp5_state->base;
 }
 
@@ -135,26 +148,45 @@ static const struct drm_plane_funcs mdp5_plane_funcs = {
 static int mdp5_plane_prepare_fb(struct drm_plane *plane,
 				 struct drm_plane_state *new_state)
 {
-	bool needs_dirtyfb = to_mdp5_plane_state(new_state)->needs_dirtyfb;
+	struct mdp5_plane_state *mdp5_state = to_mdp5_plane_state(new_state);
+	bool needs_dirtyfb = mdp5_state->needs_dirtyfb;
+	struct mdp5_rot_buf *turned;
+	int ret;
 
 	if (!new_state->fb)
 		return 0;
 
 	drm_gem_plane_helper_prepare_fb(plane, new_state);
 
-	return msm_framebuffer_prepare(new_state->fb, needs_dirtyfb);
+	ret = msm_framebuffer_prepare(new_state->fb, needs_dirtyfb);
+	if (ret || !plane_enabled(new_state) ||
+	    !drm_rotation_90_or_270(new_state->rotation))
+		return ret;
+
+	turned = mdp5_rot_turn(get_kms(plane)->rot, plane->state, new_state);
+	if (IS_ERR(turned)) {
+		msm_framebuffer_cleanup(new_state->fb, needs_dirtyfb);
+		return PTR_ERR(turned);
+	}
+	mdp5_state->turned = turned;
+
+	return 0;
 }
 
 static void mdp5_plane_cleanup_fb(struct drm_plane *plane,
 				  struct drm_plane_state *old_state)
 {
+	struct mdp5_plane_state *mdp5_state = to_mdp5_plane_state(old_state);
 	struct drm_framebuffer *fb = old_state->fb;
-	bool needed_dirtyfb = to_mdp5_plane_state(old_state)->needs_dirtyfb;
+	bool needed_dirtyfb = mdp5_state->needs_dirtyfb;
 
 	if (!fb)
 		return;
 
 	DBG("%s: cleanup: FB[%u]", plane->name, fb->base.id);
+	if (mdp5_state->turned)
+		mdp5_rot_release(mdp5_state->turned);
+	mdp5_state->turned = NULL;
 	msm_framebuffer_cleanup(fb, needed_dirtyfb);
 }
 
@@ -181,6 +213,18 @@ static int mdp5_plane_drop_stale_hwpipes(struct drm_atomic_commit *s,
 	return 0;
 }
 
+/* What is left to the pipe that feeds the panel: the rotator flips too */
+static unsigned int mdp5_plane_flips(const struct drm_plane_state *state)
+{
+	if (drm_rotation_90_or_270(state->rotation))
+		return DRM_MODE_ROTATE_0;
+
+	return drm_rotation_simplify(state->rotation,
+				     DRM_MODE_ROTATE_0 |
+				     DRM_MODE_REFLECT_X |
+				     DRM_MODE_REFLECT_Y);
+}
+
 static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 					      struct drm_plane_state *state)
 {
@@ -192,6 +236,8 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 	bool need_right_hwpipe = false;
 	uint32_t max_width, max_height;
 	bool out_of_bounds = false;
+	bool turned = drm_rotation_90_or_270(state->rotation);
+	uint32_t src_w = state->src_w, src_h = state->src_h;
 	uint32_t caps = 0;
 	int min_scale, max_scale;
 	int ret;
@@ -199,21 +245,25 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 	DBG("%s: check (%d -> %d)", plane->name,
 			plane_enabled(old_state), plane_enabled(state));
 
+	/* The pipes read the image after the rotator, see mdp5_rot.c */
+	if (turned)
+		swap(src_w, src_h);
+
 	max_width = config->hw->lm.max_width << 16;
 	max_height = config->hw->lm.max_height << 16;
 
 	/* Make sure source dimensions are within bounds. */
-	if (state->src_h > max_height)
+	if (src_h > max_height)
 		out_of_bounds = true;
 
-	if (state->src_w > max_width) {
+	if (src_w > max_width) {
 		/* If source split is supported, we can go up to 2x
 		 * the max LM width, but we'd need to stage another
 		 * hwpipe to the right LM. So, the drm_plane would
 		 * consist of 2 hwpipes.
 		 */
 		if (config->hw->mdp.caps & MDP_CAP_SRC_SPLIT &&
-		    (state->src_w <= 2 * max_width))
+		    (src_w <= 2 * max_width))
 			need_right_hwpipe = true;
 		else
 			out_of_bounds = true;
@@ -246,18 +296,21 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 		struct mdp5_kms *mdp5_kms = get_kms(plane);
 		uint32_t blkcfg = 0;
 
+		if (turned) {
+			ret = mdp5_rot_check(state);
+			if (ret)
+				return ret;
+		}
+
 		format = msm_framebuffer_format(state->fb);
 		if (MSM_FORMAT_IS_YUV(format))
 			caps |= MDP_PIPE_CAP_SCALE | MDP_PIPE_CAP_CSC;
 
-		if (((state->src_w >> 16) != state->crtc_w) ||
-				((state->src_h >> 16) != state->crtc_h))
+		if (((src_w >> 16) != state->crtc_w) ||
+				((src_h >> 16) != state->crtc_h))
 			caps |= MDP_PIPE_CAP_SCALE;
 
-		rotation = drm_rotation_simplify(state->rotation,
-						 DRM_MODE_ROTATE_0 |
-						 DRM_MODE_REFLECT_X |
-						 DRM_MODE_REFLECT_Y);
+		rotation = mdp5_plane_flips(state);
 
 		if (rotation & DRM_MODE_REFLECT_X)
 			caps |= MDP_PIPE_CAP_HFLIP;
@@ -285,10 +338,14 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 			const struct msm_format *format =
 				msm_framebuffer_format(state->fb);
 
+			/* Each of the two pipes reads one half of the lines */
 			blkcfg = mdp5_smp_calculate(mdp5_kms->smp, format,
-					state->src_w >> 16, false);
+					(src_w >> 16) /
+					(need_right_hwpipe ? 2 : 1), false);
 
 			if (mdp5_state->hwpipe && (mdp5_state->hwpipe->blkcfg != blkcfg))
+				new_hwpipe = true;
+			if (mdp5_state->r_hwpipe && (mdp5_state->r_hwpipe->blkcfg != blkcfg))
 				new_hwpipe = true;
 		}
 
@@ -412,6 +469,11 @@ static int mdp5_plane_atomic_async_check(struct drm_plane *plane,
 	if (!mdp5_state->hwpipe)
 		return -EINVAL;
 
+	/* nor for what goes through the rotator */
+	if (plane->state->rotation != new_plane_state->rotation ||
+	    drm_rotation_90_or_270(new_plane_state->rotation))
+		return -EINVAL;
+
 	/* only allow changing of position(crtc x/y or src x/y) in fast path */
 	if (plane->state->crtc != new_plane_state->crtc ||
 	    plane->state->src_w != new_plane_state->src_w ||
@@ -486,26 +548,70 @@ static const struct drm_plane_helper_funcs mdp5_plane_helper_funcs = {
 		.atomic_async_update = mdp5_plane_atomic_async_update,
 };
 
-static void set_scanout_locked(struct mdp5_kms *mdp5_kms,
-			       enum mdp5_pipe pipe,
-			       struct drm_framebuffer *fb)
+void mdp5_image_from_fb(struct mdp5_image *image, struct drm_framebuffer *fb)
 {
+	int i;
+
+	image->format = msm_framebuffer_format(fb);
+	image->width = fb->width;
+	image->height = fb->height;
+	for (i = 0; i < ARRAY_SIZE(image->iova); i++) {
+		image->pitches[i] = fb->pitches[i];
+		image->iova[i] = msm_framebuffer_iova(fb, i);
+	}
+}
+
+/* Where a pipe reads and what; @format_bits: more of its SRC_FORMAT */
+void mdp5_pipe_set_image(struct mdp5_kms *mdp5_kms, enum mdp5_pipe pipe,
+			 const struct mdp5_image *image, u32 format_bits)
+{
+	const struct msm_format *format = image->format;
+
+	/*
+	 * SRC_IMG_SIZE is the whole source buffer; SRC_XY/SRC_SIZE select the
+	 * crop inside it.  Using the crop size here put any crop with an
+	 * offset outside the image, and the pipe fetched garbage lines
+	 * (horizontal streaks while windows slide or fade in).
+	 */
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_IMG_SIZE(pipe),
+			MDP5_PIPE_SRC_IMG_SIZE_WIDTH(image->width) |
+			MDP5_PIPE_SRC_IMG_SIZE_HEIGHT(image->height));
+
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_FORMAT(pipe),
+			MDP5_PIPE_SRC_FORMAT_A_BPC(format->bpc_a) |
+			MDP5_PIPE_SRC_FORMAT_R_BPC(format->bpc_r_cr) |
+			MDP5_PIPE_SRC_FORMAT_G_BPC(format->bpc_g_y) |
+			MDP5_PIPE_SRC_FORMAT_B_BPC(format->bpc_b_cb) |
+			COND(format->alpha_enable, MDP5_PIPE_SRC_FORMAT_ALPHA_ENABLE) |
+			MDP5_PIPE_SRC_FORMAT_CPP(format->bpp - 1) |
+			MDP5_PIPE_SRC_FORMAT_UNPACK_COUNT(format->unpack_count - 1) |
+			COND(format->flags & MSM_FORMAT_FLAG_UNPACK_TIGHT,
+			     MDP5_PIPE_SRC_FORMAT_UNPACK_TIGHT) |
+			MDP5_PIPE_SRC_FORMAT_FETCH_TYPE(format->fetch_type) |
+			MDP5_PIPE_SRC_FORMAT_CHROMA_SAMP(format->chroma_sample) |
+			format_bits);
+
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_UNPACK(pipe),
+			MDP5_PIPE_SRC_UNPACK_ELEM0(format->element[0]) |
+			MDP5_PIPE_SRC_UNPACK_ELEM1(format->element[1]) |
+			MDP5_PIPE_SRC_UNPACK_ELEM2(format->element[2]) |
+			MDP5_PIPE_SRC_UNPACK_ELEM3(format->element[3]));
+
+	/* not using secure mode: */
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_ADDR_SW_STATUS(pipe), 0);
+
 	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_STRIDE_A(pipe),
-			MDP5_PIPE_SRC_STRIDE_A_P0(fb->pitches[0]) |
-			MDP5_PIPE_SRC_STRIDE_A_P1(fb->pitches[1]));
+			MDP5_PIPE_SRC_STRIDE_A_P0(image->pitches[0]) |
+			MDP5_PIPE_SRC_STRIDE_A_P1(image->pitches[1]));
 
 	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_STRIDE_B(pipe),
-			MDP5_PIPE_SRC_STRIDE_B_P2(fb->pitches[2]) |
-			MDP5_PIPE_SRC_STRIDE_B_P3(fb->pitches[3]));
+			MDP5_PIPE_SRC_STRIDE_B_P2(image->pitches[2]) |
+			MDP5_PIPE_SRC_STRIDE_B_P3(image->pitches[3]));
 
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC0_ADDR(pipe),
-			msm_framebuffer_iova(fb, 0));
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC1_ADDR(pipe),
-			msm_framebuffer_iova(fb, 1));
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC2_ADDR(pipe),
-			msm_framebuffer_iova(fb, 2));
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC3_ADDR(pipe),
-			msm_framebuffer_iova(fb, 3));
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC0_ADDR(pipe), image->iova[0]);
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC1_ADDR(pipe), image->iova[1]);
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC2_ADDR(pipe), image->iova[2]);
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC3_ADDR(pipe), image->iova[3]);
 }
 
 /* Note: mdp5_plane->pipe_lock must be locked */
@@ -767,25 +873,22 @@ struct phase_step {
 
 static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
 				 struct mdp5_hw_pipe *hwpipe,
-				 struct drm_framebuffer *fb,
+				 const struct mdp5_image *image,
+				 struct csc_cfg *csc,
 				 struct phase_step *step,
 				 struct pixel_ext *pe,
 				 u32 scale_config, u32 hdecm, u32 vdecm,
 				 bool hflip, bool vflip,
 				 int crtc_x, int crtc_y,
 				 unsigned int crtc_w, unsigned int crtc_h,
-				 u32 src_img_w, u32 src_img_h,
 				 u32 src_x, u32 src_y,
 				 u32 src_w, u32 src_h)
 {
 	enum mdp5_pipe pipe = hwpipe->pipe;
 	bool has_pe = hwpipe->caps & MDP_PIPE_CAP_SW_PIX_EXT;
-	const struct msm_format *format =
-			msm_framebuffer_format(fb);
+	const struct msm_format *format = image->format;
 
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_IMG_SIZE(pipe),
-			MDP5_PIPE_SRC_IMG_SIZE_WIDTH(src_img_w) |
-			MDP5_PIPE_SRC_IMG_SIZE_HEIGHT(src_img_h));
+	mdp5_pipe_set_image(mdp5_kms, pipe, image, 0);
 
 	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_SIZE(pipe),
 			MDP5_PIPE_SRC_SIZE_WIDTH(src_w) |
@@ -803,33 +906,11 @@ static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
 			MDP5_PIPE_OUT_XY_X(crtc_x) |
 			MDP5_PIPE_OUT_XY_Y(crtc_y));
 
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_FORMAT(pipe),
-			MDP5_PIPE_SRC_FORMAT_A_BPC(format->bpc_a) |
-			MDP5_PIPE_SRC_FORMAT_R_BPC(format->bpc_r_cr) |
-			MDP5_PIPE_SRC_FORMAT_G_BPC(format->bpc_g_y) |
-			MDP5_PIPE_SRC_FORMAT_B_BPC(format->bpc_b_cb) |
-			COND(format->alpha_enable, MDP5_PIPE_SRC_FORMAT_ALPHA_ENABLE) |
-			MDP5_PIPE_SRC_FORMAT_CPP(format->bpp - 1) |
-			MDP5_PIPE_SRC_FORMAT_UNPACK_COUNT(format->unpack_count - 1) |
-			COND(format->flags & MSM_FORMAT_FLAG_UNPACK_TIGHT,
-			     MDP5_PIPE_SRC_FORMAT_UNPACK_TIGHT) |
-			MDP5_PIPE_SRC_FORMAT_FETCH_TYPE(format->fetch_type) |
-			MDP5_PIPE_SRC_FORMAT_CHROMA_SAMP(format->chroma_sample));
-
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_UNPACK(pipe),
-			MDP5_PIPE_SRC_UNPACK_ELEM0(format->element[0]) |
-			MDP5_PIPE_SRC_UNPACK_ELEM1(format->element[1]) |
-			MDP5_PIPE_SRC_UNPACK_ELEM2(format->element[2]) |
-			MDP5_PIPE_SRC_UNPACK_ELEM3(format->element[3]));
-
 	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_OP_MODE(pipe),
 			(hflip ? MDP5_PIPE_SRC_OP_MODE_FLIP_LR : 0) |
 			(vflip ? MDP5_PIPE_SRC_OP_MODE_FLIP_UD : 0) |
 			COND(has_pe, MDP5_PIPE_SRC_OP_MODE_SW_PIX_EXT_OVERRIDE) |
 			MDP5_PIPE_SRC_OP_MODE_BWC(BWC_LOSSLESS));
-
-	/* not using secure mode: */
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_ADDR_SW_STATUS(pipe), 0);
 
 	if (hwpipe->caps & MDP_PIPE_CAP_SW_PIX_EXT)
 		mdp5_write_pixel_ext(mdp5_kms, pipe, format,
@@ -853,14 +934,11 @@ static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
 	}
 
 	if (hwpipe->caps & MDP_PIPE_CAP_CSC) {
-		if (MSM_FORMAT_IS_YUV(format))
-			csc_enable(mdp5_kms, pipe,
-					mdp_get_default_csc_cfg(CSC_YUV2RGB));
+		if (csc)
+			csc_enable(mdp5_kms, pipe, csc);
 		else
 			csc_disable(mdp5_kms, pipe);
 	}
-
-	set_scanout_locked(mdp5_kms, pipe, fb);
 }
 
 static int mdp5_plane_mode_set(struct drm_plane *plane,
@@ -869,11 +947,14 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 {
 	struct drm_plane_state *pstate = plane->state;
 	struct mdp5_hw_pipe *hwpipe = to_mdp5_plane_state(pstate)->hwpipe;
+	struct mdp5_rot_buf *turned = to_mdp5_plane_state(pstate)->turned;
 	struct mdp5_kms *mdp5_kms = get_kms(plane);
 	enum mdp5_pipe pipe = hwpipe->pipe;
 	struct mdp5_hw_pipe *right_hwpipe;
 	const struct msm_format *format;
+	struct mdp5_image image;
 	uint32_t nplanes, config = 0;
+	struct csc_cfg *csc = NULL;
 	struct phase_step step = { { 0 } };
 	struct pixel_ext pe = { { 0 } };
 	uint32_t hdecm = 0, vdecm = 0;
@@ -884,7 +965,6 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	unsigned int crtc_w, crtc_h;
 	uint32_t src_x, src_y;
 	uint32_t src_w, src_h;
-	uint32_t src_img_w, src_img_h;
 	int ret;
 
 	nplanes = fb->format->num_planes;
@@ -893,13 +973,23 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	if (WARN_ON(nplanes > pipe2nclients(pipe)))
 		return -EINVAL;
 
-	format = msm_framebuffer_format(fb);
-	pix_format = format->pixel_format;
+	if (turned) {
+		/* All of it, and nothing else, is what there is to see */
+		image = turned->image;
+		src_x = 0;
+		src_y = 0;
+		src_w = image.width << 16;
+		src_h = image.height << 16;
+	} else {
+		mdp5_image_from_fb(&image, fb);
+		src_x = src->x1;
+		src_y = src->y1;
+		src_w = drm_rect_width(src);
+		src_h = drm_rect_height(src);
+	}
 
-	src_x = src->x1;
-	src_y = src->y1;
-	src_w = drm_rect_width(src);
-	src_h = drm_rect_height(src);
+	format = image.format;
+	pix_format = format->pixel_format;
 
 	crtc_x = dest->x1;
 	crtc_y = dest->y1;
@@ -911,15 +1001,6 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	src_y = src_y >> 16;
 	src_w = src_w >> 16;
 	src_h = src_h >> 16;
-
-	/*
-	 * SRC_IMG_SIZE is the whole source buffer; SRC_XY/SRC_SIZE select the
-	 * crop inside it.  Using the crop size here put any crop with an
-	 * offset outside the image, and the pipe fetched garbage lines
-	 * (horizontal streaks while windows slide or fade in).
-	 */
-	src_img_w = fb->width;
-	src_img_h = fb->height;
 
 	DBG("%s: FB[%u] %u,%u,%u,%u -> CRTC[%u] %d,%d,%u,%u", plane->name,
 			fb->base.id, src_x, src_y, src_w, src_h,
@@ -959,23 +1040,22 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	config |= get_scale_config(format, src_h, crtc_h, false, vig);
 	DBG("scale config = %x", config);
 
-	rotation = drm_rotation_simplify(pstate->rotation,
-					 DRM_MODE_ROTATE_0 |
-					 DRM_MODE_REFLECT_X |
-					 DRM_MODE_REFLECT_Y);
+	rotation = mdp5_plane_flips(pstate);
 	hflip = !!(rotation & DRM_MODE_REFLECT_X);
 	vflip = !!(rotation & DRM_MODE_REFLECT_Y);
 
-	mdp5_hwpipe_mode_set(mdp5_kms, hwpipe, fb, &step, &pe,
+	if (MSM_FORMAT_IS_YUV(format))
+		csc = mdp_get_yuv2rgb_csc_cfg(pstate->color_encoding,
+					      pstate->color_range);
+
+	mdp5_hwpipe_mode_set(mdp5_kms, hwpipe, &image, csc, &step, &pe,
 			     config, hdecm, vdecm, hflip, vflip,
 			     crtc_x, crtc_y, crtc_w, crtc_h,
-			     src_img_w, src_img_h,
 			     src_x, src_y, src_w, src_h);
 	if (right_hwpipe)
-		mdp5_hwpipe_mode_set(mdp5_kms, right_hwpipe, fb, &step, &pe,
+		mdp5_hwpipe_mode_set(mdp5_kms, right_hwpipe, &image, csc, &step, &pe,
 				     config, hdecm, vdecm, hflip, vflip,
 				     crtc_x + crtc_w, crtc_y, crtc_w, crtc_h,
-				     src_img_w, src_img_h,
 				     src_x + src_w, src_y, src_w, src_h);
 
 	return ret;

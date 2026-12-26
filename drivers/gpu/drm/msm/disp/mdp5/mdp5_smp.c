@@ -276,6 +276,12 @@ static void write_smp_alloc_regs(struct mdp5_smp *smp)
 	}
 }
 
+/* The registers do not survive when the MDP is off */
+void mdp5_smp_restore(struct mdp5_smp *smp)
+{
+	write_smp_alloc_regs(smp);
+}
+
 static void write_smp_fifo_regs(struct mdp5_smp *smp)
 {
 	struct mdp5_kms *mdp5_kms = get_kms(smp);
@@ -292,6 +298,30 @@ static void write_smp_fifo_regs(struct mdp5_smp *smp)
 		mdp5_write(mdp5_kms, REG_MDP5_PIPE_REQPRIO_FIFO_WM_2(pipe),
 			   smp->pipe_reqprio_fifo_wm2[pipe]);
 	}
+}
+
+/*
+ * Blocks that stay with a pipe which is not one of those of the planes, from
+ * before there is any commit. mdp5_smp_restore() brings them to the hardware.
+ */
+int mdp5_smp_reserve(struct mdp5_smp *smp, enum mdp5_pipe pipe, uint32_t blkcfg)
+{
+	struct mdp5_smp_state *state =
+			&mdp5_get_existing_global_state(get_kms(smp))->smp;
+	int i, ret;
+
+	ret = mdp5_smp_assign(smp, state, pipe, blkcfg);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < pipe2nclients(pipe); i++) {
+		u32 cid = pipe2client(pipe, i);
+
+		update_smp_state(smp, cid, &state->client_state[cid]);
+	}
+	state->assigned &= ~BIT(pipe);
+
+	return 0;
 }
 
 void mdp5_smp_prepare_commit(struct mdp5_smp *smp, struct mdp5_smp_state *state)

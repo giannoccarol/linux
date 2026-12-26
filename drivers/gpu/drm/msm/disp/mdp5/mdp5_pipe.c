@@ -6,6 +6,23 @@
 
 #include "mdp5_kms.h"
 
+/*
+ * Skip if already in-use.. check both new and old state, since we cannot
+ * immediately re-use a pipe that is released in the current update in some
+ * cases:
+ *  (1) mdp5 can have SMP (non-double-buffered)
+ *  (2) hw pipe previously assigned to different CRTC (vblanks might not be
+ *      aligned)
+ */
+static bool mdp5_pipe_is_free(const struct mdp5_hw_pipe *hwpipe,
+			      const struct mdp5_hw_pipe_state *old_state,
+			      const struct mdp5_hw_pipe_state *new_state)
+{
+	return !new_state->hwpipe_to_plane[hwpipe->idx] &&
+	       !old_state->hwpipe_to_plane[hwpipe->idx];
+}
+
+/* @blkcfg is what each of the pipes needs */
 int mdp5_pipe_assign(struct drm_atomic_commit *s, struct drm_plane *plane,
 		     uint32_t caps, uint32_t blkcfg,
 		     struct mdp5_hw_pipe **hwpipe,
@@ -30,15 +47,7 @@ int mdp5_pipe_assign(struct drm_atomic_commit *s, struct drm_plane *plane,
 	for (i = 0; i < mdp5_kms->num_hwpipes; i++) {
 		struct mdp5_hw_pipe *cur = mdp5_kms->hwpipes[i];
 
-		/* skip if already in-use.. check both new and old state,
-		 * since we cannot immediately re-use a pipe that is
-		 * released in the current update in some cases:
-		 *  (1) mdp5 can have SMP (non-double-buffered)
-		 *  (2) hw pipe previously assigned to different CRTC
-		 *      (vblanks might not be aligned)
-		 */
-		if (new_state->hwpipe_to_plane[cur->idx] ||
-				old_state->hwpipe_to_plane[cur->idx])
+		if (!mdp5_pipe_is_free(cur, old_state, new_state))
 			continue;
 
 		/* skip if doesn't support some required caps: */
@@ -65,6 +74,10 @@ int mdp5_pipe_assign(struct drm_atomic_commit *s, struct drm_plane *plane,
 				     j++) {
 					struct mdp5_hw_pipe *r_cur =
 							mdp5_kms->hwpipes[j];
+
+					if (!mdp5_pipe_is_free(r_cur, old_state,
+							       new_state))
+						continue;
 
 					/* reject different types of hwpipes */
 					if (r_cur->caps != cur->caps)
@@ -94,9 +107,6 @@ int mdp5_pipe_assign(struct drm_atomic_commit *s, struct drm_plane *plane,
 	if (mdp5_kms->smp) {
 		int ret;
 
-		/* We don't support SMP and 2 hwpipes/plane together */
-		WARN_ON(r_hwpipe);
-
 		DBG("%s: alloc SMP blocks", (*hwpipe)->name);
 		ret = mdp5_smp_assign(mdp5_kms->smp, &new_global_state->smp,
 				(*hwpipe)->pipe, blkcfg);
@@ -104,6 +114,17 @@ int mdp5_pipe_assign(struct drm_atomic_commit *s, struct drm_plane *plane,
 			return -ENOMEM;
 
 		(*hwpipe)->blkcfg = blkcfg;
+
+		if (r_hwpipe) {
+			DBG("%s: alloc SMP blocks", (*r_hwpipe)->name);
+			ret = mdp5_smp_assign(mdp5_kms->smp,
+					      &new_global_state->smp,
+					      (*r_hwpipe)->pipe, blkcfg);
+			if (ret)
+				return -ENOMEM;
+
+			(*r_hwpipe)->blkcfg = blkcfg;
+		}
 	}
 
 	DBG("%s: assign to plane %s for caps %x",

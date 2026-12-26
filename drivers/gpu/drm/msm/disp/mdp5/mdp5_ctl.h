@@ -24,6 +24,7 @@ void mdp5_ctlm_hw_reset(struct mdp5_ctl_manager *ctlm);
  * which is then used to call the other mdp5_ctl_*(ctl, ...) functions.
  */
 struct mdp5_ctl *mdp5_ctlm_request(struct mdp5_ctl_manager *ctlm, int intf_num);
+struct mdp5_ctl *mdp5_ctlm_reserve(struct mdp5_ctl_manager *ctlm, int id);
 
 int mdp5_ctl_get_ctl_id(struct mdp5_ctl *ctl);
 

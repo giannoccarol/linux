@@ -62,6 +62,42 @@ static struct csc_cfg csc_convert[CSC_MAX] = {
 	},
 };
 
+#define YUV2RGB(y, r_cr, g_cb, g_cr, b_cb, y_bias)			\
+{									\
+	.type = CSC_YUV2RGB,						\
+	.matrix = {							\
+		(y), 0x0000, (r_cr),					\
+		(y), (g_cb), (g_cr),					\
+		(y), (b_cb), 0x0000					\
+	},								\
+	.pre_bias =	{ (y_bias), 0xff80, 0xff80 },			\
+	.post_bias =	{ 0x00, 0x00, 0x00 },				\
+	.pre_clamp =	{ 0x00, 0xff, 0x00, 0xff, 0x00, 0xff },		\
+	.post_clamp =	{ 0x00, 0xff, 0x00, 0xff, 0x00, 0xff },		\
+}
+
+/* The way back to RGB depends on how the video was made */
+static struct csc_cfg csc_yuv2rgb[DRM_COLOR_ENCODING_MAX][DRM_COLOR_RANGE_MAX] = {
+	[DRM_COLOR_YCBCR_BT601] = {
+		[DRM_COLOR_YCBCR_LIMITED_RANGE] =
+			YUV2RGB(0x0254, 0x0331, 0xff37, 0xfe60, 0x0409, 0xfff0),
+		[DRM_COLOR_YCBCR_FULL_RANGE] =
+			YUV2RGB(0x0200, 0x02ce, 0xff50, 0xfe92, 0x038b, 0x0000),
+	},
+	[DRM_COLOR_YCBCR_BT709] = {
+		[DRM_COLOR_YCBCR_LIMITED_RANGE] =
+			YUV2RGB(0x0254, 0x0396, 0xff93, 0xfeef, 0x043a, 0xfff0),
+		[DRM_COLOR_YCBCR_FULL_RANGE] =
+			YUV2RGB(0x0200, 0x0326, 0xffa0, 0xff10, 0x03b6, 0x0000),
+	},
+	[DRM_COLOR_YCBCR_BT2020] = {
+		[DRM_COLOR_YCBCR_LIMITED_RANGE] =
+			YUV2RGB(0x0254, 0x035b, 0xffa0, 0xfeb3, 0x0449, 0xfff0),
+		[DRM_COLOR_YCBCR_FULL_RANGE] =
+			YUV2RGB(0x0200, 0x02f3, 0xffac, 0xfedb, 0x03c3, 0x0000),
+	},
+};
+
 #define MDP_TILE_HEIGHT_DEFAULT	1
 #define MDP_TILE_HEIGHT_UBWC	4
 #define MDP_TILE_HEIGHT_NV12	8
@@ -656,4 +692,14 @@ struct csc_cfg *mdp_get_default_csc_cfg(enum csc_type type)
 		return NULL;
 
 	return &csc_convert[type];
+}
+
+struct csc_cfg *mdp_get_yuv2rgb_csc_cfg(enum drm_color_encoding encoding,
+					enum drm_color_range range)
+{
+	if (WARN_ON(encoding >= DRM_COLOR_ENCODING_MAX ||
+		    range >= DRM_COLOR_RANGE_MAX))
+		return NULL;
+
+	return &csc_yuv2rgb[encoding][range];
 }

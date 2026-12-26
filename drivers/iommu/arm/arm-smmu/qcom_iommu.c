@@ -1466,10 +1466,37 @@ static int __maybe_unused qcom_iommu_resume(struct device *dev)
 	return ret;
 }
 
+/*
+ * Writes are posted: the last invalidation of qcom_iommu_unmap() can still be
+ * on its way when the clocks stop. The camera unit shares the clock of its
+ * registers with the VFE, and a write that finds it off leaves that bus one
+ * step behind: every register gets what was meant for the one before, until
+ * the power of the whole camera goes off. What was written has arrived when a
+ * read comes back.
+ */
+static void qcom_iommu_wait_for_writes(struct qcom_iommu_dev *qcom_iommu)
+{
+	unsigned int i;
+
+	/* The rail of this one can be off by now */
+	if (qcom_iommu_is_msm8994_gpu(qcom_iommu->dev))
+		return;
+
+	for (i = 0; i <= qcom_iommu->max_asid; i++) {
+		struct qcom_iommu_ctx *ctx = qcom_iommu->ctxs[i];
+
+		if (ctx && !ctx->secured_ctx) {
+			iommu_readl(ctx, ARM_SMMU_CB_SCTLR);
+			return;
+		}
+	}
+}
+
 static int __maybe_unused qcom_iommu_suspend(struct device *dev)
 {
 	struct qcom_iommu_dev *qcom_iommu = dev_get_drvdata(dev);
 
+	qcom_iommu_wait_for_writes(qcom_iommu);
 	clk_bulk_disable_unprepare(CLK_NUM, qcom_iommu->clks);
 
 	return 0;

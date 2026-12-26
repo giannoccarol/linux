@@ -794,6 +794,12 @@ static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
 		if (!pstate->visible)
 			continue;
 
+		/* the MSM8994 has more planes than stages */
+		if (cnt == ARRAY_SIZE(pstates)) {
+			drm_dbg_atomic(dev, "too many planes! cnt=%d\n", cnt);
+			return -EINVAL;
+		}
+
 		pstates[cnt].plane = plane;
 		pstates[cnt].state = to_mdp5_plane_state(pstate);
 
@@ -844,9 +850,10 @@ static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
 	start = get_start_stage(crtc, crtc_state, &pstates[0].state->base);
 
 	/* verify that there are not too many planes attached to crtc
-	 * and that we don't have conflicting mixer stages:
+	 * and that we don't have conflicting mixer stages: nb_stages is the
+	 * top one, which the cursor takes when there is a cursor
 	 */
-	if ((cnt + start - 1) >= hw_cfg->lm.nb_stages) {
+	if ((cnt + start - 1) > hw_cfg->lm.nb_stages) {
 		drm_dbg_atomic(dev, "too many planes! cnt=%d, start stage=%d\n",
 			       cnt, start);
 		return -EINVAL;

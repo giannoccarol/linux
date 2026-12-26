@@ -477,10 +477,14 @@ void vfe46_isp_frame_start(struct vfe_device *vfe)
 			continue;
 
 		output = &vfe->line[vfe46_isp_lines[i]].output;
-		if (output->state != VFE_OUTPUT_SINGLE &&
-		    output->state != VFE_OUTPUT_CONTINUOUS)
+		if (output->state <= VFE_OUTPUT_RESERVED)
 			continue;
 
+		/*
+		 * One that waits for a buffer keeps its count: the parameters
+		 * of its last image may still be in line, behind those of the
+		 * images another output had queued before.
+		 */
 		slot = vfe->ops_gen1->wm_get_ping_pong_status(vfe, output->wm_idx[0]);
 		started[i] = output->sequence + !!output->buf[slot];
 	}

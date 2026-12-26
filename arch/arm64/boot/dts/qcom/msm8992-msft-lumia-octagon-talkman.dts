@@ -1241,7 +1241,7 @@
 };
 
 &cpp {
-	status = "disabled";
+	status = "okay";
 };
 
 /* The cameras have their own supplies, on only while they work */

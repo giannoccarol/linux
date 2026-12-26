@@ -434,6 +434,7 @@ static const struct mdp5_cfg_hw msm8x36_config = {
 	.max_clk = 366670000,
 };
 
+/* The same on MSM8992 */
 static const struct mdp5_reg_val msm8x94_qos_init[] = {
 	{ 0x17c, 0x0000ffff },	/* FIFO levels where a pipe asks for help */
 	{ 0x184, 0xc000ff00 },	/* ... and where it can do without */
@@ -1129,6 +1130,12 @@ static const struct mdp5_cfg_hw msm8992_config = {
 		.ab_inefficiency = 100,
 		.ib_inefficiency = 100,
 		.clk_inefficiency = 105
+	},
+	.qos = {
+		.init = msm8x94_qos_init,
+		.init_count = ARRAY_SIZE(msm8x94_qos_init),
+		.panic_ctrl = 0x178,
+		.vbif_prio = { 1, 2, 2, 2 },
 	},
 	.pp_split = {
 		.split_display_en = 0x2f4,

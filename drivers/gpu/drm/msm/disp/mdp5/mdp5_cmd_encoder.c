@@ -16,17 +16,37 @@ static struct mdp5_kms *get_kms(struct drm_encoder *encoder)
 	return to_mdp5_kms(to_mdp_kms(priv->kms));
 }
 
+/*
+ * The ping-pong blocks that feed the panel: those of the mixers and, where the
+ * picture of a single mixer is split between two links, the one of the second
+ * link. That one needs the same tear check, or it starves its link.
+ */
+static unsigned int cmd_encoder_pingpongs(struct drm_encoder *encoder, int pp[3])
+{
+	const struct mdp5_cfg_hw *hw = mdp5_cfg_get_hw_config(get_kms(encoder)->cfg);
+	struct mdp5_pipeline *pipeline = mdp5_crtc_get_pipeline(encoder->crtc);
+	unsigned int n = 0;
+
+	if (pipeline->mixer && pipeline->mixer->pp >= 0)
+		pp[n++] = pipeline->mixer->pp;
+	if (pipeline->r_mixer && pipeline->r_mixer->pp >= 0)
+		pp[n++] = pipeline->r_mixer->pp;
+	if (hw->pp_split.ppb_ctl)
+		pp[n++] = hw->pp_split.ppb_pp;
+
+	return n;
+}
+
 #define VSYNC_CLK_RATE 19200000
 static int pingpong_tearcheck_setup(struct drm_encoder *encoder,
 				    struct drm_display_mode *mode)
 {
 	struct mdp5_kms *mdp5_kms = get_kms(encoder);
-	struct mdp5_pipeline *pipeline = mdp5_crtc_get_pipeline(encoder->crtc);
-	struct mdp5_hw_mixer *mixers[] = { pipeline->mixer, pipeline->r_mixer };
 	struct device *dev = encoder->dev->dev;
 	u32 total_lines, vclks_line, cfg;
 	long vsync_clk_speed;
-	struct mdp5_hw_mixer *mixer = mdp5_crtc_get_mixer(encoder->crtc);
+	unsigned int num;
+	int pps[3];
 
 	if (IS_ERR_OR_NULL(mdp5_kms->vsync_clk)) {
 		DRM_DEV_ERROR(dev, "vsync_clk is not initialized\n");
@@ -54,11 +74,10 @@ static int pingpong_tearcheck_setup(struct drm_encoder *encoder,
 
 	/* The panel's TE signal reloads the line counter before it wraps */
 
-	for (int i = 0; i < ARRAY_SIZE(mixers); i++) {
-		if (!mixers[i] || mixers[i]->pp < 0)
-			continue;
-			
-		int pp = mixers[i]->pp;	
+	num = cmd_encoder_pingpongs(encoder, pps);
+	for (unsigned int i = 0; i < num; i++) {
+		int pp = pps[i];
+
 		mdp5_write(mdp5_kms, REG_MDP5_PP_SYNC_CONFIG_VSYNC(pp), cfg);
 		mdp5_write(mdp5_kms,
 			REG_MDP5_PP_SYNC_CONFIG_HEIGHT(pp), 0xfff0);
@@ -80,8 +99,8 @@ static int pingpong_tearcheck_setup(struct drm_encoder *encoder,
 static int pingpong_tearcheck_enable(struct drm_encoder *encoder)
 {
 	struct mdp5_kms *mdp5_kms = get_kms(encoder);
-	struct mdp5_pipeline *pipeline = mdp5_crtc_get_pipeline(encoder->crtc);
-	struct mdp5_hw_mixer *mixers[] = { pipeline->mixer, pipeline->r_mixer };
+	unsigned int num;
+	int pps[3];
 	int ret;
 
 	ret = clk_set_rate(mdp5_kms->vsync_clk,
@@ -98,11 +117,9 @@ static int pingpong_tearcheck_enable(struct drm_encoder *encoder)
 		return ret;
 	}
 
-	for (int i = 0; i < ARRAY_SIZE(mixers); i++) {
-		if (!mixers[i] || mixers[i]->pp < 0)
-			continue;
-		mdp5_write(mdp5_kms, REG_MDP5_PP_TEAR_CHECK_EN(mixers[i]->pp), 1);
-	}
+	num = cmd_encoder_pingpongs(encoder, pps);
+	for (unsigned int i = 0; i < num; i++)
+		mdp5_write(mdp5_kms, REG_MDP5_PP_TEAR_CHECK_EN(pps[i]), 1);
 
 	return 0;
 }
@@ -110,15 +127,12 @@ static int pingpong_tearcheck_enable(struct drm_encoder *encoder)
 static void pingpong_tearcheck_disable(struct drm_encoder *encoder)
 {
 	struct mdp5_kms *mdp5_kms = get_kms(encoder);
-	struct mdp5_hw_mixer *mixer = mdp5_crtc_get_mixer(encoder->crtc);
-	struct mdp5_pipeline *pipeline = mdp5_crtc_get_pipeline(encoder->crtc);
-	struct mdp5_hw_mixer *mixers[] = { pipeline->mixer, pipeline->r_mixer };
+	unsigned int num;
+	int pps[3];
 
-	for (int i = 0; i < ARRAY_SIZE(mixers); i++) {
-		if (!mixers[i] || mixers[i]->pp < 0)
-			continue;
-		mdp5_write(mdp5_kms, REG_MDP5_PP_TEAR_CHECK_EN(mixers[i]->pp), 0);
-	}
+	num = cmd_encoder_pingpongs(encoder, pps);
+	for (unsigned int i = 0; i < num; i++)
+		mdp5_write(mdp5_kms, REG_MDP5_PP_TEAR_CHECK_EN(pps[i]), 0);
 	clk_disable_unprepare(mdp5_kms->vsync_clk);
 }
 

@@ -1114,8 +1114,8 @@ static const struct mdp5_cfg_hw msm8992_config = {
 		.base = { 0x78000 },
 	},
 	.pp = {
-		.count = 2,
-		.base = { 0x70000, 0x70800 },
+		.count = 3,
+		.base = { 0x70000, 0x70800, 0x72000 },
 	},
 	.intf = {
 		.base = { 0x6a000, 0x6a800, 0x6b000, 0x6b800 },
@@ -1143,6 +1143,7 @@ static const struct mdp5_cfg_hw msm8992_config = {
 		.split_display_lower = 0x3f0,
 		.ppb_ctl = 0x334,
 		.ppb_cfg = 0x338,
+		.ppb_pp = 2,
 	},
 	.max_clk = 400000000,
 };

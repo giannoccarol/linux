@@ -133,6 +133,8 @@ struct mdp5_cfg_hw {
 		u32 split_display_lower;
 		u32 ppb_ctl;
 		u32 ppb_cfg;
+		/* ping-pong block of the second link, which has no mixer */
+		int ppb_pp;
 	} pp_split;
 
 	uint32_t max_clk;

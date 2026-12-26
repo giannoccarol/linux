@@ -12,6 +12,8 @@
 #include <linux/reboot-mode.h>
 #include <linux/regmap.h>
 
+#define PON_REASON1			0x08
+#define PON_POFF_REASON1		0x0c
 #define PON_SOFT_RB_SPARE		0x8f
 
 #define GEN1_REASON_SHIFT		2
@@ -48,6 +50,7 @@ static int qcom_pon_probe(struct platform_device *pdev)
 {
 	struct qcom_pon *pon;
 	long reason_shift;
+	u8 reasons[PON_POFF_REASON1 - PON_REASON1 + 2];
 	int error;
 
 	pon = devm_kzalloc(&pdev->dev, sizeof(*pon), GFP_KERNEL);
@@ -66,6 +69,14 @@ static int qcom_pon_probe(struct platform_device *pdev)
 				     &pon->baseaddr);
 	if (error)
 		return error;
+
+	/* The PMIC remembers both over a reset nobody else saw */
+	if (!regmap_bulk_read(pon->regmap, pon->baseaddr + PON_REASON1,
+			      reasons, sizeof(reasons)))
+		dev_info(&pdev->dev,
+			 "power-on reason 0x%02x, last power-off 0x%02x%02x\n",
+			 reasons[0], reasons[PON_POFF_REASON1 - PON_REASON1 + 1],
+			 reasons[PON_POFF_REASON1 - PON_REASON1]);
 
 	reason_shift = (long)of_device_get_match_data(&pdev->dev);
 

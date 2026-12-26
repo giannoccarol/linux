@@ -24,6 +24,7 @@
 #include <media/v4l2-fwnode.h>
 
 #define IMX230_XCLK_HZ			9600000
+#define IMX230_PROBE_TRIES		3
 #define IMX230_LANES			4
 
 #define IMX230_REG_CHIP_ID		CCI_REG16(0x0016)
@@ -828,13 +829,21 @@ static int imx230_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "lens controller\n");
 
-	ret = imx230_power_on(dev);
+	/* Without its sensor the camera is gone until the next start: ask again */
+	for (i = 0; i < IMX230_PROBE_TRIES; i++) {
+		ret = imx230_power_on(dev);
+		if (ret)
+			return ret;
+
+		ret = imx230_identify(cam);
+		if (!ret)
+			break;
+
+		imx230_power_off(dev);
+		msleep(50);
+	}
 	if (ret)
 		return ret;
-
-	ret = imx230_identify(cam);
-	if (ret)
-		goto err_power_off;
 
 	ret = imx230_init_controls(cam);
 	if (ret)

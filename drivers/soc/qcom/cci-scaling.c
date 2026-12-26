@@ -21,6 +21,7 @@
 
 struct cci_map {
 	unsigned int cpu;
+	unsigned int khz;	/* What the last transition went to */
 	u32 *pairs;		/* CPU kHz, CCI kHz */
 	int num;
 };
@@ -50,15 +51,15 @@ static u32 cci_lookup(const u32 *pairs, int num, u32 key)
 	return pairs[num - 1];
 }
 
-static unsigned int cci_cluster_khz(unsigned int cpu)
+static unsigned int cci_cluster_khz(const struct cci_map *map)
 {
-	struct cpufreq_policy *policy = cpufreq_cpu_get(cpu);
+	struct cpufreq_policy *policy = cpufreq_cpu_get(map->cpu);
 	unsigned int khz = 0;
 
 	if (!policy)
 		return 0;
 	if (!cpumask_empty(policy->cpus))
-		khz = policy->cur;
+		khz = READ_ONCE(map->khz) ?: policy->cur;
 	cpufreq_cpu_put(policy);
 
 	return khz;
@@ -72,7 +73,7 @@ static void cci_scaling_work(struct work_struct *work)
 	int i, ret;
 
 	for (i = 0; i < cs->num_maps; i++) {
-		khz = cci_cluster_khz(cs->maps[i].cpu);
+		khz = cci_cluster_khz(&cs->maps[i]);
 		if (khz)
 			target = max_t(unsigned long, target,
 				       cci_lookup(cs->maps[i].pairs,
@@ -127,9 +128,18 @@ static int cci_scaling_notifier(struct notifier_block *nb, unsigned long event,
 				void *data)
 {
 	struct cci_scaling *cs = container_of(nb, struct cci_scaling, nb);
+	struct cpufreq_freqs *freqs = data;
+	int i;
 
-	if (event == CPUFREQ_POSTCHANGE)
-		queue_work(system_highpri_wq, &cs->work);
+	if (event != CPUFREQ_POSTCHANGE)
+		return NOTIFY_OK;
+
+	/* The policy has the old frequency until all of these have run */
+	for (i = 0; i < cs->num_maps; i++)
+		if (cpumask_test_cpu(cs->maps[i].cpu,
+				     freqs->policy->related_cpus))
+			WRITE_ONCE(cs->maps[i].khz, freqs->new);
+	queue_work(system_highpri_wq, &cs->work);
 
 	return NOTIFY_OK;
 }

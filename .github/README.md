@@ -2,10 +2,11 @@
 
 Mainline-based kernel for LineageOS 24 (Android 17) on the Microsoft Lumia 950,
 MSM8992: the branch of the Lumia 950 XL, described below, with the smaller chip and
-the board of the 950 on top. It has run on a phone from memory, with a small shell and
-**not yet with Android** (26 December 2026): six cores with their voltages, storage, display,
-touch, GPU, Wi-Fi, modem, audio processor, video decoder and both cameras through the image
-engine. Voltages, clocks and limits are the ones that the 3.10 kernel has on the same phone.
+the board of the 950 on top. **Android runs with it on a Lumia 950 (RM-1104) since
+26 December 2026**: six cores with their voltages, storage, display, touch, GPU, Wi-Fi,
+Bluetooth, modem, audio processor, hardware video, sensors, NFC, sleep and both cameras through
+the image engine. Not tried yet: calls and mobile data with a SIM, a real monitor or dock.
+Voltages, clocks and limits are the ones that the 3.10 kernel has on the same phone.
 
 | Area | Commits | Change | Where it comes from |
 |---|---|---|---|
@@ -16,7 +17,7 @@ engine. Voltages, clocks and limits are the ones that the 3.10 kernel has on the
 | Display | `0cfd4aa7217` `17e6e8dbfff` `590f5de036e` `85394dfe8e8` | memory priorities, addresses of the DSI and HDMI blocks, tear check of the second link | display drivers of the base; values of the 3.10 kernel |
 | Video codec, camera IOMMU | `c74d5dc724e` `2d95ae2094d` `5a493ef0cab` | the ones of the MSM8992; the IOMMU waits for its last writes before its clocks stop, without it the cameras failed when switching between them | Venus and IOMMU drivers of davigamer987 and Dmitry Baryshkov |
 | Device trees | `dafb9a28a0d` `dd51a4d3ef0` `865c584bcc6` `3648ac716a0` | what the chip has of its own; battery, haptics, sensors, touch, Wi-Fi, memory of the firmwares; modem firmware from its partition; the storage buffer of the modem where the 3.10 kernel has it, at the address of the 950 XL the phone reset | first device trees of Konrad Dybcio and Gustave Monce; panel, display controller and battery of sonic011gamer; supply and pins of the Wi-Fi of EpicLPer (Stefan Kern) in [`octagon-next`](https://github.com/EpicLPer/linux/tree/octagon-next) (`a0f402939701`), who also had the first picture on this screen with a 7.x kernel |
-| Cameras | `4aafd3f3225` `3f76046ada6` `c07a810292e` `0b08e32f415` `0ecc82a87e5` `266d9aae055` | the front end and the image engine of the MSM8992 (VFE 4.4); a bus that was off gets its first transfer again; a start that fails no longer takes the camera away | CAMSS driver of davigamer987, whose VFE 4.6 nodes and interface the 4.4 uses, and of Linaro; registers from its VFE 4.1 and from the 3.10 build |
+| Cameras | `4aafd3f3225` `3f76046ada6` `c07a810292e` `0b08e32f415` `0ecc82a87e5` `266d9aae055` `9b12bc768a7` | the front end and the image engine of the MSM8992 (VFE 4.4); a bus that was off gets its first transfer again; a start that fails no longer takes the camera away; noise reduction in the post processor (CPP), which is the one of the MSM8994 | CAMSS driver of davigamer987, whose VFE 4.6 nodes and interface the 4.4 uses, and of Linaro; registers from its VFE 4.1 and from the 3.10 build; CPP driver of davigamer987 |
 
 The rest of this page is the one of the Lumia 950 XL, whose work this branch is made of.
 

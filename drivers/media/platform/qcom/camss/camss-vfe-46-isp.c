@@ -2,7 +2,7 @@
 /*
  * camss-vfe-46-isp.c
  *
- * Qualcomm MSM8994 VFE 4.6 ISP parameters node
+ * Qualcomm MSM8994 VFE 4.6 and MSM8992 VFE 4.4 ISP parameters nodes
  *
  * The PIX line's image processing blocks are programmed by userspace with
  * records (register runs, masked writes, DMI table uploads) queued on a
@@ -14,6 +14,9 @@
  * The statistics engines write through their own write masters into the
  * buffers of a META_CAPTURE node, one buffer per frame holding every
  * enabled type at a fixed offset.
+ *
+ * The two versions have the same kind of blocks and engines at other places,
+ * which struct vfe46_isp_hw collects.
  */
 
 #include <linux/io.h>
@@ -182,6 +185,57 @@ const struct vfe46_isp_hw vfe46_isp_hw_4_6 = {
 	.stats_ub_end = { 2048, 1536 },
 	.stats_burst = 3,
 	.stats_buf_size = 0x17e000,
+};
+
+/* VFE 4.4, from the blocks that the vendor's camera stack programs */
+static const struct vfe46_isp_window vfe44_isp_windows[] = {
+	{ 0x37c, 0x3c0 },	/* linearization */
+	{ 0x400, 0x75c },	/* lens shading up to the viewfinder colour transform */
+	{ 0x7ec, 0x7f0 },	/* which defective pixel corrections run */
+	{ 0x88c, 0x8fc },	/* statistics region configuration */
+	{ 0x978, 0xa0c },	/* local tone mapping, BF and BF_SCALE regions */
+	{ 0xa18, 0xab8 },	/* chroma and Bayer filters, input size of the tone mapping */
+};
+
+/* Only the types with a place in the buffer are for the IPA */
+static const struct vfe46_stats_hw vfe44_stats_hw[CAMSS_VFE46_STATS_NUM] = {
+	[CAMSS_VFE46_STATS_BF_SCALE]	= { 0xa0c,  7, -1, 10, 128 },
+	[CAMSS_VFE44_STATS_BE]		= { 0x168,  8,  5,  8,  64 },
+	[CAMSS_VFE46_STATS_BG]		= { 0x180,  9,  6,  9, 128, 0x001000, 0x12000 },
+	[CAMSS_VFE46_STATS_BF]		= { 0x198, 10,  7, 10, 128, 0x013000, 0x5000 },
+	[CAMSS_VFE44_STATS_AWB]		= { 0x1b0, 11,  8, 11,  16 },
+	[CAMSS_VFE46_STATS_RS]		= { 0x1c8, 12,  9, 12,   8 },
+	[CAMSS_VFE46_STATS_CS]		= { 0x1e0, 13, 10, 13,  16 },
+	[CAMSS_VFE46_STATS_IHIST]	= { 0x1f8, 14, 15, 14,  16 },
+	[CAMSS_VFE46_STATS_BHIST]	= { 0x210, 15, 18, 15,  16, 0x018000, 0x1000 },
+};
+
+const struct vfe46_isp_hw vfe46_isp_hw_4_4 = {
+	.params_name = "Qualcomm VFE 4.4 ISP params",
+	.stats_name = "Qualcomm VFE 4.4 ISP stats",
+	.params_format = V4L2_META_FMT_QCOM_VFE44_PARAMS,
+	.stats_format = V4L2_META_FMT_QCOM_VFE44_STATS,
+	.windows = vfe44_isp_windows,
+	.num_windows = ARRAY_SIZE(vfe44_isp_windows),
+	.shared = {
+		/*
+		 * MODULE_CFG: every enable is here. Leave the processing
+		 * blocks to userspace; the statistics engines, the scalers
+		 * and the crops are the driver's.
+		 */
+		{ 0x018, ~0xc27a7017u },
+		/* STATS_CFG, BF_SCALE enable */
+		{ 0x888, BIT(2) },
+	},
+	.dmi = 0x910,
+	.irq_mask_0 = 0x028,
+	.ping_pong_status = 0x268,
+	.stats = vfe44_stats_hw,
+	.stats_en = 0x018,
+	.stats_cgc = 0x974,
+	.stats_ub_end = { 2048, 2048 },
+	.stats_burst = 2,
+	.stats_buf_size = 0x19000,
 };
 
 static bool vfe46_isp_window_ok(const struct vfe46_isp_hw *hw, u32 off, u32 count)

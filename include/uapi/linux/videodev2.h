@@ -873,6 +873,8 @@ struct v4l2_pix_format {
 
 /* Vendor specific - used for RK_ISP1 camera sub-system */
 /* Vendor specific - used for MSM8994 VFE 4.6 ISP */
+#define V4L2_META_FMT_QCOM_VFE44_PARAMS v4l2_fourcc('Q', '4', '4', 'P') /* VFE 4.4 ISP records */
+#define V4L2_META_FMT_QCOM_VFE44_STATS v4l2_fourcc('Q', '4', '4', 'S') /* VFE 4.4 statistics */
 #define V4L2_META_FMT_QCOM_VFE46_PARAMS v4l2_fourcc('Q', '4', '6', 'P') /* VFE 4.6 ISP records */
 #define V4L2_META_FMT_QCOM_VFE46_STATS v4l2_fourcc('Q', '4', '6', 'S') /* VFE 4.6 statistics */
 

@@ -256,7 +256,8 @@ static const struct camss_format_info formats_pix_8x96[] = {
 };
 
 /*
- * MSM8994 VFE 4.6 PIX line: Bayer input processed by the ISP into YUV 4:2:0.
+ * MSM8992 (VFE 4.4) and MSM8994 (VFE 4.6) PIX lines: Bayer input processed by
+ * the ISP into YUV 4:2:0.
  * The Bayer entries are the sink pad codes, the YUV ones the outputs.
  */
 static const struct camss_format_info formats_pix_8x94[] = {
@@ -315,7 +316,8 @@ static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 {
 	struct vfe_device *vfe = to_vfe(line);
 
-	if (vfe->camss->res->version == CAMSS_8x94 && vfe_line_is_pix(line->id)) {
+	if ((vfe->camss->res->version == CAMSS_8x92 ||
+	     vfe->camss->res->version == CAMSS_8x94) && vfe_line_is_pix(line->id)) {
 		switch (sink_code) {
 		case MEDIA_BUS_FMT_SBGGR10_1X10:
 		case MEDIA_BUS_FMT_SGBRG10_1X10:
@@ -2309,8 +2311,10 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 	}
 
 
-	if (vfe->res->hw_ops == &vfe_ops_4_6 && vfe->res->line_num > VFE_LINE_PIX) {
-		ret = vfe46_isp_register(vfe, v4l2_dev, &vfe46_isp_hw_4_6);
+	if ((vfe->res->hw_ops == &vfe_ops_4_4 || vfe->res->hw_ops == &vfe_ops_4_6) &&
+	    vfe->res->line_num > VFE_LINE_PIX) {
+		ret = vfe46_isp_register(vfe, v4l2_dev, vfe->res->hw_ops == &vfe_ops_4_4 ?
+					 &vfe46_isp_hw_4_4 : &vfe46_isp_hw_4_6);
 		if (ret < 0)
 			dev_warn(dev, "VFE%d ISP params node: %d\n", vfe->id, ret);
 	}

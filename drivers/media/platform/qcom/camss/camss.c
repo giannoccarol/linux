@@ -791,16 +791,16 @@ static const struct camss_subdev_resources vfe_res_8x92[] = {
 		.reg = { "vfe0" },
 		.interrupt = { "vfe0" },
 		.vfe = {
-			/* RDI0-2, one write master each (the VFE has 6) */
-			.line_num = 3,
-			.wm_num = 3,
+			/* RDI0-2, PIX (encoder path), PIX_VIEW (viewfinder) */
+			.line_num = 5,
+			.wm_num = 6,
 			.has_pd = true,
 			.pd_name = "vfe0",
 			.has_vbif = true,
 			.vbif_name = "vfe_vbif",
 			.hw_ops = &vfe_ops_4_4,
 			.formats_rdi = &vfe_formats_rdi_8x16,
-			.formats_pix = &vfe_formats_pix_8x16
+			.formats_pix = &vfe_formats_pix_8x94
 		}
 	},
 	/* VFE1 */
@@ -817,16 +817,16 @@ static const struct camss_subdev_resources vfe_res_8x92[] = {
 		.reg = { "vfe1" },
 		.interrupt = { "vfe1" },
 		.vfe = {
-			/* RDI0-2, one write master each (the VFE has 6) */
-			.line_num = 3,
-			.wm_num = 3,
+			/* RDI0-2, PIX (encoder path), PIX_VIEW (viewfinder) */
+			.line_num = 5,
+			.wm_num = 6,
 			.has_pd = true,
 			.pd_name = "vfe1",
 			.has_vbif = true,
 			.vbif_name = "vfe_vbif",
 			.hw_ops = &vfe_ops_4_4,
 			.formats_rdi = &vfe_formats_rdi_8x16,
-			.formats_pix = &vfe_formats_pix_8x16
+			.formats_pix = &vfe_formats_pix_8x94
 		}
 	},
 };

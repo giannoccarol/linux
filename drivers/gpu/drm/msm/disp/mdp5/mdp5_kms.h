@@ -17,6 +17,8 @@
 #include "mdp5_ctl.h"
 #include "mdp5_smp.h"
 
+struct mdp5_rot;
+
 struct mdp5_kms {
 	struct mdp_kms base;
 
@@ -44,6 +46,7 @@ struct mdp5_kms {
 
 	struct mdp5_smp *smp;
 	struct mdp5_ctl_manager *ctlm;
+	struct mdp5_rot *rot;	/* NULL: the planes don't turn by 90 degrees */
 
 	/* io/register spaces: */
 	void __iomem *mmio;
@@ -100,6 +103,28 @@ struct mdp5_image {
 	u32 iova[4];
 };
 
+/* An image that the rotator turned, in a buffer of the driver */
+struct mdp5_rot_buf {
+	struct kref ref;		/* the plane states that show it */
+	struct mdp5_rot *rot;
+	struct drm_gem_object *bo;
+	struct mdp5_image image;
+
+	/* What is turned: from there on, as much as fills @image */
+	struct mdp5_image src;
+	u32 src_x, src_y;
+	unsigned int rotation;
+
+	struct dma_fence *fence;	/* of what is turned */
+	struct dma_fence_cb fence_cb;
+	struct work_struct work;
+	struct completion done;
+	bool failed;
+
+	struct list_head node;		/* while nobody uses it */
+	unsigned long released;
+};
+
 /* Atomic plane state.  Subclasses the base drm_plane_state in order to
  * track assigned hwpipe and hw specific state.
  */
@@ -108,6 +133,12 @@ struct mdp5_plane_state {
 
 	struct mdp5_hw_pipe *hwpipe;
 	struct mdp5_hw_pipe *r_hwpipe;	/* right hwpipe */
+
+	/*
+	 * The visible part of the framebuffer, turned by 90 degrees: the pipes
+	 * read this one. From ->prepare_fb() to ->cleanup_fb()
+	 */
+	struct mdp5_rot_buf *turned;
 
 	/* assigned by crtc blender */
 	enum mdp_mixer_stage_id stage;
@@ -315,6 +346,16 @@ void mdp5_irq_domain_fini(struct mdp5_kms *mdp5_kms);
 void mdp5_image_from_fb(struct mdp5_image *image, struct drm_framebuffer *fb);
 void mdp5_pipe_set_image(struct mdp5_kms *mdp5_kms, enum mdp5_pipe pipe,
 			 const struct mdp5_image *image, u32 format_bits);
+
+struct mdp5_rot *mdp5_rot_init(struct mdp5_kms *mdp5_kms);
+void mdp5_rot_destroy(struct mdp5_rot *rot);
+void mdp5_rot_irq_enable(struct mdp5_rot *rot);
+int mdp5_rot_check(const struct drm_plane_state *state);
+struct mdp5_rot_buf *mdp5_rot_turn(struct mdp5_rot *rot,
+				   const struct drm_plane_state *old_state,
+				   const struct drm_plane_state *state);
+void mdp5_rot_wait(struct mdp5_rot_buf *buf);
+void mdp5_rot_release(struct mdp5_rot_buf *buf);
 
 uint32_t mdp5_plane_get_flush(struct drm_plane *plane);
 enum mdp5_pipe mdp5_plane_pipe(struct drm_plane *plane);

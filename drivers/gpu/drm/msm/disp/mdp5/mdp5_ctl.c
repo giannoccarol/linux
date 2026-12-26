@@ -663,7 +663,7 @@ int mdp5_ctl_reset(struct mdp5_ctl *ctl, struct mdp5_pipeline *pipeline)
 	int ret;
 
 	ret = ctl_reset(ctl);
-	if (pipeline->sctl)
+	if (pipeline && pipeline->sctl)
 		ret = ctl_reset(pipeline->sctl) ?: ret;
 
 	return ret;
@@ -722,6 +722,22 @@ found:
 
 unlock:
 	spin_unlock_irqrestore(&ctl_mgr->pool_lock, flags);
+	return ctl;
+}
+
+/* Keep a CTL that drives no interface from mdp5_ctlm_request() */
+struct mdp5_ctl *mdp5_ctlm_reserve(struct mdp5_ctl_manager *ctl_mgr, int id)
+{
+	struct mdp5_ctl *ctl = NULL;
+	unsigned long flags;
+
+	spin_lock_irqsave(&ctl_mgr->pool_lock, flags);
+	if (id < ctl_mgr->nctl && !(ctl_mgr->ctls[id].status & CTL_STAT_BUSY)) {
+		ctl = &ctl_mgr->ctls[id];
+		ctl->status |= CTL_STAT_BUSY;
+	}
+	spin_unlock_irqrestore(&ctl_mgr->pool_lock, flags);
+
 	return ctl;
 }
 

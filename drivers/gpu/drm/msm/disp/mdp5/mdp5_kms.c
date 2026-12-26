@@ -167,6 +167,16 @@ static void mdp5_prepare_commit(struct msm_kms *kms, struct drm_atomic_commit *s
 {
 	struct mdp5_kms *mdp5_kms = to_mdp5_kms(to_mdp_kms(kms));
 	struct mdp5_global_state *global_state;
+	struct drm_plane_state *plane_state;
+	struct drm_plane *plane;
+	int i;
+
+	for_each_new_plane_in_state(state, plane, plane_state, i) {
+		struct mdp5_rot_buf *turned = to_mdp5_plane_state(plane_state)->turned;
+
+		if (turned)
+			mdp5_rot_wait(turned);
+	}
 
 	global_state = mdp5_get_existing_global_state(mdp5_kms);
 
@@ -218,6 +228,9 @@ static void mdp5_destroy(struct mdp5_kms *mdp5_kms);
 static void mdp5_kms_destroy(struct msm_kms *kms)
 {
 	struct mdp5_kms *mdp5_kms = to_mdp5_kms(to_mdp_kms(kms));
+
+	if (mdp5_kms->rot)
+		mdp5_rot_destroy(mdp5_kms->rot);
 
 	if (kms->vm) {
 		struct msm_mmu *mmu = to_msm_vm(kms->vm)->mmu;
@@ -293,6 +306,7 @@ static int mdp5_disable(struct mdp5_kms *mdp5_kms)
 static void mdp5_qos_init(struct mdp5_kms *mdp5_kms)
 {
 	const struct mdp5_cfg_hw *hw;
+	u32 rot = 0;
 	int i;
 
 	/* Before the revision is known */
@@ -306,9 +320,12 @@ static void mdp5_qos_init(struct mdp5_kms *mdp5_kms)
 	if (!mdp5_kms->vbif || !hw->qos.vbif_prio[0])
 		return;
 
-	/* Two bits for each client */
+	/* Two bits for each client. The rotator is in no hurry */
+	if (mdp5_kms->rot)
+		rot = 3 << (2 * hw->rot.xin_rd) | 3 << (2 * hw->rot.xin_wr);
 	for (i = 0; i < ARRAY_SIZE(hw->qos.vbif_prio); i++)
-		writel(hw->qos.vbif_prio[i] * 0x55555555,
+		writel(((hw->qos.vbif_prio[i] * 0x55555555) & ~rot) |
+		       (hw->qos.vbif_prio[0] * 0x55555555 & rot),
 		       mdp5_kms->vbif + VBIF_QOS_REMAP(i));
 }
 
@@ -349,6 +366,10 @@ static int mdp5_enable(struct mdp5_kms *mdp5_kms)
 	mdp5_set_bw(mdp5_kms, MBps_to_icc(6400));
 
 	mdp5_qos_init(mdp5_kms);
+
+	/* The rotator does not wait for the commit that writes them */
+	if (mdp5_kms->rot && mdp5_kms->smp)
+		mdp5_smp_restore(mdp5_kms->smp);
 
 	if (mdp5_kms->base.funcs)
 		mdp_irq_update(&mdp5_kms->base);
@@ -710,6 +731,10 @@ static int construct_pipes(struct mdp5_kms *mdp5_kms, int cnt,
 	for (i = 0; i < cnt; i++) {
 		struct mdp5_hw_pipe *hwpipe;
 
+		if (mdp5_kms->rot &&
+		    pipes[i] == mdp5_cfg_get_hw_config(mdp5_kms->cfg)->rot.pipe)
+			continue;
+
 		hwpipe = mdp5_pipe_init(dev, pipes[i], offsets[i], caps);
 		if (IS_ERR(hwpipe)) {
 			ret = PTR_ERR(hwpipe);
@@ -887,6 +912,13 @@ static int mdp5_init(struct platform_device *pdev, struct drm_device *dev)
 	if (IS_ERR(mdp5_kms->ctlm)) {
 		ret = PTR_ERR(mdp5_kms->ctlm);
 		mdp5_kms->ctlm = NULL;
+		goto fail;
+	}
+
+	mdp5_kms->rot = mdp5_rot_init(mdp5_kms);
+	if (IS_ERR(mdp5_kms->rot)) {
+		ret = PTR_ERR(mdp5_kms->rot);
+		mdp5_kms->rot = NULL;
 		goto fail;
 	}
 

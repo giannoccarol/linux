@@ -5,6 +5,8 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
+#include <linux/string_choices.h>
+
 #include <drm/drm_atomic.h>
 #include <drm/drm_blend.h>
 #include <drm/drm_damage_helper.h>
@@ -40,13 +42,13 @@ static void mdp5_plane_install_properties(struct drm_plane *plane,
 		struct drm_mode_object *obj)
 {
 	unsigned int zpos;
+	unsigned int rotations = DRM_MODE_ROTATE_0 | DRM_MODE_ROTATE_180 |
+				 DRM_MODE_REFLECT_X | DRM_MODE_REFLECT_Y;
 
-	drm_plane_create_rotation_property(plane,
-					   DRM_MODE_ROTATE_0,
-					   DRM_MODE_ROTATE_0 |
-					   DRM_MODE_ROTATE_180 |
-					   DRM_MODE_REFLECT_X |
-					   DRM_MODE_REFLECT_Y);
+	if (get_kms(plane)->rot)
+		rotations |= DRM_MODE_ROTATE_90 | DRM_MODE_ROTATE_270;
+
+	drm_plane_create_rotation_property(plane, DRM_MODE_ROTATE_0, rotations);
 	drm_plane_create_color_properties(plane,
 			BIT(DRM_COLOR_YCBCR_BT601) |
 			BIT(DRM_COLOR_YCBCR_BT709) |
@@ -85,6 +87,7 @@ mdp5_plane_atomic_print_state(struct drm_printer *p,
 	drm_printf(p, "\tnormalized_zpos=%u\n", pstate->base.normalized_zpos);
 	drm_printf(p, "\talpha=%u\n", pstate->base.alpha);
 	drm_printf(p, "\tstage=%s\n", stage2name(pstate->stage));
+	drm_printf(p, "\tturned=%s\n", str_yes_no(pstate->turned));
 }
 
 static void mdp5_plane_reset(struct drm_plane *plane)
@@ -117,6 +120,9 @@ mdp5_plane_duplicate_state(struct drm_plane *plane)
 
 	__drm_atomic_helper_plane_duplicate_state(plane, &mdp5_state->base);
 
+	/* Each state has its own, see mdp5_plane_prepare_fb() */
+	mdp5_state->turned = NULL;
+
 	return &mdp5_state->base;
 }
 
@@ -142,26 +148,45 @@ static const struct drm_plane_funcs mdp5_plane_funcs = {
 static int mdp5_plane_prepare_fb(struct drm_plane *plane,
 				 struct drm_plane_state *new_state)
 {
-	bool needs_dirtyfb = to_mdp5_plane_state(new_state)->needs_dirtyfb;
+	struct mdp5_plane_state *mdp5_state = to_mdp5_plane_state(new_state);
+	bool needs_dirtyfb = mdp5_state->needs_dirtyfb;
+	struct mdp5_rot_buf *turned;
+	int ret;
 
 	if (!new_state->fb)
 		return 0;
 
 	drm_gem_plane_helper_prepare_fb(plane, new_state);
 
-	return msm_framebuffer_prepare(new_state->fb, needs_dirtyfb);
+	ret = msm_framebuffer_prepare(new_state->fb, needs_dirtyfb);
+	if (ret || !plane_enabled(new_state) ||
+	    !drm_rotation_90_or_270(new_state->rotation))
+		return ret;
+
+	turned = mdp5_rot_turn(get_kms(plane)->rot, plane->state, new_state);
+	if (IS_ERR(turned)) {
+		msm_framebuffer_cleanup(new_state->fb, needs_dirtyfb);
+		return PTR_ERR(turned);
+	}
+	mdp5_state->turned = turned;
+
+	return 0;
 }
 
 static void mdp5_plane_cleanup_fb(struct drm_plane *plane,
 				  struct drm_plane_state *old_state)
 {
+	struct mdp5_plane_state *mdp5_state = to_mdp5_plane_state(old_state);
 	struct drm_framebuffer *fb = old_state->fb;
-	bool needed_dirtyfb = to_mdp5_plane_state(old_state)->needs_dirtyfb;
+	bool needed_dirtyfb = mdp5_state->needs_dirtyfb;
 
 	if (!fb)
 		return;
 
 	DBG("%s: cleanup: FB[%u]", plane->name, fb->base.id);
+	if (mdp5_state->turned)
+		mdp5_rot_release(mdp5_state->turned);
+	mdp5_state->turned = NULL;
 	msm_framebuffer_cleanup(fb, needed_dirtyfb);
 }
 
@@ -188,6 +213,18 @@ static int mdp5_plane_drop_stale_hwpipes(struct drm_atomic_commit *s,
 	return 0;
 }
 
+/* What is left to the pipe that feeds the panel: the rotator flips too */
+static unsigned int mdp5_plane_flips(const struct drm_plane_state *state)
+{
+	if (drm_rotation_90_or_270(state->rotation))
+		return DRM_MODE_ROTATE_0;
+
+	return drm_rotation_simplify(state->rotation,
+				     DRM_MODE_ROTATE_0 |
+				     DRM_MODE_REFLECT_X |
+				     DRM_MODE_REFLECT_Y);
+}
+
 static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 					      struct drm_plane_state *state)
 {
@@ -199,6 +236,8 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 	bool need_right_hwpipe = false;
 	uint32_t max_width, max_height;
 	bool out_of_bounds = false;
+	bool turned = drm_rotation_90_or_270(state->rotation);
+	uint32_t src_w = state->src_w, src_h = state->src_h;
 	uint32_t caps = 0;
 	int min_scale, max_scale;
 	int ret;
@@ -206,21 +245,25 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 	DBG("%s: check (%d -> %d)", plane->name,
 			plane_enabled(old_state), plane_enabled(state));
 
+	/* The pipes read the image after the rotator, see mdp5_rot.c */
+	if (turned)
+		swap(src_w, src_h);
+
 	max_width = config->hw->lm.max_width << 16;
 	max_height = config->hw->lm.max_height << 16;
 
 	/* Make sure source dimensions are within bounds. */
-	if (state->src_h > max_height)
+	if (src_h > max_height)
 		out_of_bounds = true;
 
-	if (state->src_w > max_width) {
+	if (src_w > max_width) {
 		/* If source split is supported, we can go up to 2x
 		 * the max LM width, but we'd need to stage another
 		 * hwpipe to the right LM. So, the drm_plane would
 		 * consist of 2 hwpipes.
 		 */
 		if (config->hw->mdp.caps & MDP_CAP_SRC_SPLIT &&
-		    (state->src_w <= 2 * max_width))
+		    (src_w <= 2 * max_width))
 			need_right_hwpipe = true;
 		else
 			out_of_bounds = true;
@@ -253,18 +296,21 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 		struct mdp5_kms *mdp5_kms = get_kms(plane);
 		uint32_t blkcfg = 0;
 
+		if (turned) {
+			ret = mdp5_rot_check(state);
+			if (ret)
+				return ret;
+		}
+
 		format = msm_framebuffer_format(state->fb);
 		if (MSM_FORMAT_IS_YUV(format))
 			caps |= MDP_PIPE_CAP_SCALE | MDP_PIPE_CAP_CSC;
 
-		if (((state->src_w >> 16) != state->crtc_w) ||
-				((state->src_h >> 16) != state->crtc_h))
+		if (((src_w >> 16) != state->crtc_w) ||
+				((src_h >> 16) != state->crtc_h))
 			caps |= MDP_PIPE_CAP_SCALE;
 
-		rotation = drm_rotation_simplify(state->rotation,
-						 DRM_MODE_ROTATE_0 |
-						 DRM_MODE_REFLECT_X |
-						 DRM_MODE_REFLECT_Y);
+		rotation = mdp5_plane_flips(state);
 
 		if (rotation & DRM_MODE_REFLECT_X)
 			caps |= MDP_PIPE_CAP_HFLIP;
@@ -294,7 +340,7 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 
 			/* Each of the two pipes reads one half of the lines */
 			blkcfg = mdp5_smp_calculate(mdp5_kms->smp, format,
-					(state->src_w >> 16) /
+					(src_w >> 16) /
 					(need_right_hwpipe ? 2 : 1), false);
 
 			if (mdp5_state->hwpipe && (mdp5_state->hwpipe->blkcfg != blkcfg))
@@ -421,6 +467,11 @@ static int mdp5_plane_atomic_async_check(struct drm_plane *plane,
 
 	/* don't use fast path if we don't have a hwpipe allocated yet */
 	if (!mdp5_state->hwpipe)
+		return -EINVAL;
+
+	/* nor for what goes through the rotator */
+	if (plane->state->rotation != new_plane_state->rotation ||
+	    drm_rotation_90_or_270(new_plane_state->rotation))
 		return -EINVAL;
 
 	/* only allow changing of position(crtc x/y or src x/y) in fast path */
@@ -896,6 +947,7 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 {
 	struct drm_plane_state *pstate = plane->state;
 	struct mdp5_hw_pipe *hwpipe = to_mdp5_plane_state(pstate)->hwpipe;
+	struct mdp5_rot_buf *turned = to_mdp5_plane_state(pstate)->turned;
 	struct mdp5_kms *mdp5_kms = get_kms(plane);
 	enum mdp5_pipe pipe = hwpipe->pipe;
 	struct mdp5_hw_pipe *right_hwpipe;
@@ -921,14 +973,23 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	if (WARN_ON(nplanes > pipe2nclients(pipe)))
 		return -EINVAL;
 
-	mdp5_image_from_fb(&image, fb);
+	if (turned) {
+		/* All of it, and nothing else, is what there is to see */
+		image = turned->image;
+		src_x = 0;
+		src_y = 0;
+		src_w = image.width << 16;
+		src_h = image.height << 16;
+	} else {
+		mdp5_image_from_fb(&image, fb);
+		src_x = src->x1;
+		src_y = src->y1;
+		src_w = drm_rect_width(src);
+		src_h = drm_rect_height(src);
+	}
+
 	format = image.format;
 	pix_format = format->pixel_format;
-
-	src_x = src->x1;
-	src_y = src->y1;
-	src_w = drm_rect_width(src);
-	src_h = drm_rect_height(src);
 
 	crtc_x = dest->x1;
 	crtc_y = dest->y1;
@@ -979,10 +1040,7 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	config |= get_scale_config(format, src_h, crtc_h, false, vig);
 	DBG("scale config = %x", config);
 
-	rotation = drm_rotation_simplify(pstate->rotation,
-					 DRM_MODE_ROTATE_0 |
-					 DRM_MODE_REFLECT_X |
-					 DRM_MODE_REFLECT_Y);
+	rotation = mdp5_plane_flips(pstate);
 	hflip = !!(rotation & DRM_MODE_REFLECT_X);
 	vflip = !!(rotation & DRM_MODE_REFLECT_Y);
 

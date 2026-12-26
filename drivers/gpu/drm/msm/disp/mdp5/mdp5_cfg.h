@@ -106,6 +106,18 @@ struct mdp5_qos_block {
 	u8 vbif_prio[4];	/* what each urgency of the MDP is worth */
 };
 
+/* What turns images by 90 degrees and is kept for that, see mdp5_rot.c */
+struct mdp5_rot_block {
+	int pipe;		/* enum mdp5_pipe, SSPP_NONE: no rotator */
+	int ctl;
+	int lm;
+	int wb;			/* registers of the writeback, those of the CTL */
+	int mode;		/* enum mdp5_ctl_mode */
+	u32 irqmask;		/* the writeback is done */
+	u8 xin_rd, xin_wr;	/* ports of the VBIF: pipe and writeback */
+	struct mdp5_reg_val clk_rd, clk_wr;	/* their clocks, always on */
+};
+
 struct mdp5_cfg_hw {
 	char  *name;
 
@@ -123,6 +135,7 @@ struct mdp5_cfg_hw {
 	struct mdp5_sub_block dsc;
 	struct mdp5_sub_block cdm;
 	struct mdp5_wb_block wb;
+	struct mdp5_rot_block rot;
 	struct mdp5_intf_block intf;
 	struct mdp5_perf_block perf;
 	struct mdp5_qos_block qos;

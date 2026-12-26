@@ -636,6 +636,10 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 		<reg32 offset="0x03c" name="DITHER_MATRIX_ROW3"/>
 		<reg32 offset="0x048" name="DST_WRITE_CONFIG"/>
 		<reg32 offset="0x050" name="ROTATION_DNSCALER"/>
+		<reg32 offset="0x054" name="ROTATOR_PIPE_DNSCALER">
+			<bitfield name="H" low="0" high="15" type="uint"/>
+			<bitfield name="W" low="16" high="31" type="uint"/>
+		</reg32>
 		<reg32 offset="0x060" name="N16_INIT_PHASE_X_0_3"/>
 		<reg32 offset="0x064" name="N16_INIT_PHASE_X_1_2"/>
 		<reg32 offset="0x068" name="N16_INIT_PHASE_Y_0_3"/>
@@ -686,6 +690,7 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 				<bitfield name="VALUE"  low="0"  high="8"  type="uint"/>
 			</reg32>
 		</array>
+		<reg32 offset="0x2b0" name="DST_ADDR_SW_STATUS"/>
 	</array>
 
 	<array doffsets="mdp5_cfg->intf.base[0],mdp5_cfg->intf.base[1],mdp5_cfg->intf.base[2],mdp5_cfg->intf.base[3],mdp5_cfg->intf.base[4]" name="INTF" length="5" stride="0x200">

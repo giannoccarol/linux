@@ -60,6 +60,8 @@ int mdp5_irq_postinstall(struct msm_kms *kms)
 
 	pm_runtime_get_sync(dev);
 	mdp_irq_register(mdp_kms, error_handler);
+	if (mdp5_kms->rot)
+		mdp5_rot_irq_enable(mdp5_kms->rot);
 	pm_runtime_put_sync(dev);
 
 	return 0;

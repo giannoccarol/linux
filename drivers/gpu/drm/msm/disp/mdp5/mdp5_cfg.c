@@ -534,6 +534,22 @@ static const struct mdp5_cfg_hw msm8x94_config = {
 		.count = 4,
 		.base = { 0x70000, 0x70800, 0x71000, 0x71800 },
 	},
+	.wb = {
+		.count = 5,
+		.base = { 0x64000, 0x64800, 0x65000, 0x65800, 0x66000 },
+	},
+	.rot = {
+		.pipe = SSPP_DMA0,
+		.ctl = 3,
+		.lm = 3,
+		.wb = 3,
+		.mode = MODE_WB_0_BLOCK,
+		.irqmask = MDP5_IRQ_WB_0_DONE,
+		.xin_rd = 2,
+		.xin_wr = 3,
+		.clk_rd = { 0x2ac, BIT(8) },
+		.clk_wr = { 0x2bc, BIT(8) },
+	},
 	.intf = {
 		.base = { 0x6a000, 0x6a800, 0x6b000, 0x6b800, 0x6c000 },
 		.connect = {

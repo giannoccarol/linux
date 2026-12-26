@@ -285,10 +285,14 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 			const struct msm_format *format =
 				msm_framebuffer_format(state->fb);
 
+			/* Each of the two pipes reads one half of the lines */
 			blkcfg = mdp5_smp_calculate(mdp5_kms->smp, format,
-					state->src_w >> 16, false);
+					(state->src_w >> 16) /
+					(need_right_hwpipe ? 2 : 1), false);
 
 			if (mdp5_state->hwpipe && (mdp5_state->hwpipe->blkcfg != blkcfg))
+				new_hwpipe = true;
+			if (mdp5_state->r_hwpipe && (mdp5_state->r_hwpipe->blkcfg != blkcfg))
 				new_hwpipe = true;
 		}
 

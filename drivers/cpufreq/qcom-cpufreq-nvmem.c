@@ -22,6 +22,7 @@
 #include <linux/module.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/pm_domain.h>
@@ -511,6 +512,37 @@ static int qcom_cpufreq_check_speed_bin(struct device *cpu_dev)
 	return ret;
 }
 
+/*
+ * The interconnect between the CPU clusters of MSM8994 shares a rail with one of
+ * them. As soon as cpufreq votes for that cluster the rail goes down as far as
+ * all votes allow. That of the interconnect has to be among them, which its
+ * driver casts when it probes.
+ */
+static int qcom_cpufreq_wait_for_cci(void)
+{
+	struct platform_device *pdev;
+	int ret = 0;
+
+	if (!IS_ENABLED(CONFIG_QCOM_CCI_SCALING))
+		return 0;
+
+	struct device_node *np __free(device_node) =
+		of_find_compatible_node(NULL, NULL, "qcom,msm8994-cci-scaling");
+	if (!np || !of_device_is_available(np))
+		return 0;
+
+	pdev = of_find_device_by_node(np);
+	if (!pdev)
+		return -EPROBE_DEFER;
+
+	scoped_guard(device, &pdev->dev)
+		if (!device_is_bound(&pdev->dev))
+			ret = -EPROBE_DEFER;
+	put_device(&pdev->dev);
+
+	return ret;
+}
+
 static int qcom_cpufreq_probe(struct platform_device *pdev)
 {
 	struct qcom_cpufreq_drv *drv;
@@ -535,6 +567,10 @@ static int qcom_cpufreq_probe(struct platform_device *pdev)
 	      of_device_is_compatible(np, "operating-points-v2-krait-cpu");
 	if (!ret)
 		return -ENOENT;
+
+	ret = qcom_cpufreq_wait_for_cci();
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "no CCI driver yet\n");
 
 	drv = devm_kzalloc(&pdev->dev, struct_size(drv, cpus, num_possible_cpus()),
 		           GFP_KERNEL);

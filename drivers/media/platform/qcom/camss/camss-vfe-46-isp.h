@@ -8,11 +8,15 @@
 #define QC_MSM_CAMSS_VFE_46_ISP_H
 
 struct v4l2_device;
+struct vfe46_isp_hw;
 struct vfe_device;
 
 #include <linux/types.h>
 
-int vfe46_isp_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev);
+extern const struct vfe46_isp_hw vfe46_isp_hw_4_6;
+
+int vfe46_isp_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev,
+		       const struct vfe46_isp_hw *hw);
 void vfe46_isp_unregister(struct vfe_device *vfe);
 void vfe46_isp_start(struct vfe_device *vfe);
 void vfe46_isp_stop(struct vfe_device *vfe);

@@ -2310,7 +2310,7 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 
 
 	if (vfe->res->hw_ops == &vfe_ops_4_6 && vfe->res->line_num > VFE_LINE_PIX) {
-		ret = vfe46_isp_register(vfe, v4l2_dev);
+		ret = vfe46_isp_register(vfe, v4l2_dev, &vfe46_isp_hw_4_6);
 		if (ret < 0)
 			dev_warn(dev, "VFE%d ISP params node: %d\n", vfe->id, ret);
 	}

@@ -30,58 +30,62 @@
 #include "camss-vfe.h"
 #include "camss-vfe-46-isp.h"
 
-#define VFE_0_CGC_OVERRIDE(n)		(0x02c + 4 * (n))
-#define VFE_0_CGC_OVERRIDE_BLOCK_GROUPS	4
-#define VFE_0_MODULE_LENS_EN		0x040
-#define VFE_0_MODULE_COLOR_EN		0x048
-#define VFE_0_MODULE_ZOOM_EN		0x04c
-/*
- * Three enables per output path k (0 encoder, 1 viewfinder, 2 video): colour
- * transform 3k, scaler 3k + 1, crop 3k + 2; bit 9 realign buffer. Scalers,
- * crops and the realign buffer size the outputs: owned by camss.
- */
-#define VFE_0_MODULE_ZOOM_EN_KERNEL	(BIT(1) | BIT(2) | BIT(4) | BIT(5) | \
-					 BIT(7) | BIT(8) | BIT(9))
-#define VFE_0_STATS_CFG			0x9b8
-/* BF_SCALE enable: owned by the statistics engine setup */
-#define VFE_0_STATS_CFG_KERNEL		BIT(5)
-#define VFE_0_DMI_CFG			0xac4
-#define VFE_0_DMI_CFG_DEFAULT		0x100
-#define VFE_0_DMI_ADDR			0xac8
-#define VFE_0_DMI_DATA_HI		0xacc
-#define VFE_0_DMI_DATA_LO		0xad0
+#define VFE_CGC_OVERRIDE_BLOCK_GROUPS	4
 
-#define VFE_0_IRQ_MASK_0		0x05c
-#define VFE_0_IRQ_MASK_0_STATS(t)	BIT(15 + (t))
-#define VFE_0_MODULE_STATS_EN		0x044
-#define VFE_0_BUS_PING_PONG_STATUS	0x2a8
+/* Data memory interface: four registers in a row, from hw->dmi on */
+#define VFE_DMI_CFG			0x0
+#define VFE_DMI_CFG_DEFAULT		0x100
+#define VFE_DMI_ADDR			0x4
+#define VFE_DMI_DATA_HI			0x8
+#define VFE_DMI_DATA_LO			0xc
 
-#define VFE46_UB_STATS_SIZE		16	/* words per statistics type */
-#define VFE46_STATS_BURST_LEN		3
+#define VFE_IRQ_MASK_0_STATS(t)		BIT(15 + (t))
 
 /* Statistics types the IPA uses: AE/AWB grid, AF, Bayer histogram */
 #define VFE46_STATS_ENABLED	(BIT(CAMSS_VFE46_STATS_BG) | \
 				 BIT(CAMSS_VFE46_STATS_BF) | \
 				 BIT(CAMSS_VFE46_STATS_BHIST))
 
-/* Per type, hardware order: write master base, ping-pong status bit, enable bit */
-static const struct {
-	u16 base;
-	u8 pp_bit;
-	s8 en_bit;
+/* A statistics engine */
+struct vfe46_stats_hw {
+	u16 base;		/* write master */
+	u8 pp_bit;		/* in the ping-pong status */
+	s8 en_bit;		/* in the enable register */
+	s8 cgc_bit;		/* clock override of the write master, or -1 */
+	u8 ub_words;		/* unified buffer */
 	u32 offset, size;	/* in the statistics buffer */
-} vfe46_stats_hw[CAMSS_VFE46_STATS_NUM] = {
-	[CAMSS_VFE46_STATS_BF_SCALE]	= { 0x1e4, 11, -1, 0x0af000, 0x5000 },
-	[CAMSS_VFE46_STATS_HDR_BE]	= { 0x19c,  8,  0, 0x0b4000, 0xa9000 },
-	[CAMSS_VFE46_STATS_BG]		= { 0x1f0, 12,  3, 0x001000, 0xa9000 },
-	[CAMSS_VFE46_STATS_BF]		= { 0x1cc, 10,  2, 0x0aa000, 0x5000 },
-	[CAMSS_VFE46_STATS_HDR_BHIST]	= { 0x1b4,  9,  1, 0x15d000, 0x1000 },
-	[CAMSS_VFE46_STATS_RS]		= { 0x220, 14,  5, 0x172000, 0x8000 },
-	[CAMSS_VFE46_STATS_CS]		= { 0x238, 15,  6, 0x17a000, 0x4000 },
-	[CAMSS_VFE46_STATS_IHIST]	= { 0x250, 16,  7, 0x16e000, 0x4000 },
-	[CAMSS_VFE46_STATS_BHIST]	= { 0x208, 13,  4, 0x15e000, 0x10000 },
 };
-#define VFE46_STATS_BUF_SIZE		0x17e000
+
+/* Registers [start, end) */
+struct vfe46_isp_window {
+	u32 start, end;
+};
+
+struct vfe46_isp_hw {
+	const char *params_name, *stats_name;
+	u32 params_format, stats_format;
+
+	/* What userspace may program */
+	const struct vfe46_isp_window *windows;
+	unsigned int num_windows;
+	/* Enable registers where some bits are the driver's */
+	struct {
+		u16 reg;
+		u32 kernel;
+	} shared[2];
+
+	u16 block_cgc;		/* clock overrides of the blocks, 0 = none */
+	u16 dmi;
+	u16 irq_mask_0;
+	u16 ping_pong_status;
+
+	const struct vfe46_stats_hw *stats;	/* in hardware order */
+	u16 stats_en;
+	u16 stats_cgc;		/* clock overrides of the write masters */
+	u16 stats_ub_end[2];	/* end of the unified buffer of each VFE */
+	u8 stats_burst;
+	u32 stats_buf_size;
+};
 
 struct vfe46_isp_buffer {
 	struct vb2_v4l2_buffer vb;
@@ -106,6 +110,7 @@ struct vfe46_stats {
 };
 
 struct vfe46_isp {
+	const struct vfe46_isp_hw *hw;
 	struct vfe_device *vfe;
 	struct video_device vdev;
 	struct vb2_queue queue;
@@ -129,9 +134,7 @@ static const enum vfe_line_id vfe46_isp_lines[CAMSS_VFE46_OUTPUT_NUM] = {
  * the output (scalers, crops, clamps, write masters, CAMIF) and the stats
  * engine enables stay with the kernel.
  */
-static const struct {
-	u32 start, end;		/* [start, end) */
-} vfe46_isp_windows[] = {
+static const struct vfe46_isp_window vfe46_isp_windows[] = {
 	{ 0x040, 0x044 },	/* MODULE_LENS_EN */
 	{ 0x048, 0x04c },	/* MODULE_COLOR_EN */
 	{ 0x400, 0x824 },	/* ISP blocks up to the encoder colour transform */
@@ -140,7 +143,48 @@ static const struct {
 	{ 0x9bc, 0xac4 },	/* statistics region configuration */
 };
 
-static bool vfe46_isp_window_ok(u32 off, u32 count)
+static const struct vfe46_stats_hw vfe46_stats_hw[CAMSS_VFE46_STATS_NUM] = {
+	[CAMSS_VFE46_STATS_BF_SCALE]	= { 0x1e4, 11, -1, -1, 16, 0x0af000, 0x5000 },
+	[CAMSS_VFE46_STATS_HDR_BE]	= { 0x19c,  8,  0, -1, 16, 0x0b4000, 0xa9000 },
+	[CAMSS_VFE46_STATS_BG]		= { 0x1f0, 12,  3, -1, 16, 0x001000, 0xa9000 },
+	[CAMSS_VFE46_STATS_BF]		= { 0x1cc, 10,  2, -1, 16, 0x0aa000, 0x5000 },
+	[CAMSS_VFE46_STATS_HDR_BHIST]	= { 0x1b4,  9,  1, -1, 16, 0x15d000, 0x1000 },
+	[CAMSS_VFE46_STATS_RS]		= { 0x220, 14,  5, -1, 16, 0x172000, 0x8000 },
+	[CAMSS_VFE46_STATS_CS]		= { 0x238, 15,  6, -1, 16, 0x17a000, 0x4000 },
+	[CAMSS_VFE46_STATS_IHIST]	= { 0x250, 16,  7, -1, 16, 0x16e000, 0x4000 },
+	[CAMSS_VFE46_STATS_BHIST]	= { 0x208, 13,  4, -1, 16, 0x15e000, 0x10000 },
+};
+
+const struct vfe46_isp_hw vfe46_isp_hw_4_6 = {
+	.params_name = "Qualcomm VFE 4.6 ISP params",
+	.stats_name = "Qualcomm VFE 4.6 ISP stats",
+	.params_format = V4L2_META_FMT_QCOM_VFE46_PARAMS,
+	.stats_format = V4L2_META_FMT_QCOM_VFE46_STATS,
+	.windows = vfe46_isp_windows,
+	.num_windows = ARRAY_SIZE(vfe46_isp_windows),
+	.shared = {
+		/*
+		 * MODULE_ZOOM_EN, three enables per output path k (0 encoder,
+		 * 1 viewfinder, 2 video): colour transform 3k, scaler 3k + 1,
+		 * crop 3k + 2; bit 9 realign buffer. Scalers, crops and the
+		 * realign buffer size the outputs: owned by camss.
+		 */
+		{ 0x04c, BIT(1) | BIT(2) | BIT(4) | BIT(5) | BIT(7) | BIT(8) | BIT(9) },
+		/* STATS_CFG, BF_SCALE enable: owned by the statistics engine setup */
+		{ 0x9b8, BIT(5) },
+	},
+	.block_cgc = 0x02c,
+	.dmi = 0xac4,
+	.irq_mask_0 = 0x05c,
+	.ping_pong_status = 0x2a8,
+	.stats = vfe46_stats_hw,
+	.stats_en = 0x044,
+	.stats_ub_end = { 2048, 1536 },
+	.stats_burst = 3,
+	.stats_buf_size = 0x17e000,
+};
+
+static bool vfe46_isp_window_ok(const struct vfe46_isp_hw *hw, u32 off, u32 count)
 {
 	u32 end = off + count * 4;
 	unsigned int i;
@@ -148,25 +192,26 @@ static bool vfe46_isp_window_ok(u32 off, u32 count)
 	if (off & 3 || !count || end < off)
 		return false;
 
-	for (i = 0; i < ARRAY_SIZE(vfe46_isp_windows); i++)
-		if (off >= vfe46_isp_windows[i].start &&
-		    end <= vfe46_isp_windows[i].end)
+	for (i = 0; i < hw->num_windows; i++)
+		if (off >= hw->windows[i].start && end <= hw->windows[i].end)
 			return true;
 
 	return false;
 }
 
-static bool vfe46_isp_mask_ok(u32 off, u32 mask)
+static bool vfe46_isp_mask_ok(const struct vfe46_isp_hw *hw, u32 off, u32 mask)
 {
-	if (off == VFE_0_MODULE_ZOOM_EN)
-		return !(mask & VFE_0_MODULE_ZOOM_EN_KERNEL);
-	if (off == VFE_0_STATS_CFG)
-		return !(mask & VFE_0_STATS_CFG_KERNEL);
-	return vfe46_isp_window_ok(off, 1);
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(hw->shared); i++)
+		if (off == hw->shared[i].reg)
+			return !(mask & hw->shared[i].kernel);
+	return vfe46_isp_window_ok(hw, off, 1);
 }
 
 /* Check a record stream without touching the hardware, and find its image */
-static int vfe46_isp_validate(struct vfe46_isp_buffer *isp_buf, const u8 *buf, size_t len)
+static int vfe46_isp_validate(const struct vfe46_isp_hw *hw, struct vfe46_isp_buffer *isp_buf,
+			      const u8 *buf, size_t len)
 {
 	size_t pos = 0;
 
@@ -184,16 +229,16 @@ static int vfe46_isp_validate(struct vfe46_isp_buffer *isp_buf, const u8 *buf, s
 
 		switch (r->type) {
 		case CAMSS_VFE46_REC_WRITE:
-			if (!vfe46_isp_window_ok(r->off, count))
+			if (!vfe46_isp_window_ok(hw, r->off, count))
 				return -EINVAL;
 			break;
 		case CAMSS_VFE46_REC_MASK:
-			if (count != 2 || !vfe46_isp_mask_ok(r->off, r->data[0]))
+			if (count != 2 || !vfe46_isp_mask_ok(hw, r->off, r->data[0]))
 				return -EINVAL;
 			break;
 		case CAMSS_VFE46_REC_DMI32:
 		case CAMSS_VFE46_REC_DMI64:
-			if ((r->off & ~0xffu) != VFE_0_DMI_CFG_DEFAULT ||
+			if ((r->off & ~0xffu) != VFE_DMI_CFG_DEFAULT ||
 			    !(r->off & 0xff) ||
 			    (r->type == CAMSS_VFE46_REC_DMI64 && count & 1))
 				return -EINVAL;
@@ -232,17 +277,20 @@ static void vfe46_isp_zoom(struct vfe_device *vfe, const u32 *data)
 }
 
 /* Program a validated record stream. Called with hw_lock held. */
-static void vfe46_isp_apply(struct vfe_device *vfe, const u8 *buf, size_t len)
+static void vfe46_isp_apply(struct vfe46_isp *isp, const u8 *buf, size_t len)
 {
-	u32 cgc[VFE_0_CGC_OVERRIDE_BLOCK_GROUPS];
+	u32 cgc[VFE_CGC_OVERRIDE_BLOCK_GROUPS];
+	const struct vfe46_isp_hw *hw = isp->hw;
+	struct vfe_device *vfe = isp->vfe;
+	void __iomem *dmi = vfe->base + hw->dmi;
 	unsigned long flags;
 	size_t pos = 0;
 	int g;
 
 	/* Block memories only take writes with the block clocks on */
-	for (g = 0; g < VFE_0_CGC_OVERRIDE_BLOCK_GROUPS; g++) {
-		cgc[g] = readl_relaxed(vfe->base + VFE_0_CGC_OVERRIDE(g));
-		writel_relaxed(0xffffffff, vfe->base + VFE_0_CGC_OVERRIDE(g));
+	for (g = 0; hw->block_cgc && g < VFE_CGC_OVERRIDE_BLOCK_GROUPS; g++) {
+		cgc[g] = readl_relaxed(vfe->base + hw->block_cgc + 4 * g);
+		writel_relaxed(0xffffffff, vfe->base + hw->block_cgc + 4 * g);
 	}
 	wmb();
 
@@ -268,32 +316,29 @@ static void vfe46_isp_apply(struct vfe_device *vfe, const u8 *buf, size_t len)
 			break;
 		case CAMSS_VFE46_REC_DMI32:
 		case CAMSS_VFE46_REC_DMI64:
-			writel_relaxed(r->off, vfe->base + VFE_0_DMI_CFG);
-			writel_relaxed(0, vfe->base + VFE_0_DMI_ADDR);
+			writel_relaxed(r->off, dmi + VFE_DMI_CFG);
+			writel_relaxed(0, dmi + VFE_DMI_ADDR);
 			wmb();
 			for (i = 0; i < r->count; i++) {
 				if (r->type == CAMSS_VFE46_REC_DMI64) {
-					writel_relaxed(r->data[i + 1],
-						       vfe->base + VFE_0_DMI_DATA_HI);
-					writel_relaxed(r->data[i],
-						       vfe->base + VFE_0_DMI_DATA_LO);
+					writel_relaxed(r->data[i + 1], dmi + VFE_DMI_DATA_HI);
+					writel_relaxed(r->data[i], dmi + VFE_DMI_DATA_LO);
 					i++;
 				} else {
-					writel_relaxed(r->data[i],
-						       vfe->base + VFE_0_DMI_DATA_LO);
+					writel_relaxed(r->data[i], dmi + VFE_DMI_DATA_LO);
 				}
 			}
 			wmb();
-			writel_relaxed(VFE_0_DMI_CFG_DEFAULT, vfe->base + VFE_0_DMI_CFG);
-			writel_relaxed(0, vfe->base + VFE_0_DMI_ADDR);
+			writel_relaxed(VFE_DMI_CFG_DEFAULT, dmi + VFE_DMI_CFG);
+			writel_relaxed(0, dmi + VFE_DMI_ADDR);
 			break;
 		}
 		pos += sizeof(*r) + r->count * 4;
 	}
 
 	wmb();
-	for (g = 0; g < VFE_0_CGC_OVERRIDE_BLOCK_GROUPS; g++)
-		writel_relaxed(cgc[g], vfe->base + VFE_0_CGC_OVERRIDE(g));
+	for (g = 0; hw->block_cgc && g < VFE_CGC_OVERRIDE_BLOCK_GROUPS; g++)
+		writel_relaxed(cgc[g], vfe->base + hw->block_cgc + 4 * g);
 }
 
 /*
@@ -319,7 +364,7 @@ static void vfe46_isp_consume(struct vfe46_isp *isp, struct vfe46_isp_buffer *bu
 {
 	const struct camss_vfe46_params *p = vb2_plane_vaddr(&buf->vb.vb2_buf, 0);
 
-	vfe46_isp_apply(isp->vfe, p->data, p->data_size);
+	vfe46_isp_apply(isp, p->data, p->data_size);
 	vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 }
 
@@ -418,18 +463,26 @@ static void vfe46_stats_program_slot(struct vfe46_isp *isp, unsigned int slot)
 	unsigned int t;
 
 	for_each_set_bit(t, &types, CAMSS_VFE46_STATS_NUM)
-		writel_relaxed(base + vfe46_stats_hw[t].offset,
-			       isp->vfe->base + vfe46_stats_hw[t].base + 4 * slot);
+		writel_relaxed(base + isp->hw->stats[t].offset,
+			       isp->vfe->base + isp->hw->stats[t].base + 4 * slot);
+}
+
+/* Change bits of a register that is also written on behalf of the outputs */
+static void vfe46_isp_reg_update_bits(struct vfe_device *vfe, u32 reg, u32 clr, u32 set)
+{
+	lockdep_assert_held(&vfe->output_lock);
+	writel_relaxed((readl_relaxed(vfe->base + reg) & ~clr) | set, vfe->base + reg);
 }
 
 static void vfe46_stats_hw_start(struct vfe46_isp *isp)
 {
+	const struct vfe46_isp_hw *hw = isp->hw;
 	struct vfe_device *vfe = isp->vfe;
 	struct vfe46_stats *st = &isp->stats;
-	u32 ub = vfe->id ? 1536 : 2048;
+	u32 ub = hw->stats_ub_end[vfe->id ? 1 : 0];
 	unsigned long types = VFE46_STATS_ENABLED;
 	unsigned long flags;
-	u32 en = 0, irq = 0;
+	u32 en = 0, irq = 0, cgc = 0;
 	unsigned int t;
 
 	spin_lock_irqsave(&st->lock, flags);
@@ -438,13 +491,26 @@ static void vfe46_stats_hw_start(struct vfe46_isp *isp)
 		return;
 	}
 
-	/* The statistics take the top of the unified buffer, 16 words each */
+	/* The statistics take the top of the unified buffer */
 	for (t = 0; t < CAMSS_VFE46_STATS_NUM; t++) {
-		ub -= VFE46_UB_STATS_SIZE;
-		writel_relaxed(VFE46_STATS_BURST_LEN << 30 | ub << 16 |
-			       (VFE46_UB_STATS_SIZE - 1),
-			       vfe->base + vfe46_stats_hw[t].base +
+		ub -= hw->stats[t].ub_words;
+		writel_relaxed((u32)hw->stats_burst << 30 | ub << 16 |
+			       (hw->stats[t].ub_words - 1),
+			       vfe->base + hw->stats[t].base +
 			       (t == CAMSS_VFE46_STATS_BF_SCALE ? 0x8 : 0xc));
+	}
+
+	/* The write masters only take writes with their clocks on */
+	for_each_set_bit(t, &types, CAMSS_VFE46_STATS_NUM)
+		if (hw->stats[t].cgc_bit >= 0)
+			cgc |= BIT(hw->stats[t].cgc_bit);
+	if (cgc) {
+		spin_lock(&vfe->output_lock);
+		vfe46_isp_reg_update_bits(vfe, hw->stats_cgc, 0, cgc);
+		spin_unlock(&vfe->output_lock);
+
+		/* Before the write masters */
+		wmb();
 	}
 
 	st->slot[0] = vfe46_stats_take(st);
@@ -453,22 +519,20 @@ static void vfe46_stats_hw_start(struct vfe46_isp *isp)
 	st->sequence = 0;
 
 	for_each_set_bit(t, &types, CAMSS_VFE46_STATS_NUM) {
-		u32 b = vfe46_stats_hw[t].base;
+		u32 b = hw->stats[t].base;
 
 		writel_relaxed(0, vfe->base + b + 0x8);		/* every frame */
 		writel_relaxed(1, vfe->base + b + 0x10);	/* frame drop pattern */
 		writel_relaxed(0xffffffff, vfe->base + b + 0x14); /* irq subsample */
-		en |= BIT(vfe46_stats_hw[t].en_bit);
-		irq |= VFE_0_IRQ_MASK_0_STATS(t);
+		en |= BIT(hw->stats[t].en_bit);
+		irq |= VFE_IRQ_MASK_0_STATS(t);
 	}
 	vfe46_stats_program_slot(isp, 0);
 	vfe46_stats_program_slot(isp, 1);
 
-	writel_relaxed(readl_relaxed(vfe->base + VFE_0_MODULE_STATS_EN) | en,
-		       vfe->base + VFE_0_MODULE_STATS_EN);
 	spin_lock(&vfe->output_lock);
-	writel_relaxed(readl_relaxed(vfe->base + VFE_0_IRQ_MASK_0) | irq,
-		       vfe->base + VFE_0_IRQ_MASK_0);
+	vfe46_isp_reg_update_bits(vfe, hw->stats_en, 0, en);
+	vfe46_isp_reg_update_bits(vfe, hw->irq_mask_0, 0, irq);
 	spin_unlock(&vfe->output_lock);
 	st->hw_on = true;
 	spin_unlock_irqrestore(&st->lock, flags);
@@ -476,6 +540,7 @@ static void vfe46_stats_hw_start(struct vfe46_isp *isp)
 
 static void vfe46_stats_hw_stop(struct vfe46_isp *isp)
 {
+	const struct vfe46_isp_hw *hw = isp->hw;
 	struct vfe_device *vfe = isp->vfe;
 	struct vfe46_stats *st = &isp->stats;
 	unsigned long types = VFE46_STATS_ENABLED;
@@ -489,15 +554,13 @@ static void vfe46_stats_hw_stop(struct vfe46_isp *isp)
 		return;
 	}
 	for_each_set_bit(t, &types, CAMSS_VFE46_STATS_NUM) {
-		en |= BIT(vfe46_stats_hw[t].en_bit);
-		irq |= VFE_0_IRQ_MASK_0_STATS(t);
+		en |= BIT(hw->stats[t].en_bit);
+		irq |= VFE_IRQ_MASK_0_STATS(t);
 	}
 	spin_lock(&vfe->output_lock);
-	writel_relaxed(readl_relaxed(vfe->base + VFE_0_IRQ_MASK_0) & ~irq,
-		       vfe->base + VFE_0_IRQ_MASK_0);
+	vfe46_isp_reg_update_bits(vfe, hw->irq_mask_0, irq, 0);
+	vfe46_isp_reg_update_bits(vfe, hw->stats_en, en, 0);
 	spin_unlock(&vfe->output_lock);
-	writel_relaxed(readl_relaxed(vfe->base + VFE_0_MODULE_STATS_EN) & ~en,
-		       vfe->base + VFE_0_MODULE_STATS_EN);
 	for (i = 0; i < 2; i++) {
 		if (st->slot[i])
 			list_add(&st->slot[i]->list, &st->pending);
@@ -524,9 +587,9 @@ static void vfe46_stats_frame_start(struct vfe46_isp *isp)
 
 	spin_lock(&st->lock);
 	if (st->hw_on) {
-		pp = readl_relaxed(isp->vfe->base + VFE_0_BUS_PING_PONG_STATUS);
+		pp = readl_relaxed(isp->vfe->base + isp->hw->ping_pong_status);
 		for_each_set_bit(t, &types, CAMSS_VFE46_STATS_NUM)
-			st->done[(pp >> vfe46_stats_hw[t].pp_bit) & 1] &= ~BIT(t);
+			st->done[(pp >> isp->hw->stats[t].pp_bit) & 1] &= ~BIT(t);
 	}
 	spin_unlock(&st->lock);
 }
@@ -534,6 +597,7 @@ static void vfe46_stats_frame_start(struct vfe46_isp *isp)
 void vfe46_isp_stats_irq(struct vfe_device *vfe, u32 status0)
 {
 	struct vfe46_isp *isp = vfe->isp;
+	const struct vfe46_isp_hw *hw;
 	struct vfe46_stats *st;
 	unsigned long types = (status0 >> 15) & VFE46_STATS_ENABLED;
 	u32 pp, frame;
@@ -541,6 +605,7 @@ void vfe46_isp_stats_irq(struct vfe_device *vfe, u32 status0)
 
 	if (!isp || !types)
 		return;
+	hw = isp->hw;
 	st = &isp->stats;
 
 	spin_lock(&st->lock);
@@ -556,10 +621,10 @@ void vfe46_isp_stats_irq(struct vfe_device *vfe, u32 status0)
 	if ((status0 & BIT(0)) && frame)
 		frame--;
 
-	pp = readl_relaxed(vfe->base + VFE_0_BUS_PING_PONG_STATUS);
+	pp = readl_relaxed(vfe->base + hw->ping_pong_status);
 	for_each_set_bit(t, &types, CAMSS_VFE46_STATS_NUM) {
 		/* The slot the engine just finished is the one not active now */
-		unsigned int slot = ~(pp >> vfe46_stats_hw[t].pp_bit) & 1;
+		unsigned int slot = ~(pp >> hw->stats[t].pp_bit) & 1;
 
 		st->done[slot] |= BIT(t);
 		if (st->done[slot] != VFE46_STATS_ENABLED)
@@ -574,15 +639,15 @@ void vfe46_isp_stats_irq(struct vfe_device *vfe, u32 status0)
 			hdr->frame_sequence = frame;
 			hdr->valid = VFE46_STATS_ENABLED;
 			for (i = 0; i < CAMSS_VFE46_STATS_NUM; i++) {
-				hdr->offset[i] = vfe46_stats_hw[i].offset;
-				hdr->size[i] = vfe46_stats_hw[i].size;
+				hdr->offset[i] = hw->stats[i].offset;
+				hdr->size[i] = hw->stats[i].size;
 			}
 			buf->vb.sequence = st->sequence;
 			buf->vb.vb2_buf.timestamp = ktime_get_ns();
 			/* The header went through the CPU cache; dqbuf invalidates it */
 			dma_sync_single_for_device(vfe->camss->dev, buf->addr,
 						   sizeof(*hdr), DMA_TO_DEVICE);
-			vb2_set_plane_payload(&buf->vb.vb2_buf, 0, VFE46_STATS_BUF_SIZE);
+			vb2_set_plane_payload(&buf->vb.vb2_buf, 0, hw->stats_buf_size);
 			vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 		}
 		st->sequence++;
@@ -648,6 +713,7 @@ static int vfe46_isp_queue_setup(struct vb2_queue *q, unsigned int *nbuffers,
 
 static int vfe46_isp_buf_prepare(struct vb2_buffer *vb)
 {
+	struct vfe46_isp *isp = vb2_get_drv_priv(vb->vb2_queue);
 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
 	struct vfe46_isp_buffer *buf = container_of(vbuf, struct vfe46_isp_buffer, vb);
 	const struct camss_vfe46_params *p = vb2_plane_vaddr(vb, 0);
@@ -657,7 +723,7 @@ static int vfe46_isp_buf_prepare(struct vb2_buffer *vb)
 	    p->data_size > used - sizeof(*p))
 		return -EINVAL;
 
-	return vfe46_isp_validate(buf, p->data, p->data_size);
+	return vfe46_isp_validate(isp->hw, buf, p->data, p->data_size);
 }
 
 static void vfe46_isp_buf_queue(struct vb2_buffer *vb)
@@ -704,22 +770,28 @@ static const struct vb2_ops vfe46_isp_vb2_ops = {
 
 static int vfe46_isp_querycap(struct file *file, void *fh, struct v4l2_capability *cap)
 {
+	struct vfe46_isp *isp = video_drvdata(file);
+
 	strscpy(cap->driver, "qcom-camss", sizeof(cap->driver));
-	strscpy(cap->card, "Qualcomm VFE 4.6 ISP params", sizeof(cap->card));
+	strscpy(cap->card, isp->hw->params_name, sizeof(cap->card));
 	return 0;
 }
 
 static int vfe46_isp_enum_fmt(struct file *file, void *fh, struct v4l2_fmtdesc *f)
 {
+	struct vfe46_isp *isp = video_drvdata(file);
+
 	if (f->index)
 		return -EINVAL;
-	f->pixelformat = V4L2_META_FMT_QCOM_VFE46_PARAMS;
+	f->pixelformat = isp->hw->params_format;
 	return 0;
 }
 
 static int vfe46_isp_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 {
-	f->fmt.meta.dataformat = V4L2_META_FMT_QCOM_VFE46_PARAMS;
+	struct vfe46_isp *isp = video_drvdata(file);
+
+	f->fmt.meta.dataformat = isp->hw->params_format;
 	f->fmt.meta.buffersize = CAMSS_VFE46_PARAMS_MAX_SIZE;
 	return 0;
 }
@@ -754,11 +826,13 @@ static int vfe46_stats_queue_setup(struct vb2_queue *q, unsigned int *nbuffers,
 				   unsigned int *nplanes, unsigned int sizes[],
 				   struct device *alloc_devs[])
 {
+	struct vfe46_isp *isp = vb2_get_drv_priv(q);
+
 	if (*nplanes)
-		return sizes[0] < VFE46_STATS_BUF_SIZE ? -EINVAL : 0;
+		return sizes[0] < isp->hw->stats_buf_size ? -EINVAL : 0;
 
 	*nplanes = 1;
-	sizes[0] = VFE46_STATS_BUF_SIZE;
+	sizes[0] = isp->hw->stats_buf_size;
 	return 0;
 }
 
@@ -866,23 +940,29 @@ static const struct vb2_ops vfe46_stats_vb2_ops = {
 
 static int vfe46_stats_querycap(struct file *file, void *fh, struct v4l2_capability *cap)
 {
+	struct vfe46_isp *isp = video_drvdata(file);
+
 	strscpy(cap->driver, "qcom-camss", sizeof(cap->driver));
-	strscpy(cap->card, "Qualcomm VFE 4.6 ISP stats", sizeof(cap->card));
+	strscpy(cap->card, isp->hw->stats_name, sizeof(cap->card));
 	return 0;
 }
 
 static int vfe46_stats_enum_fmt(struct file *file, void *fh, struct v4l2_fmtdesc *f)
 {
+	struct vfe46_isp *isp = video_drvdata(file);
+
 	if (f->index)
 		return -EINVAL;
-	f->pixelformat = V4L2_META_FMT_QCOM_VFE46_STATS;
+	f->pixelformat = isp->hw->stats_format;
 	return 0;
 }
 
 static int vfe46_stats_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 {
-	f->fmt.meta.dataformat = V4L2_META_FMT_QCOM_VFE46_STATS;
-	f->fmt.meta.buffersize = VFE46_STATS_BUF_SIZE;
+	struct vfe46_isp *isp = video_drvdata(file);
+
+	f->fmt.meta.dataformat = isp->hw->stats_format;
+	f->fmt.meta.buffersize = isp->hw->stats_buf_size;
 	return 0;
 }
 
@@ -917,7 +997,7 @@ static int vfe46_stats_register(struct vfe46_isp *isp, struct v4l2_device *v4l2_
 	INIT_LIST_HEAD(&st->pending);
 
 	/* Where the engines write while userspace has no buffer queued */
-	st->scratch = dmam_alloc_coherent(dev, VFE46_STATS_BUF_SIZE,
+	st->scratch = dmam_alloc_coherent(dev, isp->hw->stats_buf_size,
 					  &st->scratch_addr, GFP_KERNEL);
 	if (!st->scratch)
 		return -ENOMEM;
@@ -950,7 +1030,8 @@ static int vfe46_stats_register(struct vfe46_isp *isp, struct v4l2_device *v4l2_
 	return video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 }
 
-int vfe46_isp_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev)
+int vfe46_isp_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev,
+		       const struct vfe46_isp_hw *hw)
 {
 	struct device *dev = vfe->camss->dev;
 	struct vfe46_isp *isp;
@@ -962,6 +1043,7 @@ int vfe46_isp_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev)
 	if (!isp)
 		return -ENOMEM;
 
+	isp->hw = hw;
 	isp->vfe = vfe;
 	mutex_init(&isp->vlock);
 	mutex_init(&isp->hw_lock);

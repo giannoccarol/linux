@@ -95,17 +95,7 @@ static const struct msm_dsi_config msm8994_dsi_cfg = {
 	.num_bus_clks = ARRAY_SIZE(dsi_6g_bus_clk_names),
 	.io_start = {
 		{ 0xfd998000, 0xfd9a0000 },
-	},
-};
-
-static const struct msm_dsi_config msm8992_dsi_cfg = {
-	.io_offset = DSI_6G_REG_SHIFT,
-	.regulator_data = msm8994_dsi_regulators,
-	.num_regulators = ARRAY_SIZE(msm8994_dsi_regulators),
-	.bus_clk_names = dsi_6g_bus_clk_names,
-	.num_bus_clks = ARRAY_SIZE(dsi_6g_bus_clk_names),
-	.io_start = {
-		{ 0xfd994000, 0xfd996000 },
+		{ 0xfd994000, 0xfd996000 }, /* MSM8992 */
 	},
 };
 
@@ -320,8 +310,6 @@ static const struct msm_dsi_cfg_handler dsi_cfg_handlers[] = {
 		&msm8974_apq8084_dsi_cfg, &msm_dsi_6g_host_ops},
 	{MSM_DSI_VER_MAJOR_6G, MSM_DSI_6G_VER_MINOR_V1_2,
 		&msm8974_apq8084_dsi_cfg, &msm_dsi_6g_host_ops},
-	{MSM_DSI_VER_MAJOR_6G, MSM_DSI_6G_VER_MINOR_V1_3,
-		&msm8992_dsi_cfg, &msm_dsi_6g_host_ops},
 	{MSM_DSI_VER_MAJOR_6G, MSM_DSI_6G_VER_MINOR_V1_3,
 		&msm8994_dsi_cfg, &msm_dsi_6g_host_ops},
 	{MSM_DSI_VER_MAJOR_6G, MSM_DSI_6G_VER_MINOR_V1_3_1,

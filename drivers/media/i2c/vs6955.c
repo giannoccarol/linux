@@ -23,6 +23,7 @@
 #include <media/v4l2-fwnode.h>
 
 #define VS6955_XCLK_HZ			9600000
+#define VS6955_PROBE_TRIES		3
 #define VS6955_LANES			2
 
 #define VS6955_REG_CHIP_ID		CCI_REG16(0x0016)
@@ -420,7 +421,7 @@ static int vs6955_power_on(struct device *dev)
 	ret = clk_prepare_enable(cam->xclk);
 	if (ret) {
 		dev_err(dev, "failed to enable the clock: %d\n", ret);
-	gpiod_set_value_cansleep(cam->standby, 1);
+		gpiod_set_value_cansleep(cam->standby, 1);
 		regulator_bulk_disable(ARRAY_SIZE(cam->supplies), cam->supplies);
 		return ret;
 	}
@@ -863,13 +864,21 @@ static int vs6955_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "regulators\n");
 
-	ret = vs6955_power_on(dev);
+	/* Without its sensor the camera is gone until the next start: ask again */
+	for (i = 0; i < VS6955_PROBE_TRIES; i++) {
+		ret = vs6955_power_on(dev);
+		if (ret)
+			return ret;
+
+		ret = vs6955_identify(cam);
+		if (!ret)
+			break;
+
+		vs6955_power_off(dev);
+		msleep(50);
+	}
 	if (ret)
 		return ret;
-
-	ret = vs6955_identify(cam);
-	if (ret)
-		goto err_power_off;
 
 	ret = vs6955_init_controls(cam);
 	if (ret)

@@ -5,7 +5,9 @@ MSM8992: the branch of the Lumia 950 XL, described below, with the smaller chip 
 the board of the 950 on top. **Android runs with it on a Lumia 950 (RM-1104) since
 26 December 2026**: six cores with their voltages, storage, display, touch, GPU, Wi-Fi,
 Bluetooth, modem, audio processor, hardware video, sensors, NFC, sleep and both cameras through
-the image engine. Not tried yet: calls and mobile data with a SIM, a real monitor or dock.
+the image engine, 4G, mobile data and calls with a SIM. Not tried yet: a real monitor or dock.
+The builds are in the
+[releases](https://github.com/giannoccarol/android_device_msft_talkman_mainline/releases).
 Voltages, clocks and limits are the ones that the 3.10 kernel has on the same phone.
 
 | Area | Commits | Change | Where it comes from |

@@ -20,6 +20,7 @@
 #include <linux/pm_domain.h>
 #include <linux/slab.h>
 #include <linux/videodev2.h>
+#include <linux/workqueue.h>
 
 #include <media/media-device.h>
 #include <media/v4l2-async.h>
@@ -31,6 +32,9 @@
 
 #define CAMSS_CLOCK_MARGIN_NUMERATOR 105
 #define CAMSS_CLOCK_MARGIN_DENOMINATOR 100
+
+/* How long to wait for the next sensor before going on with those there are */
+#define CAMSS_SENSORS_WAIT_MS 4000
 
 static const struct parent_dev_ops vfe_parent_dev_ops;
 
@@ -5402,12 +5406,15 @@ static int camss_subdev_notifier_bound(struct v4l2_async_notifier *async,
 	csiphy->cfg.csi2 = &csd->interface.csi2;
 	subdev->host_priv = csiphy;
 
+	mod_delayed_work(system_dfl_wq, &camss->sensors_work,
+			 msecs_to_jiffies(CAMSS_SENSORS_WAIT_MS));
+
 	return 0;
 }
 
-static int camss_subdev_notifier_complete(struct v4l2_async_notifier *async)
+/* Link the sensors that are there and have no link yet, and make their nodes */
+static int camss_add_sensors(struct camss *camss)
 {
-	struct camss *camss = container_of(async, struct camss, notifier);
 	struct v4l2_device *v4l2_dev = &camss->v4l2_dev;
 	struct v4l2_subdev *sd;
 
@@ -5433,6 +5440,10 @@ static int camss_subdev_notifier_complete(struct v4l2_async_notifier *async)
 			return -EINVAL;
 		}
 
+		if (media_entity_find_link(&sensor->pads[i],
+					   &input->pads[MSM_CSIPHY_PAD_SINK]))
+			continue;
+
 		ret = media_create_pad_link(sensor, i, input,
 					    MSM_CSIPHY_PAD_SINK,
 					    MEDIA_LNK_FL_IMMUTABLE | MEDIA_LNK_FL_ENABLED);
@@ -5443,6 +5454,32 @@ static int camss_subdev_notifier_complete(struct v4l2_async_notifier *async)
 	}
 
 	return v4l2_device_register_subdev_nodes(&camss->v4l2_dev);
+}
+
+/*
+ * One of the sensors did not show up. The others have nothing to do with it,
+ * so do not keep them waiting: it can still join them later.
+ */
+static void camss_sensors_work(struct work_struct *work)
+{
+	struct camss *camss = container_of(to_delayed_work(work), struct camss,
+					   sensors_work);
+	int ret;
+
+	dev_warn(camss->dev, "a sensor is missing, going on without it\n");
+
+	ret = camss_add_sensors(camss);
+	if (ret)
+		dev_err(camss->dev, "Failed to add the sensors: %d\n", ret);
+}
+
+static int camss_subdev_notifier_complete(struct v4l2_async_notifier *async)
+{
+	struct camss *camss = container_of(async, struct camss, notifier);
+
+	cancel_delayed_work_sync(&camss->sensors_work);
+
+	return camss_add_sensors(camss);
 }
 
 static const struct v4l2_async_notifier_operations camss_subdev_notifier_ops = {
@@ -5657,6 +5694,7 @@ static int camss_probe(struct platform_device *pdev)
 	}
 
 	v4l2_async_nf_init(&camss->notifier, &camss->v4l2_dev);
+	INIT_DELAYED_WORK(&camss->sensors_work, camss_sensors_work);
 
 	pm_runtime_enable(dev);
 
@@ -5689,6 +5727,7 @@ static int camss_probe(struct platform_device *pdev)
 	return 0;
 
 err_media_device_unregister:
+	cancel_delayed_work_sync(&camss->sensors_work);
 	media_device_unregister(&camss->media_dev);
 err_register_subdevs:
 	camss_unregister_entities(camss);
@@ -5724,6 +5763,7 @@ static void camss_remove(struct platform_device *pdev)
 	struct camss *camss = platform_get_drvdata(pdev);
 
 	v4l2_async_nf_unregister(&camss->notifier);
+	cancel_delayed_work_sync(&camss->sensors_work);
 	v4l2_async_nf_cleanup(&camss->notifier);
 	camss_unregister_entities(camss);
 

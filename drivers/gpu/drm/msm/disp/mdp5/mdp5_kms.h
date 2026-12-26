@@ -92,6 +92,14 @@ struct mdp5_global_state {
 struct mdp5_global_state * mdp5_get_existing_global_state(struct mdp5_kms *mdp5_kms);
 struct mdp5_global_state *__must_check mdp5_get_global_state(struct drm_atomic_commit *s);
 
+/* An image in memory, for a pipe that reads it or a writeback that writes it */
+struct mdp5_image {
+	const struct msm_format *format;
+	u32 width, height;
+	u32 pitches[4];
+	u32 iova[4];
+};
+
 /* Atomic plane state.  Subclasses the base drm_plane_state in order to
  * track assigned hwpipe and hw specific state.
  */
@@ -303,6 +311,10 @@ int mdp5_enable_vblank(struct msm_kms *kms, struct drm_crtc *crtc);
 void mdp5_disable_vblank(struct msm_kms *kms, struct drm_crtc *crtc);
 int mdp5_irq_domain_init(struct mdp5_kms *mdp5_kms);
 void mdp5_irq_domain_fini(struct mdp5_kms *mdp5_kms);
+
+void mdp5_image_from_fb(struct mdp5_image *image, struct drm_framebuffer *fb);
+void mdp5_pipe_set_image(struct mdp5_kms *mdp5_kms, enum mdp5_pipe pipe,
+			 const struct mdp5_image *image, u32 format_bits);
 
 uint32_t mdp5_plane_get_flush(struct drm_plane *plane);
 enum mdp5_pipe mdp5_plane_pipe(struct drm_plane *plane);

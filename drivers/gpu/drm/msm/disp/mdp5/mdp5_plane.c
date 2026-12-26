@@ -497,26 +497,70 @@ static const struct drm_plane_helper_funcs mdp5_plane_helper_funcs = {
 		.atomic_async_update = mdp5_plane_atomic_async_update,
 };
 
-static void set_scanout_locked(struct mdp5_kms *mdp5_kms,
-			       enum mdp5_pipe pipe,
-			       struct drm_framebuffer *fb)
+void mdp5_image_from_fb(struct mdp5_image *image, struct drm_framebuffer *fb)
 {
+	int i;
+
+	image->format = msm_framebuffer_format(fb);
+	image->width = fb->width;
+	image->height = fb->height;
+	for (i = 0; i < ARRAY_SIZE(image->iova); i++) {
+		image->pitches[i] = fb->pitches[i];
+		image->iova[i] = msm_framebuffer_iova(fb, i);
+	}
+}
+
+/* Where a pipe reads and what; @format_bits: more of its SRC_FORMAT */
+void mdp5_pipe_set_image(struct mdp5_kms *mdp5_kms, enum mdp5_pipe pipe,
+			 const struct mdp5_image *image, u32 format_bits)
+{
+	const struct msm_format *format = image->format;
+
+	/*
+	 * SRC_IMG_SIZE is the whole source buffer; SRC_XY/SRC_SIZE select the
+	 * crop inside it.  Using the crop size here put any crop with an
+	 * offset outside the image, and the pipe fetched garbage lines
+	 * (horizontal streaks while windows slide or fade in).
+	 */
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_IMG_SIZE(pipe),
+			MDP5_PIPE_SRC_IMG_SIZE_WIDTH(image->width) |
+			MDP5_PIPE_SRC_IMG_SIZE_HEIGHT(image->height));
+
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_FORMAT(pipe),
+			MDP5_PIPE_SRC_FORMAT_A_BPC(format->bpc_a) |
+			MDP5_PIPE_SRC_FORMAT_R_BPC(format->bpc_r_cr) |
+			MDP5_PIPE_SRC_FORMAT_G_BPC(format->bpc_g_y) |
+			MDP5_PIPE_SRC_FORMAT_B_BPC(format->bpc_b_cb) |
+			COND(format->alpha_enable, MDP5_PIPE_SRC_FORMAT_ALPHA_ENABLE) |
+			MDP5_PIPE_SRC_FORMAT_CPP(format->bpp - 1) |
+			MDP5_PIPE_SRC_FORMAT_UNPACK_COUNT(format->unpack_count - 1) |
+			COND(format->flags & MSM_FORMAT_FLAG_UNPACK_TIGHT,
+			     MDP5_PIPE_SRC_FORMAT_UNPACK_TIGHT) |
+			MDP5_PIPE_SRC_FORMAT_FETCH_TYPE(format->fetch_type) |
+			MDP5_PIPE_SRC_FORMAT_CHROMA_SAMP(format->chroma_sample) |
+			format_bits);
+
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_UNPACK(pipe),
+			MDP5_PIPE_SRC_UNPACK_ELEM0(format->element[0]) |
+			MDP5_PIPE_SRC_UNPACK_ELEM1(format->element[1]) |
+			MDP5_PIPE_SRC_UNPACK_ELEM2(format->element[2]) |
+			MDP5_PIPE_SRC_UNPACK_ELEM3(format->element[3]));
+
+	/* not using secure mode: */
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_ADDR_SW_STATUS(pipe), 0);
+
 	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_STRIDE_A(pipe),
-			MDP5_PIPE_SRC_STRIDE_A_P0(fb->pitches[0]) |
-			MDP5_PIPE_SRC_STRIDE_A_P1(fb->pitches[1]));
+			MDP5_PIPE_SRC_STRIDE_A_P0(image->pitches[0]) |
+			MDP5_PIPE_SRC_STRIDE_A_P1(image->pitches[1]));
 
 	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_STRIDE_B(pipe),
-			MDP5_PIPE_SRC_STRIDE_B_P2(fb->pitches[2]) |
-			MDP5_PIPE_SRC_STRIDE_B_P3(fb->pitches[3]));
+			MDP5_PIPE_SRC_STRIDE_B_P2(image->pitches[2]) |
+			MDP5_PIPE_SRC_STRIDE_B_P3(image->pitches[3]));
 
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC0_ADDR(pipe),
-			msm_framebuffer_iova(fb, 0));
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC1_ADDR(pipe),
-			msm_framebuffer_iova(fb, 1));
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC2_ADDR(pipe),
-			msm_framebuffer_iova(fb, 2));
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC3_ADDR(pipe),
-			msm_framebuffer_iova(fb, 3));
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC0_ADDR(pipe), image->iova[0]);
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC1_ADDR(pipe), image->iova[1]);
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC2_ADDR(pipe), image->iova[2]);
+	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC3_ADDR(pipe), image->iova[3]);
 }
 
 /* Note: mdp5_plane->pipe_lock must be locked */
@@ -778,7 +822,7 @@ struct phase_step {
 
 static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
 				 struct mdp5_hw_pipe *hwpipe,
-				 struct drm_framebuffer *fb,
+				 const struct mdp5_image *image,
 				 struct csc_cfg *csc,
 				 struct phase_step *step,
 				 struct pixel_ext *pe,
@@ -786,18 +830,14 @@ static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
 				 bool hflip, bool vflip,
 				 int crtc_x, int crtc_y,
 				 unsigned int crtc_w, unsigned int crtc_h,
-				 u32 src_img_w, u32 src_img_h,
 				 u32 src_x, u32 src_y,
 				 u32 src_w, u32 src_h)
 {
 	enum mdp5_pipe pipe = hwpipe->pipe;
 	bool has_pe = hwpipe->caps & MDP_PIPE_CAP_SW_PIX_EXT;
-	const struct msm_format *format =
-			msm_framebuffer_format(fb);
+	const struct msm_format *format = image->format;
 
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_IMG_SIZE(pipe),
-			MDP5_PIPE_SRC_IMG_SIZE_WIDTH(src_img_w) |
-			MDP5_PIPE_SRC_IMG_SIZE_HEIGHT(src_img_h));
+	mdp5_pipe_set_image(mdp5_kms, pipe, image, 0);
 
 	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_SIZE(pipe),
 			MDP5_PIPE_SRC_SIZE_WIDTH(src_w) |
@@ -815,33 +855,11 @@ static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
 			MDP5_PIPE_OUT_XY_X(crtc_x) |
 			MDP5_PIPE_OUT_XY_Y(crtc_y));
 
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_FORMAT(pipe),
-			MDP5_PIPE_SRC_FORMAT_A_BPC(format->bpc_a) |
-			MDP5_PIPE_SRC_FORMAT_R_BPC(format->bpc_r_cr) |
-			MDP5_PIPE_SRC_FORMAT_G_BPC(format->bpc_g_y) |
-			MDP5_PIPE_SRC_FORMAT_B_BPC(format->bpc_b_cb) |
-			COND(format->alpha_enable, MDP5_PIPE_SRC_FORMAT_ALPHA_ENABLE) |
-			MDP5_PIPE_SRC_FORMAT_CPP(format->bpp - 1) |
-			MDP5_PIPE_SRC_FORMAT_UNPACK_COUNT(format->unpack_count - 1) |
-			COND(format->flags & MSM_FORMAT_FLAG_UNPACK_TIGHT,
-			     MDP5_PIPE_SRC_FORMAT_UNPACK_TIGHT) |
-			MDP5_PIPE_SRC_FORMAT_FETCH_TYPE(format->fetch_type) |
-			MDP5_PIPE_SRC_FORMAT_CHROMA_SAMP(format->chroma_sample));
-
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_UNPACK(pipe),
-			MDP5_PIPE_SRC_UNPACK_ELEM0(format->element[0]) |
-			MDP5_PIPE_SRC_UNPACK_ELEM1(format->element[1]) |
-			MDP5_PIPE_SRC_UNPACK_ELEM2(format->element[2]) |
-			MDP5_PIPE_SRC_UNPACK_ELEM3(format->element[3]));
-
 	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_OP_MODE(pipe),
 			(hflip ? MDP5_PIPE_SRC_OP_MODE_FLIP_LR : 0) |
 			(vflip ? MDP5_PIPE_SRC_OP_MODE_FLIP_UD : 0) |
 			COND(has_pe, MDP5_PIPE_SRC_OP_MODE_SW_PIX_EXT_OVERRIDE) |
 			MDP5_PIPE_SRC_OP_MODE_BWC(BWC_LOSSLESS));
-
-	/* not using secure mode: */
-	mdp5_write(mdp5_kms, REG_MDP5_PIPE_SRC_ADDR_SW_STATUS(pipe), 0);
 
 	if (hwpipe->caps & MDP_PIPE_CAP_SW_PIX_EXT)
 		mdp5_write_pixel_ext(mdp5_kms, pipe, format,
@@ -870,8 +888,6 @@ static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
 		else
 			csc_disable(mdp5_kms, pipe);
 	}
-
-	set_scanout_locked(mdp5_kms, pipe, fb);
 }
 
 static int mdp5_plane_mode_set(struct drm_plane *plane,
@@ -884,6 +900,7 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	enum mdp5_pipe pipe = hwpipe->pipe;
 	struct mdp5_hw_pipe *right_hwpipe;
 	const struct msm_format *format;
+	struct mdp5_image image;
 	uint32_t nplanes, config = 0;
 	struct csc_cfg *csc = NULL;
 	struct phase_step step = { { 0 } };
@@ -896,7 +913,6 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	unsigned int crtc_w, crtc_h;
 	uint32_t src_x, src_y;
 	uint32_t src_w, src_h;
-	uint32_t src_img_w, src_img_h;
 	int ret;
 
 	nplanes = fb->format->num_planes;
@@ -905,7 +921,8 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	if (WARN_ON(nplanes > pipe2nclients(pipe)))
 		return -EINVAL;
 
-	format = msm_framebuffer_format(fb);
+	mdp5_image_from_fb(&image, fb);
+	format = image.format;
 	pix_format = format->pixel_format;
 
 	src_x = src->x1;
@@ -923,15 +940,6 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	src_y = src_y >> 16;
 	src_w = src_w >> 16;
 	src_h = src_h >> 16;
-
-	/*
-	 * SRC_IMG_SIZE is the whole source buffer; SRC_XY/SRC_SIZE select the
-	 * crop inside it.  Using the crop size here put any crop with an
-	 * offset outside the image, and the pipe fetched garbage lines
-	 * (horizontal streaks while windows slide or fade in).
-	 */
-	src_img_w = fb->width;
-	src_img_h = fb->height;
 
 	DBG("%s: FB[%u] %u,%u,%u,%u -> CRTC[%u] %d,%d,%u,%u", plane->name,
 			fb->base.id, src_x, src_y, src_w, src_h,
@@ -982,16 +990,14 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 		csc = mdp_get_yuv2rgb_csc_cfg(pstate->color_encoding,
 					      pstate->color_range);
 
-	mdp5_hwpipe_mode_set(mdp5_kms, hwpipe, fb, csc, &step, &pe,
+	mdp5_hwpipe_mode_set(mdp5_kms, hwpipe, &image, csc, &step, &pe,
 			     config, hdecm, vdecm, hflip, vflip,
 			     crtc_x, crtc_y, crtc_w, crtc_h,
-			     src_img_w, src_img_h,
 			     src_x, src_y, src_w, src_h);
 	if (right_hwpipe)
-		mdp5_hwpipe_mode_set(mdp5_kms, right_hwpipe, fb, csc, &step, &pe,
+		mdp5_hwpipe_mode_set(mdp5_kms, right_hwpipe, &image, csc, &step, &pe,
 				     config, hdecm, vdecm, hflip, vflip,
 				     crtc_x + crtc_w, crtc_y, crtc_w, crtc_h,
-				     src_img_w, src_img_h,
 				     src_x + src_w, src_y, src_w, src_h);
 
 	return ret;

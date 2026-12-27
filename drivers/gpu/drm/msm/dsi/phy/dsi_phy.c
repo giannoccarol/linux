@@ -715,6 +715,9 @@ static int dsi_phy_driver_probe(struct platform_device *pdev)
 
 static const struct dev_pm_ops dsi_phy_pm_ops = {
 	SET_RUNTIME_PM_OPS(pm_clk_suspend, pm_clk_resume, NULL)
+	/* The display goes off too late in a suspend for the runtime PM */
+	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+				pm_runtime_force_resume)
 };
 
 static struct platform_driver dsi_phy_platform_driver = {

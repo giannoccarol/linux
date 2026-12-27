@@ -669,6 +669,13 @@
 		interrupt-parent = <&tlmm>;
 		interrupts = <9 IRQ_TYPE_EDGE_FALLING>;
 		reset-gpios = <&tlmm 93 GPIO_ACTIVE_HIGH>;
+
+		/*
+		 * The driver is for the chips with registers and reads zeroes
+		 * from this one, which takes commands. All it does is to wait
+		 * for 110 ms at every wake-up of the system.
+		 */
+		status = "disabled";
 	};
 
 	vreg_lpddr_1p1: fan53526a@6c {

@@ -674,6 +674,12 @@ static void ath10k_wmi_tlv_op_rx(struct ath10k *ar, struct sk_buff *skb)
 	case WMI_TLV_CHAN_INFO_EVENTID:
 		ath10k_wmi_event_chan_info(ar, skb);
 		break;
+	case WMI_TLV_NLO_MATCH_EVENTID:
+		ath10k_wmi_event_nlo_match(ar);
+		break;
+	case WMI_TLV_NLO_SCAN_COMPLETE_EVENTID:
+		ath10k_dbg(ar, ATH10K_DBG_WMI, "wmi tlv nlo scan complete\n");
+		break;
 	case WMI_TLV_ECHO_EVENTID:
 		ath10k_wmi_event_echo(ar, skb);
 		break;

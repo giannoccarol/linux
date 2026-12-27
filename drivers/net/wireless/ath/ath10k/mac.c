@@ -4649,6 +4649,38 @@ void ath10k_scan_timeout_work(struct work_struct *work)
 	mutex_unlock(&ar->conf_mutex);
 }
 
+/*
+ * The target stops the scheduled scan with the first network it finds. User
+ * space may not want that one and expects the scan to go on: it does, at the
+ * slow pace, not to wake up the system over and over for the same network.
+ */
+void ath10k_sched_scan_found_work(struct work_struct *work)
+{
+	struct ath10k *ar = container_of(work, struct ath10k,
+					 sched_scan.found_work.work);
+	struct wmi_pno_scan_req *req;
+	int ret;
+
+	mutex_lock(&ar->conf_mutex);
+
+	req = ar->sched_scan.req;
+	if (!req)
+		goto exit;
+
+	ieee80211_sched_scan_results(ar->hw);
+
+	req->fast_scan_period = req->slow_scan_period;
+	req->delay_start_time = req->slow_scan_period;
+
+	ret = ath10k_wmi_wow_config_pno(ar, ar->sched_scan.arvif->vdev_id, req);
+	if (ret)
+		ath10k_warn(ar, "failed to go on with the scheduled scan: %d\n",
+			    ret);
+
+exit:
+	mutex_unlock(&ar->conf_mutex);
+}
+
 static int ath10k_start_scan(struct ath10k *ar,
 			     const struct wmi_start_scan_arg *arg)
 {
@@ -4821,6 +4853,9 @@ void ath10k_halt(struct ath10k *ar)
 	ar->tx_paused = 0;
 
 	ath10k_scan_finish(ar);
+	kfree(ar->sched_scan.req);
+	ar->sched_scan.req = NULL;
+	ar->sched_scan.arvif = NULL;
 	ath10k_peer_cleanup_all(ar);
 	ath10k_stop_radar_confirmation(ar);
 	ath10k_core_stop(ar);
@@ -5430,6 +5465,7 @@ static void ath10k_stop(struct ieee80211_hw *hw, bool suspend)
 
 	cancel_work_sync(&ar->set_coverage_class_work);
 	cancel_delayed_work_sync(&ar->scan.timeout);
+	cancel_delayed_work_sync(&ar->sched_scan.found_work);
 	cancel_work_sync(&ar->restart_work);
 	cancel_work_sync(&ar->recovery_check_work);
 }
@@ -9551,6 +9587,8 @@ static const struct ieee80211_ops ath10k_ops = {
 	.suspend			= ath10k_wow_op_suspend,
 	.resume				= ath10k_wow_op_resume,
 	.set_wakeup			= ath10k_wow_op_set_wakeup,
+	.sched_scan_start		= ath10k_wow_op_sched_scan_start,
+	.sched_scan_stop		= ath10k_wow_op_sched_scan_stop,
 #endif
 #ifdef CONFIG_MAC80211_DEBUGFS
 	.sta_add_debugfs		= ath10k_sta_add_debugfs,
@@ -10144,6 +10182,12 @@ int ath10k_mac_register(struct ath10k *ar)
 		ar->hw->wiphy->max_sched_scan_plan_iterations =
 			WMI_PNO_MAX_SCHED_SCAN_PLAN_ITRNS;
 		ar->hw->wiphy->features |= NL80211_FEATURE_ND_RANDOM_MAC_ADDR;
+		if (IS_ENABLED(CONFIG_PM)) {
+			ar->hw->wiphy->max_sched_scan_reqs = 1;
+			ar->hw->wiphy->features |=
+				NL80211_FEATURE_SCHED_SCAN_RANDOM_MAC_ADDR;
+			ieee80211_hw_set(ar->hw, WOWLAN_SCHED_SCAN);
+		}
 	}
 
 	ar->hw->vif_data_size = sizeof(struct ath10k_vif);

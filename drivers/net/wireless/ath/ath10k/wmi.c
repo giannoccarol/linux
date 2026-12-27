@@ -4675,6 +4675,26 @@ void ath10k_wmi_event_wow_wakeup_host(struct ath10k *ar, struct sk_buff *skb)
 
 	ath10k_dbg(ar, ATH10K_DBG_WMI, "wow wakeup host reason %s\n",
 		   wow_reason(ev.wake_reason));
+
+	/* The match has no event of its own when it wakes up the host */
+	if (ev.wake_reason == WOW_REASON_NLOD)
+		ath10k_wmi_event_nlo_match(ar);
+}
+
+/*
+ * The network list offload found one of the networks: its beacon or probe
+ * response follows. The end of the scan has an event too, but not when the
+ * match has just woken up the host.
+ */
+void ath10k_wmi_event_nlo_match(struct ath10k *ar)
+{
+	ath10k_dbg(ar, ATH10K_DBG_WMI, "wmi event nlo match\n");
+
+	__pm_wakeup_event(ar->connect_wakeup, ATH10K_CONNECT_AWAKE_MS);
+
+	/* Not while the system is falling asleep or waking up */
+	queue_delayed_work(system_freezable_wq, &ar->sched_scan.found_work,
+			   msecs_to_jiffies(ATH10K_SCHED_SCAN_FOUND_MS));
 }
 
 void ath10k_wmi_event_dcs_interference(struct ath10k *ar, struct sk_buff *skb)

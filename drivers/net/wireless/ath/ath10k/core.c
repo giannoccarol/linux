@@ -3698,6 +3698,8 @@ struct ath10k *ath10k_core_create(size_t priv_size, struct device *dev,
 	init_completion(&ar->peer_stats_info_complete);
 
 	INIT_DELAYED_WORK(&ar->scan.timeout, ath10k_scan_timeout_work);
+	INIT_DELAYED_WORK(&ar->sched_scan.found_work,
+			  ath10k_sched_scan_found_work);
 
 	/* Without them the system may only sleep too early */
 	ar->scan.wakeup = wakeup_source_register(dev, "ath10k_scan");

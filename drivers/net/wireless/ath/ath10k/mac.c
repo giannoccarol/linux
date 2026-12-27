@@ -4540,6 +4540,10 @@ void __ath10k_scan_finish(struct ath10k *ar)
 			};
 
 			ieee80211_scan_completed(ar->hw, &info);
+
+			__pm_relax(ar->scan.wakeup);
+			__pm_wakeup_event(ar->scan.wakeup,
+					  ATH10K_SCAN_RESULTS_AWAKE_MS);
 		}
 
 		ar->scan.state = ATH10K_SCAN_IDLE;
@@ -6485,12 +6489,20 @@ static int ath10k_hw_scan(struct ieee80211_hw *hw,
 	/* Add a 200ms margin to account for event/command processing */
 	scan_timeout += 200;
 
+	/*
+	 * The suspend aborts the scan. A phone that wakes up with its screen off
+	 * goes back to sleep before all the channels are done, and would never
+	 * see a network.
+	 */
+	__pm_wakeup_event(ar->scan.wakeup, scan_timeout);
+
 	ret = ath10k_start_scan(ar, arg);
 	if (ret) {
 		ath10k_warn(ar, "failed to start hw scan: %d\n", ret);
 		spin_lock_bh(&ar->data_lock);
 		ar->scan.state = ATH10K_SCAN_IDLE;
 		spin_unlock_bh(&ar->data_lock);
+		__pm_relax(ar->scan.wakeup);
 	}
 
 	ieee80211_queue_delayed_work(ar->hw, &ar->scan.timeout,
@@ -6501,6 +6513,22 @@ exit:
 
 	mutex_unlock(&ar->conf_mutex);
 	return ret;
+}
+
+static void ath10k_mgd_prepare_tx(struct ieee80211_hw *hw,
+				  struct ieee80211_vif *vif,
+				  struct ieee80211_prep_tx_info *info)
+{
+	struct ath10k *ar = hw->priv;
+
+	/* The suspend gives up the connections that are being set up */
+	switch (info->subtype) {
+	case IEEE80211_STYPE_AUTH:
+	case IEEE80211_STYPE_ASSOC_REQ:
+	case IEEE80211_STYPE_REASSOC_REQ:
+		__pm_wakeup_event(ar->connect_wakeup, ATH10K_CONNECT_AWAKE_MS);
+		break;
+	}
 }
 
 static void ath10k_cancel_hw_scan(struct ieee80211_hw *hw,
@@ -9483,6 +9511,7 @@ static const struct ieee80211_ops ath10k_ops = {
 	.set_coverage_class		= ath10k_mac_op_set_coverage_class,
 	.hw_scan			= ath10k_hw_scan,
 	.cancel_hw_scan			= ath10k_cancel_hw_scan,
+	.mgd_prepare_tx			= ath10k_mgd_prepare_tx,
 	.set_key			= ath10k_set_key,
 	.set_default_unicast_key        = ath10k_set_default_unicast_key,
 	.sta_state			= ath10k_sta_state,

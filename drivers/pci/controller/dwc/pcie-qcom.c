@@ -345,8 +345,15 @@ static void qcom_pcie_perst_assert(struct qcom_pcie *pcie)
 
 static void qcom_pcie_perst_deassert(struct qcom_pcie *pcie)
 {
-	/* Ensure that PERST# has been asserted for at least 100 ms */
-	msleep(PCIE_T_PVPERL_MS);
+	/*
+	 * The device needs PERST# for 100 ms after its power has come up. When
+	 * it kept its power, as in system sleep, only the clock is new.
+	 */
+	if (pcie->pci->pp.skip_pwrctrl_off)
+		fsleep(PCIE_T_PERST_CLK_US);
+	else
+		msleep(PCIE_T_PVPERL_MS);
+
 	__qcom_pcie_perst_assert(pcie, false);
 }
 

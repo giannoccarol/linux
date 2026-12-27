@@ -3698,6 +3698,12 @@ struct ath10k *ath10k_core_create(size_t priv_size, struct device *dev,
 	init_completion(&ar->peer_stats_info_complete);
 
 	INIT_DELAYED_WORK(&ar->scan.timeout, ath10k_scan_timeout_work);
+	INIT_DELAYED_WORK(&ar->sched_scan.found_work,
+			  ath10k_sched_scan_found_work);
+
+	/* Without them the system may only sleep too early */
+	ar->scan.wakeup = wakeup_source_register(dev, "ath10k_scan");
+	ar->connect_wakeup = wakeup_source_register(dev, "ath10k_connect");
 
 	ar->workqueue = create_singlethread_workqueue("ath10k_wq");
 	if (!ar->workqueue)
@@ -3764,6 +3770,8 @@ err_free_aux_wq:
 err_free_wq:
 	destroy_workqueue(ar->workqueue);
 err_free_mac:
+	wakeup_source_unregister(ar->connect_wakeup);
+	wakeup_source_unregister(ar->scan.wakeup);
 	ath10k_mac_destroy(ar);
 
 	return NULL;
@@ -3783,6 +3791,8 @@ void ath10k_core_destroy(struct ath10k *ar)
 	ath10k_coredump_destroy(ar);
 	ath10k_htt_tx_destroy(&ar->htt);
 	ath10k_wmi_free_host_mem(ar);
+	wakeup_source_unregister(ar->connect_wakeup);
+	wakeup_source_unregister(ar->scan.wakeup);
 	ath10k_mac_destroy(ar);
 }
 EXPORT_SYMBOL(ath10k_core_destroy);

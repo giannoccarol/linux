@@ -1259,23 +1259,20 @@ static int spi_qup_suspend(struct device *device)
 	struct spi_qup *controller = spi_controller_get_devdata(host);
 	int ret;
 
-	if (pm_runtime_suspended(device)) {
-		ret = spi_qup_pm_resume_runtime(device);
-		if (ret)
-			return ret;
-	}
 	ret = spi_controller_suspend(host);
 	if (ret)
 		return ret;
 
-	ret = spi_qup_set_state(controller, QUP_STATE_RESET);
+	ret = pm_runtime_resume_and_get(device);
 	if (ret)
 		return ret;
 
-	clk_disable_unprepare(controller->cclk);
-	spi_qup_vote_bw(controller, 0);
-	clk_disable_unprepare(controller->iclk);
-	return 0;
+	ret = spi_qup_set_state(controller, QUP_STATE_RESET);
+	pm_runtime_put_autosuspend(device);
+	if (ret)
+		return ret;
+
+	return pm_runtime_force_suspend(device);
 }
 
 static int spi_qup_resume(struct device *device)
@@ -1284,30 +1281,20 @@ static int spi_qup_resume(struct device *device)
 	struct spi_qup *controller = spi_controller_get_devdata(host);
 	int ret;
 
-	ret = clk_prepare_enable(controller->iclk);
+	ret = pm_runtime_force_resume(device);
 	if (ret)
 		return ret;
 
-	ret = clk_prepare_enable(controller->cclk);
-	if (ret) {
-		clk_disable_unprepare(controller->iclk);
+	ret = pm_runtime_resume_and_get(device);
+	if (ret)
 		return ret;
-	}
 
 	ret = spi_qup_set_state(controller, QUP_STATE_RESET);
+	pm_runtime_put_autosuspend(device);
 	if (ret)
-		goto disable_clk;
+		return ret;
 
-	ret = spi_controller_resume(host);
-	if (ret)
-		goto disable_clk;
-
-	return 0;
-
-disable_clk:
-	clk_disable_unprepare(controller->cclk);
-	clk_disable_unprepare(controller->iclk);
-	return ret;
+	return spi_controller_resume(host);
 }
 
 static void spi_qup_remove(struct platform_device *pdev)

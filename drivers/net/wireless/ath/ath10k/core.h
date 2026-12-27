@@ -36,6 +36,12 @@
 
 #define ATH10K_SCAN_ID 0
 #define ATH10K_SCAN_CHANNEL_SWITCH_WMI_EVT_OVERHEAD 10 /* msec */
+/* From the match of a scheduled scan to the network in the list of mac80211 */
+#define ATH10K_SCHED_SCAN_FOUND_MS 200
+/* How long to stay awake for user space to take the results of a scan */
+#define ATH10K_SCAN_RESULTS_AWAKE_MS 1000
+/* and to go on with a connection, from the network found to its addresses */
+#define ATH10K_CONNECT_AWAKE_MS 5000
 #define WMI_READY_TIMEOUT (5 * HZ)
 #define ATH10K_FLUSH_TIMEOUT_HZ (5 * HZ)
 #define ATH10K_CONNECTION_LOSS_HZ (3 * HZ)
@@ -1119,7 +1125,19 @@ struct ath10k {
 		int vdev_id;
 		int roc_freq;
 		bool roc_notify;
+		struct wakeup_source *wakeup;
 	} scan;
+
+	/* scheduled scan, run by the target alone */
+	struct {
+		/* protected by conf_mutex */
+		struct ath10k_vif *arvif;
+		struct wmi_pno_scan_req *req;
+
+		struct delayed_work found_work;
+	} sched_scan;
+
+	struct wakeup_source *connect_wakeup;
 
 	struct {
 		struct ieee80211_supported_band sbands[NUM_NL80211_BANDS];

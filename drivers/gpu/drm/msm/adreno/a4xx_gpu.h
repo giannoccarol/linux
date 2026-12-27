@@ -22,6 +22,12 @@ struct a4xx_gpu {
 	struct notifier_block pm_nb;
 
 	struct icc_path *icc_path;
+
+	/* See A430_HOT */
+	struct thermal_zone_device *tz;
+	u32 first_fence;
+	bool sptp_collapse;
+	bool resting;
 };
 #define to_a4xx_gpu(x) container_of(x, struct a4xx_gpu, base)
 

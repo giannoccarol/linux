@@ -48,8 +48,9 @@ int __ieee80211_suspend(struct ieee80211_hw *hw, struct cfg80211_wowlan *wowlan)
 		}
 	}
 
-	/* keep sched_scan only in case of 'any' trigger */
-	if (!(wowlan && wowlan->any))
+	/* keep sched_scan only in case of 'any' trigger or if the driver can */
+	if (!(wowlan && (wowlan->any ||
+			 ieee80211_hw_check(hw, WOWLAN_SCHED_SCAN))))
 		ieee80211_sched_scan_cancel(local);
 
 	ieee80211_stop_queues_by_reason(hw,

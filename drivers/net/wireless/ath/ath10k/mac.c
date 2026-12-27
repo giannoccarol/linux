@@ -4540,6 +4540,10 @@ void __ath10k_scan_finish(struct ath10k *ar)
 			};
 
 			ieee80211_scan_completed(ar->hw, &info);
+
+			__pm_relax(ar->scan.wakeup);
+			__pm_wakeup_event(ar->scan.wakeup,
+					  ATH10K_SCAN_RESULTS_AWAKE_MS);
 		}
 
 		ar->scan.state = ATH10K_SCAN_IDLE;
@@ -4642,6 +4646,38 @@ void ath10k_scan_timeout_work(struct work_struct *work)
 
 	mutex_lock(&ar->conf_mutex);
 	ath10k_scan_abort(ar);
+	mutex_unlock(&ar->conf_mutex);
+}
+
+/*
+ * The target stops the scheduled scan with the first network it finds. User
+ * space may not want that one and expects the scan to go on: it does, at the
+ * slow pace, not to wake up the system over and over for the same network.
+ */
+void ath10k_sched_scan_found_work(struct work_struct *work)
+{
+	struct ath10k *ar = container_of(work, struct ath10k,
+					 sched_scan.found_work.work);
+	struct wmi_pno_scan_req *req;
+	int ret;
+
+	mutex_lock(&ar->conf_mutex);
+
+	req = ar->sched_scan.req;
+	if (!req)
+		goto exit;
+
+	ieee80211_sched_scan_results(ar->hw);
+
+	req->fast_scan_period = req->slow_scan_period;
+	req->delay_start_time = req->slow_scan_period;
+
+	ret = ath10k_wmi_wow_config_pno(ar, ar->sched_scan.arvif->vdev_id, req);
+	if (ret)
+		ath10k_warn(ar, "failed to go on with the scheduled scan: %d\n",
+			    ret);
+
+exit:
 	mutex_unlock(&ar->conf_mutex);
 }
 
@@ -4817,6 +4853,9 @@ void ath10k_halt(struct ath10k *ar)
 	ar->tx_paused = 0;
 
 	ath10k_scan_finish(ar);
+	kfree(ar->sched_scan.req);
+	ar->sched_scan.req = NULL;
+	ar->sched_scan.arvif = NULL;
 	ath10k_peer_cleanup_all(ar);
 	ath10k_stop_radar_confirmation(ar);
 	ath10k_core_stop(ar);
@@ -5426,6 +5465,7 @@ static void ath10k_stop(struct ieee80211_hw *hw, bool suspend)
 
 	cancel_work_sync(&ar->set_coverage_class_work);
 	cancel_delayed_work_sync(&ar->scan.timeout);
+	cancel_delayed_work_sync(&ar->sched_scan.found_work);
 	cancel_work_sync(&ar->restart_work);
 	cancel_work_sync(&ar->recovery_check_work);
 }
@@ -6485,12 +6525,20 @@ static int ath10k_hw_scan(struct ieee80211_hw *hw,
 	/* Add a 200ms margin to account for event/command processing */
 	scan_timeout += 200;
 
+	/*
+	 * The suspend aborts the scan. A phone that wakes up with its screen off
+	 * goes back to sleep before all the channels are done, and would never
+	 * see a network.
+	 */
+	__pm_wakeup_event(ar->scan.wakeup, scan_timeout);
+
 	ret = ath10k_start_scan(ar, arg);
 	if (ret) {
 		ath10k_warn(ar, "failed to start hw scan: %d\n", ret);
 		spin_lock_bh(&ar->data_lock);
 		ar->scan.state = ATH10K_SCAN_IDLE;
 		spin_unlock_bh(&ar->data_lock);
+		__pm_relax(ar->scan.wakeup);
 	}
 
 	ieee80211_queue_delayed_work(ar->hw, &ar->scan.timeout,
@@ -6501,6 +6549,22 @@ exit:
 
 	mutex_unlock(&ar->conf_mutex);
 	return ret;
+}
+
+static void ath10k_mgd_prepare_tx(struct ieee80211_hw *hw,
+				  struct ieee80211_vif *vif,
+				  struct ieee80211_prep_tx_info *info)
+{
+	struct ath10k *ar = hw->priv;
+
+	/* The suspend gives up the connections that are being set up */
+	switch (info->subtype) {
+	case IEEE80211_STYPE_AUTH:
+	case IEEE80211_STYPE_ASSOC_REQ:
+	case IEEE80211_STYPE_REASSOC_REQ:
+		__pm_wakeup_event(ar->connect_wakeup, ATH10K_CONNECT_AWAKE_MS);
+		break;
+	}
 }
 
 static void ath10k_cancel_hw_scan(struct ieee80211_hw *hw,
@@ -9483,6 +9547,7 @@ static const struct ieee80211_ops ath10k_ops = {
 	.set_coverage_class		= ath10k_mac_op_set_coverage_class,
 	.hw_scan			= ath10k_hw_scan,
 	.cancel_hw_scan			= ath10k_cancel_hw_scan,
+	.mgd_prepare_tx			= ath10k_mgd_prepare_tx,
 	.set_key			= ath10k_set_key,
 	.set_default_unicast_key        = ath10k_set_default_unicast_key,
 	.sta_state			= ath10k_sta_state,
@@ -9522,6 +9587,8 @@ static const struct ieee80211_ops ath10k_ops = {
 	.suspend			= ath10k_wow_op_suspend,
 	.resume				= ath10k_wow_op_resume,
 	.set_wakeup			= ath10k_wow_op_set_wakeup,
+	.sched_scan_start		= ath10k_wow_op_sched_scan_start,
+	.sched_scan_stop		= ath10k_wow_op_sched_scan_stop,
 #endif
 #ifdef CONFIG_MAC80211_DEBUGFS
 	.sta_add_debugfs		= ath10k_sta_add_debugfs,
@@ -10115,6 +10182,12 @@ int ath10k_mac_register(struct ath10k *ar)
 		ar->hw->wiphy->max_sched_scan_plan_iterations =
 			WMI_PNO_MAX_SCHED_SCAN_PLAN_ITRNS;
 		ar->hw->wiphy->features |= NL80211_FEATURE_ND_RANDOM_MAC_ADDR;
+		if (IS_ENABLED(CONFIG_PM)) {
+			ar->hw->wiphy->max_sched_scan_reqs = 1;
+			ar->hw->wiphy->features |=
+				NL80211_FEATURE_SCHED_SCAN_RANDOM_MAC_ADDR;
+			ieee80211_hw_set(ar->hw, WOWLAN_SCHED_SCAN);
+		}
 	}
 
 	ar->hw->vif_data_size = sizeof(struct ath10k_vif);

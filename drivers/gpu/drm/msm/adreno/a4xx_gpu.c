@@ -5,6 +5,7 @@
 
 #include "a4xx_gpu.h"
 #include <linux/iopoll.h>
+#include <linux/thermal.h>
 
 #define A4XX_INT0_MASK \
 	(A4XX_INT0_RBBM_AHB_ERROR |        \
@@ -21,9 +22,23 @@
 	 A4XX_INT0_CACHE_FLUSH_TS |        \
 	 A4XX_INT0_UCHE_OOB_ACCESS)
 
+/*
+ * A start of the A430 with the chip hot sometimes leaves a part of the shader
+ * processors dead. The start itself succeeds, then the first job that needs that
+ * part never ends, and the registers stop answering if the CP switches SP/TP
+ * off in the meantime. Out of 19000 starts in a row none went wrong below 56 C,
+ * and more than one in a hundred did above 58 C, whatever the clock, the
+ * voltages and the time spent off. So leave the GPU on until the chip is cooler,
+ * and let the CP switch SP/TP off only when the first jobs are done: a bad start
+ * then ends in a recovery.
+ */
+#define A430_HOT		50000	/* mC */
+#define A430_FIRST_JOBS		16
+
 extern bool hang_debug;
 static void a4xx_dump(struct msm_gpu *gpu);
 static bool a4xx_idle(struct msm_gpu *gpu);
+static void a4xx_set_bw(struct msm_gpu *gpu, bool on);
 
 /* The A430 and the A418 of the same generation switch the SP/TP off on their own */
 static bool a4xx_has_sptp_pc(const struct adreno_gpu *adreno_gpu)
@@ -31,10 +46,48 @@ static bool a4xx_has_sptp_pc(const struct adreno_gpu *adreno_gpu)
 	return adreno_is_a430(adreno_gpu) || adreno_is_a418(adreno_gpu);
 }
 
+static bool a4xx_keep_on(struct msm_gpu *gpu)
+{
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a4xx_gpu *a4xx_gpu = to_a4xx_gpu(adreno_gpu);
+	int temp;
+
+	if (!adreno_is_a430(adreno_gpu))
+		return false;
+
+	/* The zones may come up after the GPU */
+	if (IS_ERR_OR_NULL(a4xx_gpu->tz))
+		a4xx_gpu->tz = thermal_zone_get_zone_by_name("gpu-thermal");
+
+	if (thermal_zone_get_temp(a4xx_gpu->tz, &temp) || temp < A430_HOT)
+		return false;
+
+	/* Nothing to do for the bus either, until a4xx_submit() */
+	if (!a4xx_gpu->resting) {
+		a4xx_set_bw(gpu, false);
+		a4xx_gpu->resting = true;
+	}
+
+	return true;
+}
+
 static void a4xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 {
+	struct a4xx_gpu *a4xx_gpu = to_a4xx_gpu(to_adreno_gpu(gpu));
 	struct msm_ringbuffer *ring = submit->ring;
 	unsigned int i;
+
+	if (a4xx_gpu->resting) {
+		a4xx_set_bw(gpu, true);
+		a4xx_gpu->resting = false;
+	}
+
+	/* Let the CP switch SP/TP off when they have nothing to do */
+	if (!a4xx_gpu->sptp_collapse &&
+	    ring->memptrs->fence - a4xx_gpu->first_fence >= A430_FIRST_JOBS) {
+		gpu_write(gpu, REG_A4XX_CP_POWER_COLLAPSE_CNTL, 0x00400010);
+		a4xx_gpu->sptp_collapse = true;
+	}
 
 	for (i = 0; i < submit->nr_cmds; i++) {
 		switch (submit->cmd[i].type) {
@@ -420,10 +473,11 @@ static int a4xx_hw_init(struct msm_gpu *gpu)
 	if (!a4xx_me_init(gpu))
 		return -EINVAL;
 
-	/* Let the CP switch SP/TP off when they have nothing to do */
-	if (adreno_is_a418(adreno_gpu) ||
-	    (adreno_is_a430(adreno_gpu) && adreno_patchid(adreno_gpu) >= 2))
-		gpu_write(gpu, REG_A4XX_CP_POWER_COLLAPSE_CNTL, 0x00400010);
+	/* The A418 and the A430v2 can switch SP/TP off by themselves: from a4xx_submit() */
+	a4xx_gpu->first_fence = gpu->rb[0]->memptrs->fence;
+	a4xx_gpu->sptp_collapse = !adreno_is_a418(adreno_gpu) &&
+				  (!adreno_is_a430(adreno_gpu) ||
+				   adreno_patchid(adreno_gpu) < 2);
 
 	return 0;
 }
@@ -719,6 +773,7 @@ static int a4xx_pm_resume(struct msm_gpu *gpu) {
 	cancel_delayed_work_sync(&a4xx_gpu->ocmem_work);
 
 	a4xx_set_bw(gpu, true);
+	a4xx_gpu->resting = false;
 
 	ret = msm_gpu_pm_resume(gpu);
 	if (ret) {
@@ -863,6 +918,7 @@ const struct adreno_gpu_funcs a4xx_gpu_funcs = {
 		.hw_init = a4xx_hw_init,
 		.pm_suspend = a4xx_pm_suspend,
 		.pm_resume = a4xx_pm_resume,
+		.keep_on = a4xx_keep_on,
 		.recover = a4xx_recover,
 		.submit = a4xx_submit,
 		.active_ring = adreno_active_ring,

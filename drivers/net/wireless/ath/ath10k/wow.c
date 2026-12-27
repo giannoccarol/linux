@@ -182,7 +182,7 @@ static int ath10k_wmi_pno_check(struct ath10k *ar, u32 vdev_id,
 				struct cfg80211_sched_scan_request *nd_config,
 				struct wmi_pno_scan_req *pno)
 {
-	int i, j, ret = 0;
+	int i, j, n, band, ret = 0;
 	u8 ssid_len;
 
 	pno->enable = 1;
@@ -216,9 +216,19 @@ static int ath10k_wmi_pno_check(struct ath10k *ar, u32 vdev_id,
 		pno->a_networks[i].channel_count = nd_config->n_channels;
 		pno->a_networks[i].rssi_threshold = nd_config->match_sets[i].rssi_thold;
 
-		for (j = 0; j < nd_config->n_channels; j++) {
-			pno->a_networks[i].channels[j] =
+		/*
+		 * The target looks on the channels in this order and stops at
+		 * the first network: the one on 5 GHz is better.
+		 */
+		n = 0;
+		for (band = NUM_NL80211_BANDS - 1; band >= 0; band--) {
+			for (j = 0; j < nd_config->n_channels; j++) {
+				if (nd_config->channels[j]->band != band)
+					continue;
+
+				pno->a_networks[i].channels[n++] =
 					nd_config->channels[j]->center_freq;
+			}
 		}
 	}
 
@@ -264,7 +274,7 @@ static int ath10k_wmi_pno_check(struct ath10k *ar, u32 vdev_id,
 		memcpy(pno->mac_addr_mask, nd_config->mac_addr_mask, ETH_ALEN);
 	}
 
-	pno->delay_start_time = nd_config->delay;
+	pno->delay_start_time = nd_config->delay * MSEC_PER_SEC;
 
 	/* Current FW does not support min-max range for dwell time */
 	pno->active_max_time = WMI_ACTIVE_MAX_CHANNEL_TIME;
@@ -509,6 +519,9 @@ static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
 
 			kfree(pno);
 		}
+
+		if (ar->sched_scan.arvif == arvif)
+			__set_bit(WOW_NLO_DETECTED_EVENT, &wow_mask);
 		break;
 	default:
 		break;
@@ -855,6 +868,79 @@ exit:
 	}
 
 	mutex_unlock(&ar->conf_mutex);
+	return ret;
+}
+
+/*
+ * The network list offload: the target looks for the networks by itself, also
+ * in WoW, and tells the host only when it finds one.
+ */
+int ath10k_wow_op_sched_scan_start(struct ieee80211_hw *hw,
+				   struct ieee80211_vif *vif,
+				   struct cfg80211_sched_scan_request *req,
+				   struct ieee80211_scan_ies *ies)
+{
+	struct ath10k *ar = hw->priv;
+	struct ath10k_vif *arvif = (void *)vif->drv_priv;
+	struct wmi_pno_scan_req *pno;
+	int ret;
+
+	pno = kzalloc_obj(*pno);
+	if (!pno)
+		return -ENOMEM;
+
+	mutex_lock(&ar->conf_mutex);
+
+	ret = ath10k_wmi_pno_check(ar, arvif->vdev_id, req, pno);
+	if (ret)
+		goto err;
+
+	ret = ath10k_wmi_wow_config_pno(ar, arvif->vdev_id, pno);
+	if (ret) {
+		ath10k_warn(ar, "failed to start the scheduled scan on vdev %i: %d\n",
+			    arvif->vdev_id, ret);
+		goto err;
+	}
+
+	kfree(ar->sched_scan.req);
+	ar->sched_scan.req = pno;
+	ar->sched_scan.arvif = arvif;
+
+	mutex_unlock(&ar->conf_mutex);
+	return 0;
+
+err:
+	mutex_unlock(&ar->conf_mutex);
+	kfree(pno);
+	return ret;
+}
+
+int ath10k_wow_op_sched_scan_stop(struct ieee80211_hw *hw,
+				  struct ieee80211_vif *vif)
+{
+	struct ath10k *ar = hw->priv;
+	struct ath10k_vif *arvif = (void *)vif->drv_priv;
+	int ret = 0;
+
+	mutex_lock(&ar->conf_mutex);
+
+	if (ar->sched_scan.arvif != arvif)
+		goto exit;
+
+	ar->sched_scan.req->enable = 0;
+	ret = ath10k_wmi_wow_config_pno(ar, arvif->vdev_id, ar->sched_scan.req);
+	if (ret)
+		ath10k_warn(ar, "failed to stop the scheduled scan on vdev %i: %d\n",
+			    arvif->vdev_id, ret);
+
+	kfree(ar->sched_scan.req);
+	ar->sched_scan.req = NULL;
+	ar->sched_scan.arvif = NULL;
+
+exit:
+	mutex_unlock(&ar->conf_mutex);
+
+	cancel_delayed_work_sync(&ar->sched_scan.found_work);
 	return ret;
 }
 

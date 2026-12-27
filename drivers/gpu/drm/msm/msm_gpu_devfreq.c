@@ -313,6 +313,10 @@ void msm_devfreq_active(struct msm_gpu *gpu)
 
 	target_freq = df->idle_freq;
 
+	if (df->rest_freq)
+		target_freq = df->rest_freq;
+	df->rest_freq = 0;
+
 	idle_time = ktime_to_ms(ktime_sub(ktime_get(), df->idle_time));
 
 	df->idle_freq = 0;
@@ -372,4 +376,28 @@ void msm_devfreq_idle(struct msm_gpu *gpu)
 
 	msm_hrtimer_queue_work(&df->idle_work, ms_to_ktime(1),
 			       HRTIMER_MODE_REL);
+}
+
+/*
+ * The GPU has nothing to do but cannot be switched off for now: the lowest
+ * clock until msm_devfreq_active(). Called with no submit on its way.
+ */
+void msm_devfreq_rest(struct msm_gpu *gpu)
+{
+	struct msm_gpu_devfreq *df = &gpu->devfreq;
+	unsigned long target_freq = 0;
+
+	if (!has_devfreq(gpu))
+		return;
+
+	mutex_lock(&df->devfreq->lock);
+
+	if (df->idle_freq && !df->rest_freq) {
+		df->rest_freq = df->idle_freq;
+		df->idle_freq = 0;
+		msm_devfreq_target(&gpu->pdev->dev, &target_freq, 0);
+		df->idle_freq = target_freq;
+	}
+
+	mutex_unlock(&df->devfreq->lock);
 }

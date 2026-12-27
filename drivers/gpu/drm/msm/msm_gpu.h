@@ -60,6 +60,14 @@ struct msm_gpu_funcs {
 
 	int (*pm_suspend)(struct msm_gpu *gpu);
 	int (*pm_resume)(struct msm_gpu *gpu);
+
+	/**
+	 * @keep_on: Optional. There is nothing left to do: must the GPU stay on
+	 * all the same? Asked again after another autosuspend delay, and not
+	 * asked before a system suspend.
+	 */
+	bool (*keep_on)(struct msm_gpu *gpu);
+
 	void (*submit)(struct msm_gpu *gpu, struct msm_gem_submit *submit);
 	void (*flush)(struct msm_gpu *gpu, struct msm_ringbuffer *ring);
 	irqreturn_t (*irq)(struct msm_gpu *irq);
@@ -166,6 +174,11 @@ struct msm_gpu_devfreq {
 
 	/** @suspended: tracks if we're suspended */
 	bool suspended;
+	/**
+	 * @rest_freq: What to go back to after msm_devfreq_rest(). The
+	 * governor goes on lowering idle_freq in the meantime.
+	 */
+	unsigned long rest_freq;
 };
 
 struct msm_gpu {
@@ -735,6 +748,7 @@ void msm_devfreq_suspend(struct msm_gpu *gpu);
 void msm_devfreq_boost(struct msm_gpu *gpu, unsigned factor);
 void msm_devfreq_active(struct msm_gpu *gpu);
 void msm_devfreq_idle(struct msm_gpu *gpu);
+void msm_devfreq_rest(struct msm_gpu *gpu);
 
 int msm_gpu_hw_init(struct msm_gpu *gpu);
 

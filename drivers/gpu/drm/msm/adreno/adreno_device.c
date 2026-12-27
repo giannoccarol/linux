@@ -345,6 +345,14 @@ static int adreno_runtime_suspend(struct device *dev)
 	 */
 	WARN_ON_ONCE(gpu->active_submits);
 
+	/* Runtime PM is disabled by now if this is a system suspend */
+	if (gpu->funcs->keep_on && pm_runtime_enabled(dev) &&
+	    gpu->funcs->keep_on(gpu)) {
+		msm_devfreq_rest(gpu);
+		pm_runtime_mark_last_busy(dev);
+		return -EBUSY;
+	}
+
 	msm_perfcntr_suspend(gpu);
 
 	return gpu->funcs->pm_suspend(gpu);

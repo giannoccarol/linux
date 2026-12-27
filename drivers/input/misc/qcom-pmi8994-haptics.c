@@ -7,17 +7,21 @@
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
-#include <linux/delay.h>
-#include <linux/devm-helpers.h>
+#include <linux/err.h>
+#include <linux/hrtimer.h>
 #include <linux/input.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
+#include <linux/kthread.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
-#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/sched.h>
+#include <linux/spinlock.h>
+#include <linux/wait.h>
 
 #define HAP_STATUS		0x0a
 #define  HAP_STATUS_BUSY	BIT(1)
@@ -55,31 +59,80 @@
 #define  HAP_PLAY_EN		BIT(7)
 
 /*
- * OnePlus 2 settings, as in its vendor device tree. Other motors give their
- * drive voltage and brake with qcom,vmax-microvolt and qcom,brake-pattern.
+ * OnePlus 2 settings, as in its vendor device tree. Other motors give theirs
+ * with qcom,vmax-microvolt, qcom,brake-pattern and qcom,wave-play-rate-us.
+ *
+ * An ERM motor takes tens of milliseconds to reach its speed, so a short pulse
+ * at the rated voltage is barely felt and a long one starts and ends softly.
+ * qcom,overdrive-microvolt is a higher drive for the time the motor needs to
+ * spin up, given by qcom,spin-up-ms for the lowest and for the full magnitude,
+ * and for the brake.
  */
 #define HAP_VMAX_MV		3000
 /* the lowest drive that still starts the motor from rest */
-#define HAP_VMAX_MIN_MV		1392
+#define HAP_VMAX_START_MV	1392
+/* the lowest drive that keeps the motor turning once it has spun up */
+#define HAP_VMAX_HOLD_MV	1160
 #define HAP_PLAY_RATE_US	5263
+#define HAP_PLAY_RATE_MAX_US	20475
 #define HAP_SC_DEB_CYCLES	8
 #define HAP_BRAKE_PATTERN	0xf4	/* 0, 1, 3, 3: two bits per step */
 #define HAP_BRAKE_STEPS		4
 /* play-rate cycles the brake may take before the module is disabled */
 #define HAP_BRAKE_CYCLES	5
+#define HAP_SPIN_UP_MAX_MS	100
+
+#define HAP_EFFECTS		16
+
+enum hap_state {
+	HAP_IDLE,
+	HAP_DRIVING,
+	HAP_BRAKING,
+};
+
+struct hap_effect {
+	u16 magnitude;
+	u16 length;		/* ms, 0 for no end */
+	u16 delay;		/* ms */
+};
+
+struct hap_request {
+	struct hap_effect effect;
+	int id;
+	bool playing;
+	unsigned int pulse;	/* counts the starts */
+	ktime_t from;		/* not before this */
+};
 
 struct pmi8994_haptics {
 	struct device *dev;
 	struct regmap *regmap;
 	struct input_dev *input;
-	struct work_struct work;
-	struct mutex lock;	/* serialises on/off sequences */
+	struct kthread_worker *worker;
+	struct kthread_work work;
+	struct hrtimer timer;	/* the next step of the pulse */
+	wait_queue_head_t idle;
 	u32 base;
-	u16 want_magnitude;
-	u32 vmax;
+	u32 vmax_low;		/* drive at the lowest magnitude, in steps */
 	u32 vmax_full;		/* drive at full magnitude, in steps */
+	u32 vmax_over;		/* drive while spinning up and braking, in steps */
+	u32 spin_up[2];		/* us, at the lowest and at full magnitude */
+	u32 play_rate;		/* us */
 	u32 brake;
-	bool on;
+
+	/* from the input core, under input->event_lock */
+	struct hap_effect effects[HAP_EFFECTS];
+	struct hap_request request;
+	u16 gain;
+
+	/* the pulse under way, for the work only */
+	enum hap_state state;
+	unsigned int pulse;
+	u16 magnitude;
+	u32 vmax;
+	ktime_t begin;		/* of the pulse */
+	ktime_t spin_from;	/* of the motor, from rest */
+	ktime_t brake_end;
 };
 
 static int hap_update(struct pmi8994_haptics *hap, u32 reg, u32 mask, u32 val)
@@ -90,55 +143,6 @@ static int hap_update(struct pmi8994_haptics *hap, u32 reg, u32 mask, u32 val)
 static int hap_write(struct pmi8994_haptics *hap, u32 reg, u32 val)
 {
 	return regmap_write(hap->regmap, hap->base + reg, val);
-}
-
-/*
- * The play bit reads as 0 while the motor turns too: a read-modify-write would
- * leave out the write that stops it, and the brake with it.
- */
-static int hap_play(struct pmi8994_haptics *hap, bool on)
-{
-	return hap_write(hap, HAP_PLAY, on ? HAP_PLAY_EN : 0);
-}
-
-static int pmi8994_haptics_set(struct pmi8994_haptics *hap, bool on)
-{
-	unsigned int status;
-	int ret;
-
-	if (on == hap->on)
-		return 0;
-
-	if (on) {
-		ret = hap_update(hap, HAP_EN_CTL, HAP_EN, HAP_EN);
-		if (ret)
-			return ret;
-		ret = hap_play(hap, true);
-	} else {
-		ret = hap_play(hap, false);
-		if (ret)
-			return ret;
-		/* Let the brake pattern run out before cutting the drive */
-		ret = regmap_read(hap->regmap, hap->base + HAP_STATUS, &status);
-		if (!ret && (status & HAP_STATUS_BUSY))
-			usleep_range(HAP_BRAKE_CYCLES * HAP_PLAY_RATE_US,
-				     HAP_BRAKE_CYCLES * HAP_PLAY_RATE_US + 100);
-		ret = hap_update(hap, HAP_EN_CTL, HAP_EN, 0);
-	}
-	if (ret)
-		return ret;
-
-	hap->on = on;
-	return 0;
-}
-
-/* Full magnitude is the stock drive; lower ones scale down to the start voltage */
-static u32 pmi8994_haptics_vmax(struct pmi8994_haptics *hap, u16 magnitude)
-{
-	const u32 hi = hap->vmax_full;
-	const u32 lo = min(DIV_ROUND_UP(HAP_VMAX_MIN_MV, HAP_VMAX_STEP_MV), hi);
-
-	return lo + DIV_ROUND_CLOSEST((hi - lo) * magnitude, U16_MAX);
 }
 
 static int pmi8994_haptics_set_vmax(struct pmi8994_haptics *hap, u32 vmax)
@@ -156,41 +160,210 @@ static int pmi8994_haptics_set_vmax(struct pmi8994_haptics *hap, u32 vmax)
 	return 0;
 }
 
-static void pmi8994_haptics_work(struct work_struct *work)
+/*
+ * The play bit reads as 0 while the motor turns too: a read-modify-write would
+ * leave out the write that stops it, and the brake with it.
+ */
+static int pmi8994_haptics_play(struct pmi8994_haptics *hap, bool on)
 {
-	struct pmi8994_haptics *hap = container_of(work, struct pmi8994_haptics, work);
-	u16 magnitude = READ_ONCE(hap->want_magnitude);
-	int ret = 0;
-
-	mutex_lock(&hap->lock);
-	if (magnitude)
-		ret = pmi8994_haptics_set_vmax(hap, pmi8994_haptics_vmax(hap, magnitude));
-	if (!ret)
-		ret = pmi8994_haptics_set(hap, magnitude);
-	mutex_unlock(&hap->lock);
-	if (ret)
-		dev_err(hap->dev, "failed to switch the motor: %d\n", ret);
+	return hap_write(hap, HAP_PLAY, on ? HAP_PLAY_EN : 0);
 }
 
-static int pmi8994_haptics_play(struct input_dev *input, void *data,
-				struct ff_effect *effect)
+static u32 hap_scale(u32 low, u32 full, u16 magnitude)
+{
+	return low + DIV_ROUND_CLOSEST_ULL((u64)(full - low) * magnitude, U16_MAX);
+}
+
+static ktime_t hap_spin_up(struct pmi8994_haptics *hap, u16 magnitude)
+{
+	return us_to_ktime(hap_scale(hap->spin_up[0], hap->spin_up[1], magnitude));
+}
+
+static int pmi8994_haptics_drive(struct pmi8994_haptics *hap, u16 magnitude, ktime_t now,
+				 ktime_t *next)
+{
+	ktime_t spun;
+	int ret;
+
+	if (hap->state == HAP_IDLE)
+		hap->spin_from = now;
+	else if (magnitude > hap->magnitude)
+		/* A faster one: only what is missing from the speed it already has */
+		hap->spin_from = max(hap->spin_from,
+				     ktime_sub(now, hap_spin_up(hap, hap->magnitude)));
+	hap->magnitude = magnitude;
+
+	spun = ktime_add(hap->spin_from, hap_spin_up(hap, magnitude));
+	if (ktime_before(now, spun)) {
+		*next = min(*next, spun);
+		ret = pmi8994_haptics_set_vmax(hap, hap->vmax_over);
+	} else {
+		ret = pmi8994_haptics_set_vmax(hap, hap_scale(hap->vmax_low, hap->vmax_full,
+							      magnitude));
+	}
+	if (ret || hap->state == HAP_DRIVING)
+		return ret;
+
+	ret = hap_update(hap, HAP_EN_CTL, HAP_EN, HAP_EN);
+	if (ret)
+		return ret;
+	hap->state = HAP_DRIVING;
+	return pmi8994_haptics_play(hap, true);
+}
+
+static int pmi8994_haptics_brake(struct pmi8994_haptics *hap, ktime_t now)
+{
+	int ret;
+
+	hap->state = HAP_BRAKING;
+	/*
+	 * The brake works at the drive voltage, for as long as its pattern lasts.
+	 * After a drive that was shorter it would turn the motor backwards.
+	 */
+	hap->brake_end = min(ktime_add_us(now, HAP_BRAKE_CYCLES * hap->play_rate),
+			     ktime_add(now, ktime_sub(now, hap->spin_from)));
+	ret = pmi8994_haptics_set_vmax(hap, hap->vmax_over);
+	return pmi8994_haptics_play(hap, false) ?: ret;
+}
+
+/* Played to its end: from now on a change of the effect does not start it again */
+static void pmi8994_haptics_finish(struct pmi8994_haptics *hap)
+{
+	guard(spinlock_irq)(&hap->input->event_lock);
+
+	if (hap->request.pulse == hap->pulse)
+		hap->request.playing = false;
+}
+
+static void pmi8994_haptics_work(struct kthread_work *work)
+{
+	struct pmi8994_haptics *hap = container_of(work, struct pmi8994_haptics, work);
+	ktime_t now = ktime_get(), next = KTIME_MAX;
+	struct hap_request req;
+	bool drive;
+	int ret = 0;
+
+	scoped_guard(spinlock_irq, &hap->input->event_lock)
+		req = hap->request;
+
+	if (hap->state == HAP_BRAKING) {
+		if (ktime_before(now, hap->brake_end)) {
+			next = hap->brake_end;
+			goto out;
+		}
+		hap->state = HAP_IDLE;
+		ret = hap_update(hap, HAP_EN_CTL, HAP_EN, 0);
+	}
+
+	drive = req.playing;
+	if (drive && ktime_before(now, req.from)) {
+		next = req.from;
+		drive = false;
+	} else if (drive) {
+		/* A pulse lasts its whole length, however late it starts */
+		if (req.pulse != hap->pulse) {
+			hap->pulse = req.pulse;
+			hap->begin = now;
+		}
+		if (req.effect.length) {
+			next = ktime_add_ms(hap->begin, req.effect.length);
+			if (!ktime_before(now, next)) {
+				next = KTIME_MAX;
+				drive = false;
+				pmi8994_haptics_finish(hap);
+			}
+		}
+	}
+
+	if (drive && req.effect.magnitude) {
+		ret = pmi8994_haptics_drive(hap, req.effect.magnitude, now, &next);
+	} else if (hap->state == HAP_DRIVING) {
+		ret = pmi8994_haptics_brake(hap, now);
+		next = hap->brake_end;
+	}
+out:
+	if (ret)
+		dev_err_ratelimited(hap->dev, "failed to drive the motor: %d\n", ret);
+	if (next != KTIME_MAX)
+		hrtimer_start(&hap->timer, next, HRTIMER_MODE_ABS);
+	if (hap->state == HAP_IDLE)
+		wake_up(&hap->idle);
+}
+
+static enum hrtimer_restart pmi8994_haptics_timer(struct hrtimer *timer)
+{
+	struct pmi8994_haptics *hap = container_of(timer, struct pmi8994_haptics, timer);
+
+	kthread_queue_work(hap->worker, &hap->work);
+	return HRTIMER_NORESTART;
+}
+
+static u16 hap_gain(struct pmi8994_haptics *hap, u16 magnitude)
+{
+	return DIV_ROUND_UP((u32)magnitude * hap->gain, U16_MAX);
+}
+
+static int pmi8994_haptics_upload(struct input_dev *input, struct ff_effect *effect,
+				  struct ff_effect *old)
+{
+	struct pmi8994_haptics *hap = input_get_drvdata(input);
+	struct hap_effect *e = &hap->effects[effect->id];
+
+	guard(spinlock_irq)(&input->event_lock);
+
+	e->magnitude = max(effect->u.rumble.strong_magnitude,
+			   effect->u.rumble.weak_magnitude);
+	e->length = effect->replay.length;
+	e->delay = effect->replay.delay;
+
+	/* An effect can change while it plays */
+	if (old && hap->request.playing && hap->request.id == effect->id) {
+		hap->request.effect = *e;
+		hap->request.effect.magnitude = hap_gain(hap, e->magnitude);
+		kthread_queue_work(hap->worker, &hap->work);
+	}
+	return 0;
+}
+
+/* The motor plays one effect at a time, the last one started */
+static int pmi8994_haptics_playback(struct input_dev *input, int id, int value)
+{
+	struct pmi8994_haptics *hap = input_get_drvdata(input);
+	struct hap_request *req = &hap->request;
+
+	lockdep_assert_held(&input->event_lock);
+
+	if (value > 0) {
+		req->effect = hap->effects[id];
+		req->effect.magnitude = hap_gain(hap, req->effect.magnitude);
+		req->id = id;
+		req->playing = true;
+		req->pulse++;
+		req->from = ktime_add_ms(ktime_get(), req->effect.delay);
+	} else if (req->id == id) {
+		req->playing = false;
+	} else {
+		return 0;
+	}
+	kthread_queue_work(hap->worker, &hap->work);
+	return 0;
+}
+
+static void pmi8994_haptics_set_gain(struct input_dev *input, u16 gain)
 {
 	struct pmi8994_haptics *hap = input_get_drvdata(input);
 
-	WRITE_ONCE(hap->want_magnitude, max(effect->u.rumble.strong_magnitude,
-					    effect->u.rumble.weak_magnitude));
-	schedule_work(&hap->work);
-
-	return 0;
+	hap->gain = gain;
 }
 
 static void pmi8994_haptics_stop(struct pmi8994_haptics *hap)
 {
-	cancel_work_sync(&hap->work);
-	WRITE_ONCE(hap->want_magnitude, 0);
-	mutex_lock(&hap->lock);
-	pmi8994_haptics_set(hap, false);
-	mutex_unlock(&hap->lock);
+	scoped_guard(spinlock_irq, &hap->input->event_lock)
+		hap->request.playing = false;
+	kthread_queue_work(hap->worker, &hap->work);
+	kthread_flush_work(&hap->work);
+	/* and the brake to its end */
+	wait_event_timeout(hap->idle, READ_ONCE(hap->state) == HAP_IDLE, HZ / 5);
 }
 
 static void pmi8994_haptics_close(struct input_dev *input)
@@ -210,7 +383,7 @@ static irqreturn_t pmi8994_haptics_sc_irq(int irq, void *data)
 
 static int pmi8994_haptics_init(struct pmi8994_haptics *hap)
 {
-	u32 rate = HAP_PLAY_RATE_US / HAP_RATE_STEP_US;
+	u32 rate = hap->play_rate / HAP_RATE_STEP_US;
 	int ret;
 
 	ret = hap_update(hap, HAP_ACT_TYPE, HAP_ACT_ERM, HAP_ACT_ERM);
@@ -259,21 +432,51 @@ static int pmi8994_haptics_init(struct pmi8994_haptics *hap)
 		return ret;
 
 	/* Start from a stopped motor whatever the bootloader left */
-	ret = hap_play(hap, false);
+	ret = pmi8994_haptics_play(hap, false);
 	if (ret)
 		return ret;
 	return hap_update(hap, HAP_EN_CTL, HAP_EN, 0);
 }
 
-static int pmi8994_haptics_parse(struct pmi8994_haptics *hap)
+static int pmi8994_haptics_parse_vmax(struct pmi8994_haptics *hap, const char *name,
+				      u32 mv, u32 *steps)
 {
-	u32 uv = HAP_VMAX_MV * 1000, brake[HAP_BRAKE_STEPS];
-	int i;
+	u32 uv = mv * 1000;
 
-	device_property_read_u32(hap->dev, "qcom,vmax-microvolt", &uv);
+	device_property_read_u32(hap->dev, name, &uv);
 	if (uv < HAP_VMAX_STEP_MV * 1000 || uv > HAP_VMAX_MAX_MV * 1000)
 		return -EINVAL;
-	hap->vmax_full = uv / 1000 / HAP_VMAX_STEP_MV;
+	*steps = uv / 1000 / HAP_VMAX_STEP_MV;
+	return 0;
+}
+
+static int pmi8994_haptics_parse(struct pmi8994_haptics *hap)
+{
+	u32 brake[HAP_BRAKE_STEPS], spin_up[2] = {}, low;
+	int i, ret;
+
+	ret = pmi8994_haptics_parse_vmax(hap, "qcom,vmax-microvolt", HAP_VMAX_MV,
+					 &hap->vmax_full);
+	if (ret)
+		return ret;
+	ret = pmi8994_haptics_parse_vmax(hap, "qcom,overdrive-microvolt",
+					 hap->vmax_full * HAP_VMAX_STEP_MV, &hap->vmax_over);
+	if (ret)
+		return ret;
+
+	device_property_read_u32_array(hap->dev, "qcom,spin-up-ms", spin_up, 2);
+	if (spin_up[0] > spin_up[1] || spin_up[1] > HAP_SPIN_UP_MAX_MS)
+		return -EINVAL;
+	hap->spin_up[0] = spin_up[0] * USEC_PER_MSEC;
+	hap->spin_up[1] = spin_up[1] * USEC_PER_MSEC;
+
+	low = spin_up[0] ? HAP_VMAX_HOLD_MV : HAP_VMAX_START_MV;
+	hap->vmax_low = min(DIV_ROUND_UP(low, HAP_VMAX_STEP_MV), hap->vmax_full);
+
+	hap->play_rate = HAP_PLAY_RATE_US;
+	device_property_read_u32(hap->dev, "qcom,wave-play-rate-us", &hap->play_rate);
+	if (hap->play_rate < HAP_RATE_STEP_US || hap->play_rate > HAP_PLAY_RATE_MAX_US)
+		return -EINVAL;
 
 	hap->brake = HAP_BRAKE_PATTERN;
 	if (device_property_read_u32_array(hap->dev, "qcom,brake-pattern",
@@ -286,6 +489,14 @@ static int pmi8994_haptics_parse(struct pmi8994_haptics *hap)
 		hap->brake |= brake[i] << (2 * i);
 	}
 	return 0;
+}
+
+static void pmi8994_haptics_free_worker(void *data)
+{
+	struct pmi8994_haptics *hap = data;
+
+	hrtimer_cancel(&hap->timer);
+	kthread_destroy_worker(hap->worker);
 }
 
 static int pmi8994_haptics_probe(struct platform_device *pdev)
@@ -312,13 +523,18 @@ static int pmi8994_haptics_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "bad drive settings\n");
 
-	ret = devm_mutex_init(dev, &hap->lock);
+	/* Freed after the input device, so nobody plays by then */
+	init_waitqueue_head(&hap->idle);
+	hrtimer_setup(&hap->timer, pmi8994_haptics_timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
+	kthread_init_work(&hap->work, pmi8994_haptics_work);
+	hap->worker = kthread_run_worker(0, "%s", dev_name(dev));
+	if (IS_ERR(hap->worker))
+		return PTR_ERR(hap->worker);
+	ret = devm_add_action_or_reset(dev, pmi8994_haptics_free_worker, hap);
 	if (ret)
 		return ret;
-	/* Freed after the input device, so the ff-memless timer is gone by then */
-	ret = devm_work_autocancel(dev, &hap->work, pmi8994_haptics_work);
-	if (ret)
-		return ret;
+	/* A few milliseconds more or less make a tap twice as strong or no tap at all */
+	sched_set_fifo_low(hap->worker->task);
 
 	ret = pmi8994_haptics_init(hap);
 	if (ret)
@@ -342,10 +558,15 @@ static int pmi8994_haptics_probe(struct platform_device *pdev)
 	input->close = pmi8994_haptics_close;
 	input_set_drvdata(input, hap);
 	input_set_capability(input, EV_FF, FF_RUMBLE);
+	input_set_capability(input, EV_FF, FF_GAIN);
+	hap->gain = U16_MAX;
 
-	ret = input_ff_create_memless(input, NULL, pmi8994_haptics_play);
+	ret = input_ff_create(input, HAP_EFFECTS);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to create the FF device\n");
+	input->ff->upload = pmi8994_haptics_upload;
+	input->ff->playback = pmi8994_haptics_playback;
+	input->ff->set_gain = pmi8994_haptics_set_gain;
 
 	ret = input_register_device(input);
 	if (ret)

@@ -77,10 +77,18 @@
 	qcom,temp-hysteresis = <20>;
 };
 
-/* The motor's drive and brake as on the 3.10 kernel */
+/*
+ * The rated voltage of the motor is that of the 3.10 kernel. The rest comes from
+ * the motion sensor: the time the motor needs to reach each speed at the highest
+ * drive, and the 12 ms of full brake that stop it from any speed without turning
+ * it backwards.
+ */
 &pmi8994_haptics {
 	qcom,vmax-microvolt = <2300000>;
-	qcom,brake-pattern = <0 1 1 1>;
+	qcom,overdrive-microvolt = <3480000>;
+	qcom,spin-up-ms = <20 43>;
+	qcom,brake-pattern = <3 3 3 3>;
+	qcom,wave-play-rate-us = <3000>;
 	status = "okay";
 };
 

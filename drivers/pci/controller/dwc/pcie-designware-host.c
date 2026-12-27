@@ -1297,6 +1297,7 @@ EXPORT_SYMBOL_GPL(dw_pcie_suspend_noirq);
 
 int dw_pcie_resume_noirq(struct dw_pcie *pci)
 {
+	bool up;
 	int ret;
 
 	if (!pci->suspended)
@@ -1315,6 +1316,15 @@ int dw_pcie_resume_noirq(struct dw_pcie *pci)
 	ret = dw_pcie_start_link(pci);
 	if (ret)
 		goto err_deinit;
+
+	/*
+	 * A device that kept its power is back within milliseconds. Look for it
+	 * often: this wait is part of every wake-up.
+	 */
+	if (pci->pp.skip_pwrctrl_off)
+		read_poll_timeout(dw_pcie_link_up, up, up, USEC_PER_MSEC,
+				  PCIE_LINK_WAIT_SLEEP_MS * USEC_PER_MSEC,
+				  false, pci);
 
 	ret = dw_pcie_wait_for_link(pci);
 	if (ret == -ETIMEDOUT)

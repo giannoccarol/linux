@@ -178,6 +178,9 @@
 /* MISC_IDEV_STS bits */
 #define FMB_STS_MASK			GENMASK(3, 0)
 
+/* MISC_TRIM_OPT_7_0 bits */
+#define INPUT_MISSING_POLLER_EN_BIT	BIT(3)
+
 /* MISC_TRIM_OPT_15_8 bits */
 #define AICL_RERUN_MASK			GENMASK(5, 4)
 #define AICL_RERUN_DC_BIT		BIT(4)

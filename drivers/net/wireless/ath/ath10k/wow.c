@@ -264,7 +264,7 @@ static int ath10k_wmi_pno_check(struct ath10k *ar, u32 vdev_id,
 		memcpy(pno->mac_addr_mask, nd_config->mac_addr_mask, ETH_ALEN);
 	}
 
-	pno->delay_start_time = nd_config->delay;
+	pno->delay_start_time = nd_config->delay * MSEC_PER_SEC;
 
 	/* Current FW does not support min-max range for dwell time */
 	pno->active_max_time = WMI_ACTIVE_MAX_CHANNEL_TIME;

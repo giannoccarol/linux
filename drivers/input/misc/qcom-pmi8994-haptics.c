@@ -67,19 +67,23 @@
  * qcom,overdrive-microvolt is a higher drive for the time the motor needs to
  * spin up, given by qcom,spin-up-ms for the lowest and for the full magnitude,
  * and for the brake.
+ *
+ * The module looks at the play bit once in a play cycle, so that a pulse lasts a
+ * whole number of them, and takes one for each step of the brake. The cycles are
+ * short while the motor is driven, for pulses as long as they were asked, and as
+ * long as qcom,wave-play-rate-us says while it brakes.
  */
 #define HAP_VMAX_MV		3000
 /* the lowest drive that still starts the motor from rest */
 #define HAP_VMAX_START_MV	1392
 /* the lowest drive that keeps the motor turning once it has spun up */
 #define HAP_VMAX_HOLD_MV	1160
-#define HAP_PLAY_RATE_US	5263
-#define HAP_PLAY_RATE_MAX_US	20475
+#define HAP_DRIVE_RATE_US	1000
+#define HAP_BRAKE_RATE_US	5263
+#define HAP_RATE_MAX_US		20475
 #define HAP_SC_DEB_CYCLES	8
 #define HAP_BRAKE_PATTERN	0xf4	/* 0, 1, 3, 3: two bits per step */
 #define HAP_BRAKE_STEPS		4
-/* play-rate cycles the brake may take before the module is disabled */
-#define HAP_BRAKE_CYCLES	5
 #define HAP_SPIN_UP_MAX_MS	100
 
 #define HAP_EFFECTS		16
@@ -117,7 +121,7 @@ struct pmi8994_haptics {
 	u32 vmax_full;		/* drive at full magnitude, in steps */
 	u32 vmax_over;		/* drive while spinning up and braking, in steps */
 	u32 spin_up[2];		/* us, at the lowest and at full magnitude */
-	u32 play_rate;		/* us */
+	u32 brake_rate;		/* us, of a step of the brake */
 	u32 brake;
 
 	/* from the input core, under input->event_lock */
@@ -158,6 +162,14 @@ static int pmi8994_haptics_set_vmax(struct pmi8994_haptics *hap, u32 vmax)
 
 	hap->vmax = vmax;
 	return 0;
+}
+
+static int pmi8994_haptics_set_rate(struct pmi8994_haptics *hap, u32 us)
+{
+	u32 rate = us / HAP_RATE_STEP_US;
+
+	return hap_write(hap, HAP_RATE_CFG1, rate & 0xff) ?:
+	       hap_update(hap, HAP_RATE_CFG2, HAP_RATE_CFG2_MASK, rate >> 8);
 }
 
 /*
@@ -204,7 +216,8 @@ static int pmi8994_haptics_drive(struct pmi8994_haptics *hap, u16 magnitude, kti
 	if (ret || hap->state == HAP_DRIVING)
 		return ret;
 
-	ret = hap_update(hap, HAP_EN_CTL, HAP_EN, HAP_EN);
+	ret = pmi8994_haptics_set_rate(hap, HAP_DRIVE_RATE_US) ?:
+	      hap_update(hap, HAP_EN_CTL, HAP_EN, HAP_EN);
 	if (ret)
 		return ret;
 	hap->state = HAP_DRIVING;
@@ -213,16 +226,19 @@ static int pmi8994_haptics_drive(struct pmi8994_haptics *hap, u16 magnitude, kti
 
 static int pmi8994_haptics_brake(struct pmi8994_haptics *hap, ktime_t now)
 {
+	const u32 brake = HAP_DRIVE_RATE_US + HAP_BRAKE_STEPS * hap->brake_rate;
 	int ret;
 
 	hap->state = HAP_BRAKING;
 	/*
-	 * The brake works at the drive voltage, for as long as its pattern lasts.
-	 * After a drive that was shorter it would turn the motor backwards.
+	 * The brake works at the drive voltage and starts when the play cycle under
+	 * way is over, for as long as its pattern lasts. After a drive that was
+	 * shorter it would turn the motor backwards.
 	 */
-	hap->brake_end = min(ktime_add_us(now, HAP_BRAKE_CYCLES * hap->play_rate),
+	hap->brake_end = min(ktime_add_us(now, brake),
 			     ktime_add(now, ktime_sub(now, hap->spin_from)));
-	ret = pmi8994_haptics_set_vmax(hap, hap->vmax_over);
+	ret = pmi8994_haptics_set_vmax(hap, hap->vmax_over) ?:
+	      pmi8994_haptics_set_rate(hap, hap->brake_rate);
 	return pmi8994_haptics_play(hap, false) ?: ret;
 }
 
@@ -383,7 +399,6 @@ static irqreturn_t pmi8994_haptics_sc_irq(int irq, void *data)
 
 static int pmi8994_haptics_init(struct pmi8994_haptics *hap)
 {
-	u32 rate = hap->play_rate / HAP_RATE_STEP_US;
 	int ret;
 
 	ret = hap_update(hap, HAP_ACT_TYPE, HAP_ACT_ERM, HAP_ACT_ERM);
@@ -418,10 +433,7 @@ static int pmi8994_haptics_init(struct pmi8994_haptics *hap)
 	ret = hap_update(hap, HAP_WAV_SHAPE, HAP_WAV_SQUARE, HAP_WAV_SQUARE);
 	if (ret)
 		return ret;
-	ret = hap_write(hap, HAP_RATE_CFG1, rate & 0xff);
-	if (ret)
-		return ret;
-	ret = hap_update(hap, HAP_RATE_CFG2, HAP_RATE_CFG2_MASK, rate >> 8);
+	ret = pmi8994_haptics_set_rate(hap, HAP_DRIVE_RATE_US);
 	if (ret)
 		return ret;
 	ret = hap_update(hap, HAP_EN_CTL2, HAP_BRAKE_EN, HAP_BRAKE_EN);
@@ -473,9 +485,9 @@ static int pmi8994_haptics_parse(struct pmi8994_haptics *hap)
 	low = spin_up[0] ? HAP_VMAX_HOLD_MV : HAP_VMAX_START_MV;
 	hap->vmax_low = min(DIV_ROUND_UP(low, HAP_VMAX_STEP_MV), hap->vmax_full);
 
-	hap->play_rate = HAP_PLAY_RATE_US;
-	device_property_read_u32(hap->dev, "qcom,wave-play-rate-us", &hap->play_rate);
-	if (hap->play_rate < HAP_RATE_STEP_US || hap->play_rate > HAP_PLAY_RATE_MAX_US)
+	hap->brake_rate = HAP_BRAKE_RATE_US;
+	device_property_read_u32(hap->dev, "qcom,wave-play-rate-us", &hap->brake_rate);
+	if (hap->brake_rate < HAP_RATE_STEP_US || hap->brake_rate > HAP_RATE_MAX_US)
 		return -EINVAL;
 
 	hap->brake = HAP_BRAKE_PATTERN;

@@ -5468,6 +5468,12 @@ static void ath10k_stop(struct ieee80211_hw *hw, bool suspend)
 	cancel_delayed_work_sync(&ar->sched_scan.found_work);
 	cancel_work_sync(&ar->restart_work);
 	cancel_work_sync(&ar->recovery_check_work);
+
+	/*
+	 * The next start loads the firmware anew: a restart that was going on
+	 * ends here, and the next crash must not wait for it.
+	 */
+	atomic_set(&ar->pending_recovery, 0);
 }
 
 static int ath10k_config_ps(struct ath10k *ar)

@@ -9,6 +9,8 @@ struct ath10k_wow {
 	u32 max_num_patterns;
 	struct completion wakeup_completed;
 	struct wiphy_wowlan_support wowlan_support;
+	/* The target crashed or refused the last time, and has not slept since */
+	bool failed;
 };
 
 #ifdef CONFIG_PM

@@ -42,6 +42,8 @@
 #define ATH10K_SCAN_RESULTS_AWAKE_MS 1000
 /* and to go on with a connection, from the network found to its addresses */
 #define ATH10K_CONNECT_AWAKE_MS 5000
+/* and for the target to restart and user space to connect again */
+#define ATH10K_RECOVERY_AWAKE_MS 10000
 #define WMI_READY_TIMEOUT (5 * HZ)
 #define ATH10K_FLUSH_TIMEOUT_HZ (5 * HZ)
 #define ATH10K_CONNECTION_LOSS_HZ (3 * HZ)
@@ -1376,6 +1378,7 @@ int ath10k_core_start(struct ath10k *ar, enum ath10k_firmware_mode mode,
 int ath10k_wait_for_suspend(struct ath10k *ar, u32 suspend_opt);
 void ath10k_core_stop(struct ath10k *ar);
 void ath10k_core_start_recovery(struct ath10k *ar);
+void ath10k_core_stay_awake(struct ath10k *ar);
 int ath10k_core_register(struct ath10k *ar,
 			 const struct ath10k_bus_params *bus_params);
 void ath10k_core_unregister(struct ath10k *ar);

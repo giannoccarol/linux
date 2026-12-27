@@ -803,6 +803,13 @@ cleanup:
 	ath10k_wow_cleanup(ar);
 
 exit:
+	/* Without WoW the stack leaves the network before it sleeps */
+	if (ret) {
+		if (ar->state != ATH10K_STATE_WEDGED)
+			ath10k_core_stay_awake(ar);
+		ar->wow.failed = true;
+	}
+
 	mutex_unlock(&ar->conf_mutex);
 	return ret ? 1 : 0;
 }
@@ -841,6 +848,8 @@ int ath10k_wow_op_resume(struct ieee80211_hw *hw)
 	ret = ath10k_wow_wakeup(ar);
 	if (ret)
 		ath10k_warn(ar, "failed to wakeup from wow: %d\n", ret);
+	else
+		ar->wow.failed = false;
 
 	ath10k_wow_arp_ns_offload(ar, false);
 

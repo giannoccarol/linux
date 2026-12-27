@@ -2536,8 +2536,21 @@ static void ath10k_core_recovery_check_work(struct work_struct *work)
 	queue_work(ar->workqueue, &ar->restart_work);
 }
 
+/*
+ * In sleep nobody connects again to a network that the target has lost. Leave
+ * user space the time to do it, but only once until a sleep with WoW ends well:
+ * a target that fails every time would never let the system sleep.
+ */
+void ath10k_core_stay_awake(struct ath10k *ar)
+{
+	if (!ar->wow.failed)
+		__pm_wakeup_event(ar->connect_wakeup, ATH10K_RECOVERY_AWAKE_MS);
+}
+
 void ath10k_core_start_recovery(struct ath10k *ar)
 {
+	ath10k_core_stay_awake(ar);
+
 	/* Use workqueue_aux to avoid blocking recovery tracking */
 	queue_work(ar->workqueue_aux, &ar->recovery_check_work);
 }

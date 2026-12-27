@@ -92,6 +92,15 @@ static int hap_write(struct pmi8994_haptics *hap, u32 reg, u32 val)
 	return regmap_write(hap->regmap, hap->base + reg, val);
 }
 
+/*
+ * The play bit reads as 0 while the motor turns too: a read-modify-write would
+ * leave out the write that stops it, and the brake with it.
+ */
+static int hap_play(struct pmi8994_haptics *hap, bool on)
+{
+	return hap_write(hap, HAP_PLAY, on ? HAP_PLAY_EN : 0);
+}
+
 static int pmi8994_haptics_set(struct pmi8994_haptics *hap, bool on)
 {
 	unsigned int status;
@@ -104,9 +113,9 @@ static int pmi8994_haptics_set(struct pmi8994_haptics *hap, bool on)
 		ret = hap_update(hap, HAP_EN_CTL, HAP_EN, HAP_EN);
 		if (ret)
 			return ret;
-		ret = hap_update(hap, HAP_PLAY, HAP_PLAY_EN, HAP_PLAY_EN);
+		ret = hap_play(hap, true);
 	} else {
-		ret = hap_update(hap, HAP_PLAY, HAP_PLAY_EN, 0);
+		ret = hap_play(hap, false);
 		if (ret)
 			return ret;
 		/* Let the brake pattern run out before cutting the drive */
@@ -250,7 +259,7 @@ static int pmi8994_haptics_init(struct pmi8994_haptics *hap)
 		return ret;
 
 	/* Start from a stopped motor whatever the bootloader left */
-	ret = hap_update(hap, HAP_PLAY, HAP_PLAY_EN, 0);
+	ret = hap_play(hap, false);
 	if (ret)
 		return ret;
 	return hap_update(hap, HAP_EN_CTL, HAP_EN, 0);

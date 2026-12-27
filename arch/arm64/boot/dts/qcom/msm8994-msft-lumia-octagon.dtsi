@@ -88,6 +88,9 @@
 		compatible = "gpio-keys";
 		autorepeat;
 
+		pinctrl-names = "default";
+		pinctrl-0 = <&side_keys_default>;
+
 		volup-key {
 			label = "Volume Up";
 			gpios = <&pm8994_gpios 3 GPIO_ACTIVE_LOW>;
@@ -839,6 +842,19 @@
 			qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
 			bias-pull-down;
 		};
+	};
+
+	/*
+	 * The firmware sets up the volume and the shutter keys, not the half
+	 * press of the camera button: its pin is left with a pull-down and
+	 * would read as held all the time.
+	 */
+	side_keys_default: side-keys-default-state {
+		pins = "gpio3", "gpio4", "gpio5";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <PM8994_GPIO_S4>;
+		input-enable;
+		bias-pull-up;
 	};
 
 	/* 9.6 MHz codec master clock (DIV_CLK1) */

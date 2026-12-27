@@ -2283,6 +2283,20 @@ static int smbchg_init(struct smbchg_chip *chip)
 		return ret;
 	}
 
+	/*
+	 * The bootloader leaves on the poller that looks for a missing input.
+	 * The vendor driver turns it off, to keep the system supply up when an
+	 * input goes away.
+	 */
+	ret = smbchg_sec_masked_write(chip,
+				      chip->base + SMBCHG_MISC_TRIM_OPT_7_0,
+				      INPUT_MISSING_POLLER_EN_BIT, 0);
+	if (ret) {
+		dev_err(chip->dev, "Failed to disable the input poller: %pe\n",
+			ERR_PTR(ret));
+		return ret;
+	}
+
 	/* Enable periodic AICL rerun on the charge paths in use */
 	ret = smbchg_sec_masked_write(chip,
 				      chip->base + SMBCHG_MISC_TRIM_OPT_15_8,

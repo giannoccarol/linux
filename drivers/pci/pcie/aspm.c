@@ -923,11 +923,20 @@ static void pcie_aspm_override_default_link_state(struct pcie_link_state *link)
 			link->aspm_default |= PCIE_LINK_STATE_L0S;
 		if (link->aspm_support & PCIE_LINK_STATE_L1)
 			link->aspm_default |= PCIE_LINK_STATE_L1;
+		/*
+		 * The L1 substates also need CLKREQ# from one end of the link
+		 * to the other, and nothing but the DT knows if it is there.
+		 */
+		if (device_property_present(&link->pdev->dev, "supports-clkreq"))
+			link->aspm_default |= link->aspm_support &
+					      PCIE_LINK_STATE_L1SS;
 		override = link->aspm_default & ~link->aspm_enabled;
 		if (override)
-			pci_info(pdev, "ASPM: default states%s%s\n",
+			pci_info(pdev, "ASPM: default states%s%s%s%s\n",
 				 FLAG(override, L0S, " L0s"),
-				 FLAG(override, L1, " L1"));
+				 FLAG(override, L1, " L1"),
+				 FLAG(override, L1_1, " L1.1"),
+				 FLAG(override, L1_2, " L1.2"));
 	}
 }
 

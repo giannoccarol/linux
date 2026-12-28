@@ -86,6 +86,12 @@
 #define CHG_TERM_OFF			2
 #define RESUME_SOC_ADDR			0x45c
 #define RESUME_SOC_OFF			1
+#define BCL_THRESHOLDS_ADDR		0x47c
+#define BCL_THRESHOLDS_OFF		2
+#define BCL_THRESHOLD_LSB_UA		9760
+#define ADC_CONFIG_ADDR			0x4b8
+#define BCL_CONFIG_OFF			3
+#define BCL_FAST_IN_CHARGE_BIT		BIT(2)
 #define EXTERNAL_SENSE_SELECT		0x4ac
 #define EXTERNAL_SENSE_OFF		2
 #define BATT_TEMP_CNTRL_OFF		3
@@ -148,6 +154,7 @@ struct pmi8994_fg {
 	bool has_jeita;
 	u32 cutoff_mv;
 	u32 empty_mv;
+	u32 bcl_ma[2];
 	u32 iterm_ma;
 	u32 chg_iterm_ma;
 	u32 resume_soc;
@@ -703,6 +710,21 @@ static int fg_apply_board_settings(struct pmi8994_fg *fg)
 			return rc;
 	}
 
+	/* The more current flows the more often the limiter looks at it */
+	if (fg->bcl_ma[0]) {
+		for (i = 0; i < 2; i++)
+			data[i] = fg->bcl_ma[i] * 1000 / BCL_THRESHOLD_LSB_UA;
+		rc = fg_mem_write(fg, BCL_THRESHOLDS_ADDR, BCL_THRESHOLDS_OFF,
+				  data, 2);
+		if (!rc)
+			rc = fg_mem_masked_write(fg, ADC_CONFIG_ADDR,
+						 BCL_CONFIG_OFF,
+						 BCL_FAST_IN_CHARGE_BIT,
+						 BCL_FAST_IN_CHARGE_BIT);
+		if (rc)
+			return rc;
+	}
+
 	if (fg->iterm_ma) {
 		fg_uv_to_adc((s64)(-(s32)fg->iterm_ma) * 1000, data);
 		rc = fg_mem_write(fg, TERM_CURRENT_ADDR, TERM_CURRENT_OFF,
@@ -1099,6 +1121,8 @@ static int fg_parse_dt(struct pmi8994_fg *fg)
 	device_property_read_u32(dev, "qcom,irq-volt-empty-mv", &fg->empty_mv);
 	if (fg->empty_mv && (fg->empty_mv < 2500 || fg->empty_mv > 4990))
 		return dev_err_probe(dev, -EINVAL, "no such empty voltage\n");
+	device_property_read_u32_array(dev, "qcom,bcl-thresholds-ma",
+				       fg->bcl_ma, 2);
 	device_property_read_u32(dev, "qcom,fg-iterm-ma", &fg->iterm_ma);
 	device_property_read_u32(dev, "qcom,fg-chg-iterm-ma", &fg->chg_iterm_ma);
 	device_property_read_u32(dev, "qcom,resume-soc", &fg->resume_soc);

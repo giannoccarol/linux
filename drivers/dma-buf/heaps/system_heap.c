@@ -183,6 +183,30 @@ static void system_heap_unmap_dma_buf(struct dma_buf_attachment *attachment,
 	dma_unmap_sgtable(attachment->dev, table, direction, 0);
 }
 
+/*
+ * A DRM driver adds an attachment for every process that opens the buffer, and
+ * a camera frame on its way to the screen has half a dozen of them. The pages
+ * are the same, and so is what the CPU caches need: once per device is enough,
+ * unless its mappings may have bounce buffers of their own.
+ */
+static bool system_heap_already_synced(struct system_heap_buffer *buffer,
+				       struct dma_heap_attachment *a)
+{
+	struct dma_heap_attachment *b;
+
+	if (dma_addressing_limited(a->dev))
+		return false;
+
+	list_for_each_entry(b, &buffer->attachments, list) {
+		if (b == a)
+			break;
+		if (b->mapped && b->dev == a->dev)
+			return true;
+	}
+
+	return false;
+}
+
 static int system_heap_dma_buf_begin_cpu_access(struct dma_buf *dmabuf,
 						enum dma_data_direction direction)
 {
@@ -195,7 +219,7 @@ static int system_heap_dma_buf_begin_cpu_access(struct dma_buf *dmabuf,
 		invalidate_kernel_vmap_range(buffer->vaddr, buffer->len);
 
 	list_for_each_entry(a, &buffer->attachments, list) {
-		if (!a->mapped)
+		if (!a->mapped || system_heap_already_synced(buffer, a))
 			continue;
 		dma_sync_sgtable_for_cpu(a->dev, &a->table, direction);
 	}
@@ -216,7 +240,7 @@ static int system_heap_dma_buf_end_cpu_access(struct dma_buf *dmabuf,
 		flush_kernel_vmap_range(buffer->vaddr, buffer->len);
 
 	list_for_each_entry(a, &buffer->attachments, list) {
-		if (!a->mapped)
+		if (!a->mapped || system_heap_already_synced(buffer, a))
 			continue;
 		dma_sync_sgtable_for_device(a->dev, &a->table, direction);
 	}

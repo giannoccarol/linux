@@ -5,9 +5,10 @@ MSM8992: the branch of the Lumia 950 XL, described below, with the smaller chip 
 the board of the 950 on top. **Android runs with it on a Lumia 950 (RM-1104) since
 26 December 2026**: six cores with their voltages, storage, display, touch, GPU, Wi-Fi,
 Bluetooth, modem, audio processor, hardware video, sensors, vibration, sleep and both cameras
-through the image engine, 4G, mobile data and calls with a SIM. Two things do not work as they should on that
-phone: wireless charging starts and stops after a few seconds, NFC sees a card and loses it. The back cover, which
-carries both coils, has still to be ruled out. Not tried yet: a real monitor or dock.
+through the image engine, 4G, mobile data, calls with a SIM and the GPS outdoors. Wireless charging stops after a
+few seconds on one pad and stays on with another. One thing does not work as it should on that phone: NFC sees a card
+and loses it, and the back cover, which carries the coil, has still to be ruled out. Not tried yet: a real monitor or
+dock.
 The builds are in the
 [releases](https://github.com/giannoccarol/android_device_msft_talkman_mainline/releases).
 Voltages, clocks and limits are the ones that the 3.10 kernel has on the same phone.
@@ -18,6 +19,8 @@ Voltages, clocks and limits are the ones that the 3.10 kernel has on the same ph
 | CPU | `a465bf9d898` `38498dc15b3` | four Cortex-A53 up to 1440 MHz and two Cortex-A57 up to 1824, with the voltages measured by the chip | clock and CPR drivers of davigamer987; fuses, corners and corrections of the 3.10 kernel |
 | Start | `6752c8d2d9c` `61379b191dc` `10f34430bbd` `4a17c2e83e3` | the cache interconnect asks for its voltage before the Cortex-A53 on the same rail can lower it: half of the starts hung | CPR, cpufreq and CCI drivers of davigamer987 |
 | Interconnect of the CPUs | `a2e66fc1b2d` | it runs on GPLL0 while its PLL locks again, instead of the 19.2 MHz crystal; a lock that fails is told in the log and leaves it at a rate that any voltage is enough for | clock of the 3.10 kernel |
+| Voltages in the log | `0ed31274dfb` `e3fb49bb2f2` | the log says which fuses the chip has and the voltages that they give, for a phone that restarts by itself while others do not. A chip that goes by its second set of fuses, which nobody has seen yet, keeps the speed it started with | the second set is the one that the 3.10 kernel looks for |
+| CPUs switched off | `01fc154db68` | a cluster goes on resting with some of its CPUs switched off. The firmware counts these too before it lets a cluster go, so one that was off kept its whole cluster on | measured on a Lumia 950 XL |
 | SMMUs of GPU and display | `373abdc9962` `6f1da7af446` `6138d6a3b76` | the one of the GPU comes back without old translations, as the one of the display does; both stay off when an app gives its graphics memory back while they rest, instead of being turned on twice for each buffer | the 3.10 kernel does not touch them either |
 | GPU | `5ae086577af` `26f9b8c0798` | Adreno 418 and its rail | Adreno 430 work of sonic011gamer and davigamer987, on the a4xx driver of Rob Clark |
 | Display | `0cfd4aa7217` `17e6e8dbfff` `590f5de036e` `85394dfe8e8` `2c5e7838779` `9863258fa25` | memory priorities, addresses of the DSI and HDMI blocks, tear check of the second link; five layers on the display controller instead of four, so that the GPU no longer draws the notification shade; 4K videos with two pipes, on time at last | display drivers of the base; values and limits of the 3.10 kernel |
@@ -28,10 +31,11 @@ Voltages, clocks and limits are the ones that the 3.10 kernel has on the same ph
 | Vibration | `4390787991c` `125527d3332` | the module ends the cycle it is in before it brakes, so short pulses all came out the same: the motor is driven in cycles of 1 ms and only the brake uses long ones; speed up and brake for the motor of this phone, slower than the one of the 950 XL. A tap on the keyboard lasts 35 ms instead of 102 | haptics driver of davigamer987; times measured with the motion sensor of the phone |
 | Loudspeaker | `a291d5e087f` | the amplifier goes to sleep when its own path closes, not when any recording or other sound ends: that left it off while it was still playing | TAS2552 driver of the kernel; found on the Lumia 950 XL, measured on both phones |
 | Battery level | `b8aa625451b` | read at every wake-up, with an event for Android when it is not the last one it got: over a night of sleep the level stood still | fuel gauge driver of davigamer987; measured on the phone |
+| Weak battery | `2d08629da7b` `5e485fff95e` `aa3fad2a451` `0cf04421d90` | below 3.1 V the battery counts as empty, and Android has the time to shut down; the Cortex-A57 cores go down to 768 MHz when the battery gives more than 4.2 A, falls below 3.3 V or has 10% left | limits and method of the Qualcomm 3.10 drivers `qpnp-fg.c`, `bcl_peripheral.c` and `battery_current_limit.c` (Code Aurora Forum); tried on a Lumia 950 XL |
 | Battery health | `b59bec6a015` `1718f250fce` `851d711efee` | the charge counter takes its scale from the battery profile; a charge from half or less up to full tells how much the battery still holds, for the health shown in the settings | fuel gauge driver of davigamer987; tried on a Lumia 950 XL |
 | Wi-Fi after a crash of its firmware | `62bc90184f2` `4e579d797eb` `32410f593f7` | the phone stays awake until it is on the network again, instead of sleeping without it; it leaves the network and joins it from the start, because the firmware numbers the frames from zero and the access point drops them; a restart that a stop has cancelled no longer blocks the next one | ath10k driver, whose disconnection for the WCN3990 now serves the QCA6174 too; crashes caused on purpose on a Lumia 950 XL |
-| Wi-Fi link | `1d359a714fa` `218c4ff80f4` | the PCIe link rests in L1.1 and L1.2 between two packets, as with the 3.10 kernel, and no longer stops at L1: about 10 mA less with the phone awake on a network | setting of the 3.10 kernel; measured on the phone |
-| Wireless charging | `1e2a04466df` | the poller of the charger that looks for a missing input is off, as with the 3.10 kernel. Not tried on a pad yet | setting of the 3.10 kernel; charger driver of Yassine Oudjana and Alejandro Tafalla |
+| Wi-Fi link | `1d359a714fa` `218c4ff80f4` `ea84aa2cd54` | the PCIe link rests in L1.1 and L1.2 between two packets, as with the 3.10 kernel, and no longer stops at L1: about 10 mA less with the phone awake on a network; it does not use L0s, with which both ends counted damaged packets all the time | settings of the 3.10 kernel; measured on the phone, the errors on a Lumia 950 XL |
+| Wireless charging | `1e2a04466df` | the poller of the charger that looks for a missing input is off, as with the 3.10 kernel | setting of the 3.10 kernel; charger driver of Yassine Oudjana and Alejandro Tafalla |
 | Serial port of the Bluetooth chip | `cadf6f9b63b` | closing the port turns both its clocks off: one of them gained a user at every sleep and never went off again | measured on the phone, it concerns every chip with this driver |
 
 The A430 of the 950 XL has to stay on while it is hot (see below). The A418 does not: more than 3000 starts between 55 and

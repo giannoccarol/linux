@@ -30,6 +30,12 @@ properties:
     maxItems: 1
     description: FG_SOC peripheral base (0x4000 on PMI8994)
 
+  interrupts:
+    maxItems: 1
+
+  interrupt-names:
+    const: empty-soc
+
   qcom,batt-id-kohm:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: Expected battery ID resistor in kΩ
@@ -66,6 +72,13 @@ properties:
 
   qcom,fg-cutoff-voltage-mv:
     $ref: /schemas/types.yaml#/definitions/uint32
+  qcom,irq-volt-empty-mv:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 2500
+    maximum: 4990
+    description: |
+      Voltage below which the battery is reported as empty, whatever the
+      state of charge.
   qcom,fg-iterm-ma:
     $ref: /schemas/types.yaml#/definitions/uint32
   qcom,fg-chg-iterm-ma:

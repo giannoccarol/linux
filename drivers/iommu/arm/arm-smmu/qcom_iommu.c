@@ -1374,6 +1374,7 @@ static int __maybe_unused qcom_iommu_resume(struct device *dev)
 {
 	struct qcom_iommu_dev *qcom_iommu = dev_get_drvdata(dev);
 	bool is_mdp = of_device_is_compatible(dev->of_node, "qcom,msm8994-mdp-iommu");
+	bool is_gpu = qcom_iommu_is_msm8994_gpu(dev);
 	unsigned int i;
 	int ret;
 
@@ -1430,9 +1431,11 @@ static int __maybe_unused qcom_iommu_resume(struct device *dev)
 				/*
 				 * While the panel shows a still picture the
 				 * power stays on, and the TLB with it: what
-				 * qcom_iommu_iotlb_sync_map() skipped then
+				 * qcom_iommu_iotlb_sync_map() skipped then.
+				 * Nor did anybody drop what went away while the
+				 * GPU was off.
 				 */
-				if (is_mdp)
+				if (is_mdp || is_gpu)
 					qcom_iommu_tlb_inv_all(to_qcom_iommu_domain(ctx->domain));
 			}
 		}

@@ -60,11 +60,11 @@ properties:
 
   nvmem-cells:
     minItems: 9
-    maxItems: 14
+    maxItems: 15
 
   nvmem-cell-names:
     minItems: 9
-    maxItems: 14
+    maxItems: 15
 
 required:
   - compatible
@@ -132,6 +132,7 @@ allOf:
 
         nvmem-cells:
           items:
+            - description: Set of the fuses in use, 1 for the second one
             - description: CPR fuse revision
             - description: Speed bin
             - description: Corner 1 initial voltage
@@ -149,6 +150,7 @@ allOf:
 
         nvmem-cell-names:
           items:
+            - const: cpr_fuse_redundant
             - const: cpr_fuse_revision
             - const: cpr_speed_bin
             - const: cpr_init_voltage1
@@ -175,6 +177,7 @@ allOf:
 
         nvmem-cells:
           items:
+            - description: Set of the fuses in use, 1 for the second one
             - description: CPR fuse revision
             - description: Corner 1 initial voltage
             - description: Corner 2 initial voltage
@@ -188,6 +191,7 @@ allOf:
 
         nvmem-cell-names:
           items:
+            - const: cpr_fuse_redundant
             - const: cpr_fuse_revision
             - const: cpr_init_voltage1
             - const: cpr_init_voltage2

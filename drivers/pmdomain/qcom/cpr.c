@@ -1978,6 +1978,51 @@ static int cpr_find_fuse_revision(struct cpr_drv *drv, u32 revision)
 			     revision, bin);
 }
 
+/*
+ * A part whose first set of these fuses did not come out right has a second
+ * one, laid out in another way. Nobody has seen such a part yet: tell, and
+ * leave its CPUs as they started instead of giving them the wrong voltage.
+ */
+static int cpr_check_redundant(struct cpr_drv *drv)
+{
+	u32 set;
+	int ret;
+
+	if (of_property_match_string(drv->dev->of_node, "nvmem-cell-names",
+				     "cpr_fuse_redundant") < 0)
+		return 0;
+
+	ret = nvmem_cell_read_variable_le_u32(drv->dev, "cpr_fuse_redundant",
+					      &set);
+	if (ret)
+		return ret;
+
+	if (set == 1)
+		return dev_err_probe(drv->dev, -ENODEV,
+				     "no support for the second set of fuses\n");
+
+	return 0;
+}
+
+/* Parts differ, and one that does not hold can be told from the log only */
+static void cpr_show_fuses(struct cpr_drv *drv)
+{
+	char buf[64] = "";
+	int i, len = 0;
+
+	for (i = 0; i < drv->desc->num_fuse_corners; i++)
+		len += scnprintf(buf + len, sizeof(buf) - len, " %d",
+				 drv->fuse_corners[i].uV / 1000);
+
+	if (drv->fuse_revision)
+		dev_info(drv->dev,
+			 "fuse revision %u, speed bin %u, open loop at%s mV\n",
+			 drv->fuse_revision->revision,
+			 drv->fuse_revision->speed_bin, buf);
+	else
+		dev_info(drv->dev, "open loop at%s mV\n", buf);
+}
+
 static int cpr_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -2042,6 +2087,10 @@ static int cpr_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = cpr_check_redundant(drv);
+	if (ret)
+		return ret;
+
 	drv->cpr_fuses = cpr_get_fuses(drv);
 	if (IS_ERR(drv->cpr_fuses))
 		return PTR_ERR(drv->cpr_fuses);
@@ -2053,6 +2102,8 @@ static int cpr_probe(struct platform_device *pdev)
 	ret = cpr_fuse_corner_init(drv);
 	if (ret)
 		return ret;
+
+	cpr_show_fuses(drv);
 
 	mutex_init(&drv->lock);
 

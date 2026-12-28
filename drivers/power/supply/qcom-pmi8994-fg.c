@@ -9,12 +9,14 @@
 #include <linux/bitops.h>
 #include <linux/cleanup.h>
 #include <linux/delay.h>
+#include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
+#include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
@@ -22,6 +24,7 @@
 #include <linux/timekeeping.h>
 #include <linux/types.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #define FG_SOC_BASE			0x4000
 #define FG_BATT_BASE			0x4100
@@ -41,6 +44,7 @@
 #define NO_OTP_PROF_RELOAD		BIT(6)
 #define REDO_FIRST_ESTIMATE		BIT(3)
 #define RESTART_GO			BIT(0)
+#define SOC_EMPTY_BIT			BIT(3)
 #define FIRST_EST_DONE_BIT		BIT(5)
 
 #define MEM_INTF_CFG			0x40
@@ -73,6 +77,8 @@
 #define THERMAL_COEFF_OFF		2
 #define THERMAL_COEFF_N_BYTES		6
 #define JEITA_ADDR			0x454
+#define VOLT_EMPTY_ADDR			0x458
+#define VOLT_EMPTY_OFF			3
 #define CUTOFF_VOLTAGE_ADDR		0x40c
 #define TERM_CURRENT_ADDR		0x40c
 #define TERM_CURRENT_OFF		2
@@ -95,6 +101,8 @@
 #define LSB_16B_NUM			152587
 #define LSB_16B_DEN			1000
 #define LSB_8B				9800
+#define VOLT_8B_BASE_UV			2500000
+#define VOLT_8B_LSB_UV			9766
 #define TEMP_LSB_16B			625
 #define DECIKELVIN			2730
 
@@ -104,6 +112,9 @@
 #define BATT_ID_TIMEOUT_MS		250
 #define TELEM_CACHE_MS			1000
 #define MAX_SOC_TRIES			5
+#define EMPTY_DEBOUNCE_MS		1500
+#define EMPTY_AWAKE_MS			10000
+#define EMPTY_MARGIN_MV			150
 
 /* When a charge says how much the battery holds, see fg_learn() */
 #define LEARN_START_SOC			DIV_ROUND_CLOSEST(FULL_SOC_RAW, 2)
@@ -136,6 +147,7 @@ struct pmi8994_fg {
 	s32 jeita_decidegc[4];
 	bool has_jeita;
 	u32 cutoff_mv;
+	u32 empty_mv;
 	u32 iterm_ma;
 	u32 chg_iterm_ma;
 	u32 resume_soc;
@@ -156,6 +168,8 @@ struct pmi8994_fg {
 	s64 low_ms;
 	bool low_valid;
 	int told_pct;		/* the last level userspace got to know */
+	struct delayed_work empty_work;
+	bool empty;		/* the voltage is too low to go on */
 };
 
 static int fg_read(struct pmi8994_fg *fg, u16 addr, u8 *val, int len)
@@ -409,8 +423,12 @@ static int fg_get_monotonic_soc(struct pmi8994_fg *fg)
 
 static int fg_capacity_pct(struct pmi8994_fg *fg)
 {
-	int msoc = fg_get_monotonic_soc(fg);
+	int msoc;
 
+	if (READ_ONCE(fg->empty))
+		return 0;
+
+	msoc = fg_get_monotonic_soc(fg);
 	if (msoc < 0)
 		return msoc;
 	if (msoc == 0)
@@ -678,6 +696,13 @@ static int fg_apply_board_settings(struct pmi8994_fg *fg)
 			return rc;
 	}
 
+	if (fg->empty_mv) {
+		data[0] = (fg->empty_mv * 1000 - VOLT_8B_BASE_UV) / VOLT_8B_LSB_UV;
+		rc = fg_mem_write(fg, VOLT_EMPTY_ADDR, VOLT_EMPTY_OFF, data, 1);
+		if (rc)
+			return rc;
+	}
+
 	if (fg->iterm_ma) {
 		fg_uv_to_adc((s64)(-(s32)fg->iterm_ma) * 1000, data);
 		rc = fg_mem_write(fg, TERM_CURRENT_ADDR, TERM_CURRENT_OFF,
@@ -883,6 +908,66 @@ static void fg_external_power_changed(struct power_supply *psy)
 	power_supply_changed(psy);
 }
 
+/*
+ * The gauge compares the voltage with a limit too, apart from the level. Below
+ * it the regulators have no headroom left, even with a few percent to go, which
+ * is how a worn battery or a cold one ends.
+ */
+static bool fg_voltage_empty(struct pmi8994_fg *fg)
+{
+	unsigned int sts;
+
+	return !regmap_read(fg->regmap, fg->soc_base + REG_INT_RT_STS, &sts) &&
+	       sts & SOC_EMPTY_BIT;
+}
+
+/* What a load pulls down comes back by itself: see how it is in a moment */
+static void fg_check_empty(struct pmi8994_fg *fg)
+{
+	if (!fg->empty_mv || fg_voltage_empty(fg) == READ_ONCE(fg->empty))
+		return;
+
+	pm_wakeup_dev_event(fg->dev, 2 * EMPTY_DEBOUNCE_MS, false);
+	schedule_delayed_work(&fg->empty_work,
+			      msecs_to_jiffies(EMPTY_DEBOUNCE_MS));
+}
+
+static void fg_empty_work(struct work_struct *work)
+{
+	struct pmi8994_fg *fg = container_of(to_delayed_work(work),
+					     struct pmi8994_fg, empty_work);
+	bool empty = fg_voltage_empty(fg);
+
+	/* Turning the phone off takes more than one bit to say so */
+	if (empty && (fg_refresh_telem(fg) || fg->voltage_uv >
+		      (int)(fg->empty_mv + EMPTY_MARGIN_MV) * 1000))
+		empty = false;
+	if (empty == fg->empty)
+		return;
+
+	WRITE_ONCE(fg->empty, empty);
+	if (empty) {
+		dev_warn(fg->dev, "the voltage is too low, the battery is empty\n");
+		/* Userspace turns the phone off, unless it is charging */
+		pm_wakeup_dev_event(fg->dev, EMPTY_AWAKE_MS, false);
+	}
+	power_supply_changed(fg->psy);
+}
+
+static void fg_empty_stop(void *data)
+{
+	struct pmi8994_fg *fg = data;
+
+	disable_delayed_work_sync(&fg->empty_work);
+}
+
+static irqreturn_t fg_empty_irq(int irq, void *data)
+{
+	fg_check_empty(data);
+
+	return IRQ_HANDLED;
+}
+
 static int fg_get_property(struct power_supply *psy,
 			   enum power_supply_property psp,
 			   union power_supply_propval *val)
@@ -903,6 +988,7 @@ static int fg_get_property(struct power_supply *psy,
 		val->intval = 1;
 		return 0;
 	case POWER_SUPPLY_PROP_CAPACITY:
+		fg_check_empty(fg);
 		rc = fg_capacity_pct(fg);
 		if (rc < 0)
 			return rc;
@@ -1010,6 +1096,9 @@ static int fg_parse_dt(struct pmi8994_fg *fg)
 	fg->mem_base = FG_MEMIF_BASE;
 
 	device_property_read_u32(dev, "qcom,fg-cutoff-voltage-mv", &fg->cutoff_mv);
+	device_property_read_u32(dev, "qcom,irq-volt-empty-mv", &fg->empty_mv);
+	if (fg->empty_mv && (fg->empty_mv < 2500 || fg->empty_mv > 4990))
+		return dev_err_probe(dev, -EINVAL, "no such empty voltage\n");
 	device_property_read_u32(dev, "qcom,fg-iterm-ma", &fg->iterm_ma);
 	device_property_read_u32(dev, "qcom,fg-chg-iterm-ma", &fg->chg_iterm_ma);
 	device_property_read_u32(dev, "qcom,resume-soc", &fg->resume_soc);
@@ -1109,6 +1198,36 @@ static void fg_read_cc_scale(struct pmi8994_fg *fg)
 		fg->cc_full_uah = mah * 1000;
 }
 
+/* Without the interrupt it is noticed when the level is read */
+static int fg_setup_empty(struct pmi8994_fg *fg, struct platform_device *pdev)
+{
+	int irq, rc;
+
+	if (!fg->empty_mv)
+		return 0;
+
+	rc = devm_add_action_or_reset(fg->dev, fg_empty_stop, fg);
+	if (rc)
+		return rc;
+	rc = devm_device_init_wakeup(fg->dev);
+	if (rc)
+		return rc;
+
+	irq = platform_get_irq_byname_optional(pdev, "empty-soc");
+	rc = irq < 0 ? irq :
+	     devm_request_threaded_irq(fg->dev, irq, NULL, fg_empty_irq,
+				       IRQF_ONESHOT, "empty-soc", fg);
+	if (rc == -EPROBE_DEFER)
+		return rc;
+	if (rc)
+		dev_warn(fg->dev, "no interrupt for an empty battery (%d)\n", rc);
+	else
+		enable_irq_wake(irq);
+
+	fg_check_empty(fg);
+	return 0;
+}
+
 static int fg_probe(struct platform_device *pdev)
 {
 	struct power_supply_config psy_cfg = {};
@@ -1124,6 +1243,7 @@ static int fg_probe(struct platform_device *pdev)
 	fg->dev = &pdev->dev;
 	mutex_init(&fg->lock);
 	mutex_init(&fg->learn_lock);
+	INIT_DELAYED_WORK(&fg->empty_work, fg_empty_work);
 
 	fg->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!fg->regmap)
@@ -1192,20 +1312,22 @@ static int fg_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, fg);
-	return 0;
+	return fg_setup_empty(fg, pdev);
 }
 
 /*
- * Nothing asks for the level while the phone sleeps, and the gauge has no
- * interrupt here: tell userspace when it has changed in the meantime. Else the
+ * Nothing asks for the level while the phone sleeps, and there is no interrupt
+ * for it here: tell userspace when it has changed in the meantime. Else the
  * level of hours before stays until the screen comes on, and a battery that is
  * running out goes unnoticed.
  */
 static int fg_resume(struct device *dev)
 {
 	struct pmi8994_fg *fg = dev_get_drvdata(dev);
-	int pct = fg_capacity_pct(fg);
+	int pct;
 
+	fg_check_empty(fg);
+	pct = fg_capacity_pct(fg);
 	if (pct >= 0 && pct != fg->told_pct) {
 		fg->told_pct = pct;
 		power_supply_changed(fg->psy);

@@ -967,6 +967,8 @@
 	qcom,fg-iterm-ma = <200>;
 	qcom,fg-chg-iterm-ma = <100>;
 	qcom,fg-cutoff-voltage-mv = <2800>;
+	/* The eMMC wants 2.95 V: turn off while there still is a margin */
+	qcom,irq-volt-empty-mv = <3100>;
 };
 
 &pmi8994_smbchg {

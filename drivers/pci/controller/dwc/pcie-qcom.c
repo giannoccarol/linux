@@ -1701,6 +1701,7 @@ static const struct qcom_pcie_cfg cfg_2_1_0 = {
 
 static const struct qcom_pcie_cfg cfg_msm8994 = {
 	.ops = &ops_msm8994,
+	.no_l0s = true,
 	.keep_slot_power = true,
 };
 

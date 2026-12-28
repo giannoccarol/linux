@@ -110,6 +110,17 @@
 
 			status = "disabled";
 		};
+
+		pmi8994_bcl: current-limiter@4200 {
+			compatible = "qcom,pmi8994-bcl";
+			reg = <0x4200>, <0x88e>;
+			interrupts = <0x2 0x42 0x0 IRQ_TYPE_EDGE_RISING>,
+				     <0x2 0x42 0x1 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "high-ibat", "low-vbat";
+			power-supplies = <&pmi8994_fg>;
+
+			status = "disabled";
+		};
 	};
 
 	pmic@3 {

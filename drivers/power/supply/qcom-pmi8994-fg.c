@@ -59,6 +59,7 @@
 #define VOLTAGE_ADDR			0x5cc
 #define VOLTAGE_OFF			1
 #define CURRENT_OFF			3
+#define NOM_CAP_ADDR			0x4f4
 #define CC_CHARGE_ADDR			0x570
 #define CC_CHARGE_FULL			0xfffffff
 #define BATT_ID_ADDR			0x594
@@ -121,6 +122,7 @@ struct pmi8994_fg {
 	int id_kohm;
 	int max_voltage_uv;
 	int nom_cap_uah;
+	int cc_full_uah;	/* the charge of a full turn of the counter */
 	const char *batt_type;
 	u8 thermal_coeff[THERMAL_COEFF_N_BYTES];
 	bool has_thermal_coeff;
@@ -458,7 +460,7 @@ static int fg_charge_uah(struct pmi8994_fg *fg, int *uah)
 	rc = fg_mem_read(fg, CC_CHARGE_ADDR, 0, buf, sizeof(buf));
 	if (rc)
 		return rc;
-	count = div_s64((s64)(s32)get_unaligned_le32(buf) * fg->nom_cap_uah,
+	count = div_s64((s64)(s32)get_unaligned_le32(buf) * fg->cc_full_uah,
 			CC_CHARGE_FULL);
 
 	if (!fg->charge_base_valid) {
@@ -955,6 +957,18 @@ static int fg_setup_profile(struct pmi8994_fg *fg)
 	return fg_apply_board_settings(fg);
 }
 
+/*
+ * The gauge counts in shares of the capacity that its profile gives, which is
+ * not the one printed on the battery.
+ */
+static void fg_read_cc_scale(struct pmi8994_fg *fg)
+{
+	u16 mah;
+
+	if (!fg_read_u16_sram(fg, NOM_CAP_ADDR, 0, &mah))
+		fg->cc_full_uah = mah * 1000;
+}
+
 static int fg_probe(struct platform_device *pdev)
 {
 	struct power_supply_config psy_cfg = {};
@@ -1010,6 +1024,8 @@ static int fg_probe(struct platform_device *pdev)
 
 	fg_hold_access(fg);
 	rc = fg_setup_profile(fg);
+	if (!rc)
+		fg_read_cc_scale(fg);
 	fg_unhold_access(fg);
 	if (rc)
 		return dev_err_probe(&pdev->dev, rc, "profile setup failed\n");
@@ -1024,8 +1040,11 @@ static int fg_probe(struct platform_device *pdev)
 	if (!power_supply_get_battery_info(fg->psy, &info)) {
 		if (info->voltage_max_design_uv > 0)
 			fg->max_voltage_uv = info->voltage_max_design_uv;
-		if (info->charge_full_design_uah > 0)
+		if (info->charge_full_design_uah > 0) {
+			if (!fg->cc_full_uah)
+				fg->cc_full_uah = info->charge_full_design_uah;
 			fg->nom_cap_uah = info->charge_full_design_uah;
+		}
 		power_supply_put_battery_info(fg->psy, info);
 	}
 

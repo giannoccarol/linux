@@ -22,7 +22,8 @@
  * register that only TZ can write.  The high frequency mux takes the PLL's
  * early output, its main output through a fixed post-divider of 2, or the
  * low frequency mux (XO or the APCS aux clock).  A rate change that needs a
- * new VCO rate parks the CCI on XO while the PLL relocks.
+ * new VCO rate parks the CCI on the aux clock while the PLL relocks, on XO if
+ * the aux clock is not described.
  *
  * Copyright (c) 2014-2015, The Linux Foundation. All rights reserved.
  */
@@ -104,11 +105,14 @@
 #define CCI_MUX_OFFSET		0x11c
 #define  CCI_MUX_LF		GENMASK(2, 1)
 #define  CCI_MUX_LF_XO		0
+#define  CCI_MUX_LF_AUX		1
 #define  CCI_MUX_HF		GENMASK(4, 3)
 #define  CCI_MUX_HF_LF		1
 #define  CCI_MUX_HF_MAIN	2
 #define  CCI_MUX_HF_EARLY	3
 #define  CCI_MUX_DIV		GENMASK(6, 5)
+#define  CCI_MUX_DIV_1		0
+#define  CCI_MUX_DIV_2		1
 
 /*
  * Memory accelerator settings of a cluster, secure registers in its APCS
@@ -505,6 +509,7 @@ struct cpu_8994_cci {
 	struct clk_hw hw;
 	struct regmap *pll;
 	phys_addr_t mux;
+	struct clk *aux;
 };
 
 #define to_cci(_hw) container_of(_hw, struct cpu_8994_cci, hw)
@@ -537,6 +542,8 @@ static int cpu_8994_cci_mux_write(struct cpu_8994_cci *cci, u32 mask, u32 val)
 	ret = qcom_scm_io_readl(cci->mux, &mux);
 	if (ret)
 		return ret;
+	if ((mux & mask) == val)
+		return 0;
 	mux = (mux & ~mask) | val;
 	ret = qcom_scm_io_writel(cci->mux, mux);
 	udelay(5);
@@ -582,10 +589,10 @@ static unsigned long cpu_8994_cci_recalc_rate(struct clk_hw *hw,
 		       cpu_8994_post_div(user);
 		break;
 	default:
-		/* The APCS aux clock is not described here */
-		if (FIELD_GET(CCI_MUX_LF, mux) != CCI_MUX_LF_XO)
-			return 0;
-		rate = parent_rate;
+		if (FIELD_GET(CCI_MUX_LF, mux) == CCI_MUX_LF_XO)
+			rate = parent_rate;
+		else
+			rate = clk_get_rate(cci->aux);
 		break;
 	}
 
@@ -671,6 +678,39 @@ static int cpu_8994_cci_relock(struct cpu_8994_cci *cci,
 	return 0;
 }
 
+/*
+ * Whatever the CPUs fetch and write back goes through the CCI. XO is 15 to 40
+ * times slower than what they count on, for as long as the PLL takes to lock and
+ * longer if something else gets this CPU: use the aux clock, as the vendor driver
+ * does. The rail is good for the higher of the old and the new rate. If the aux
+ * clock is above both, half of it is not.
+ */
+static int cpu_8994_cci_park(struct cpu_8994_cci *cci, unsigned long rate)
+{
+	u32 lf = CCI_MUX_LF_XO, div = CCI_MUX_DIV_1;
+	int ret;
+
+	if (cci->aux) {
+		lf = CCI_MUX_LF_AUX;
+		if (max(rate, clk_hw_get_rate(&cci->hw)) <
+		    clk_get_rate(cci->aux))
+			div = CCI_MUX_DIV_2;
+	}
+
+	/* The low frequency mux first, then the divider and the switch */
+	ret = cpu_8994_cci_mux_write(cci, CCI_MUX_LF,
+				     FIELD_PREP(CCI_MUX_LF, lf));
+	if (ret)
+		return ret;
+	ret = cpu_8994_cci_mux_write(cci, CCI_MUX_DIV,
+				     FIELD_PREP(CCI_MUX_DIV, div));
+	if (ret)
+		return ret;
+
+	return cpu_8994_cci_mux_write(cci, CCI_MUX_HF,
+				      FIELD_PREP(CCI_MUX_HF, CCI_MUX_HF_LF));
+}
+
 static int cpu_8994_cci_set_rate(struct clk_hw *hw, unsigned long rate,
 				 unsigned long parent_rate)
 {
@@ -682,28 +722,34 @@ static int cpu_8994_cci_set_rate(struct clk_hw *hw, unsigned long rate,
 		return -EINVAL;
 
 	if (!cpu_8994_cci_vco_is(cci, r)) {
-		/* Park on XO: the low frequency mux first, then the switch */
-		ret = cpu_8994_cci_mux_write(cci, CCI_MUX_LF,
-				FIELD_PREP(CCI_MUX_LF, CCI_MUX_LF_XO));
-		if (ret)
-			return ret;
-		ret = cpu_8994_cci_mux_write(cci, CCI_MUX_HF,
-				FIELD_PREP(CCI_MUX_HF, CCI_MUX_HF_LF));
+		ret = cpu_8994_cci_park(cci, rate);
 		if (ret)
 			return ret;
 
 		ret = cpu_8994_cci_relock(cci, r);
-		if (ret)
+		if (ret) {
+			/*
+			 * The clock core keeps this to itself and the rail goes
+			 * down as if it had worked: stay where that is enough.
+			 */
+			pr_err("%s: PLL did not lock for L=%u\n",
+			       clk_hw_get_name(hw), r->l);
+			if (cci->aux)
+				cpu_8994_cci_mux_write(cci, CCI_MUX_DIV,
+						FIELD_PREP(CCI_MUX_DIV,
+							   CCI_MUX_DIV_2));
 			return ret;
+		}
 	}
 
-	ret = cpu_8994_cci_mux_write(cci, CCI_MUX_DIV,
-				     FIELD_PREP(CCI_MUX_DIV, 0));
+	/* The divider last: undivided the aux clock may be too fast */
+	ret = cpu_8994_cci_mux_write(cci, CCI_MUX_HF,
+				     FIELD_PREP(CCI_MUX_HF, r->hf));
 	if (ret)
 		return ret;
 
-	return cpu_8994_cci_mux_write(cci, CCI_MUX_HF,
-				      FIELD_PREP(CCI_MUX_HF, r->hf));
+	return cpu_8994_cci_mux_write(cci, CCI_MUX_DIV,
+				      FIELD_PREP(CCI_MUX_DIV, CCI_MUX_DIV_1));
 }
 
 static const struct clk_ops cpu_8994_cci_ops = {
@@ -779,6 +825,11 @@ static int cpu_8994_cci_register(struct platform_device *pdev,
 	cci->pll = devm_regmap_init_mmio(dev, base, &cpu_8994_regmap_config);
 	if (IS_ERR(cci->pll))
 		return PTR_ERR(cci->pll);
+
+	/* It has to run whenever the PLL relocks */
+	cci->aux = devm_clk_get_optional_enabled(dev, "aux");
+	if (IS_ERR(cci->aux))
+		return dev_err_probe(dev, PTR_ERR(cci->aux), "no aux clock\n");
 
 	cci->hw.init = &init;
 	ret = devm_clk_hw_register(dev, &cci->hw);

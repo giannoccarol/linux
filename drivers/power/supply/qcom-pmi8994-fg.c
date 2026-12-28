@@ -14,6 +14,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
@@ -138,6 +139,7 @@ struct pmi8994_fg {
 	bool charge_base_valid;
 	int temp_decidegc;
 	bool telem_valid;
+	int told_pct;		/* the last level userspace got to know */
 };
 
 static int fg_read(struct pmi8994_fg *fg, u16 addr, u8 *val, int len)
@@ -776,6 +778,7 @@ static int fg_get_property(struct power_supply *psy,
 		rc = fg_capacity_pct(fg);
 		if (rc < 0)
 			return rc;
+		fg->told_pct = rc;
 		val->intval = rc;
 		return 0;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
@@ -1030,6 +1033,25 @@ static int fg_probe(struct platform_device *pdev)
 	return 0;
 }
 
+/*
+ * Nothing asks for the level while the phone sleeps, and the gauge has no
+ * interrupt here: tell userspace when it has changed in the meantime. Else the
+ * level of hours before stays until the screen comes on, and a battery that is
+ * running out goes unnoticed.
+ */
+static int fg_resume(struct device *dev)
+{
+	struct pmi8994_fg *fg = dev_get_drvdata(dev);
+	int pct = fg_capacity_pct(fg);
+
+	if (pct >= 0 && pct != fg->told_pct) {
+		fg->told_pct = pct;
+		power_supply_changed(fg->psy);
+	}
+	return 0;
+}
+static DEFINE_SIMPLE_DEV_PM_OPS(fg_pm_ops, NULL, fg_resume);
+
 static const struct of_device_id fg_of_match[] = {
 	{ .compatible = "qcom,pmi8994-fg" },
 	{ }
@@ -1040,6 +1062,7 @@ static struct platform_driver fg_driver = {
 	.driver = {
 		.name = "qcom-pmi8994-fg",
 		.of_match_table = fg_of_match,
+		.pm = pm_sleep_ptr(&fg_pm_ops),
 	},
 	.probe = fg_probe,
 };

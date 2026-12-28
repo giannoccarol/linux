@@ -740,21 +740,25 @@ static int fg_refresh_telem(struct pmi8994_fg *fg)
 	return 0;
 }
 
-static int fg_get_status(struct pmi8994_fg *fg)
+/* What the charger knows about the battery */
+static int fg_ask_charger(enum power_supply_property psp, int fallback)
 {
 	struct power_supply *usb;
 	union power_supply_propval val;
 	int rc;
 
-	(void)fg;
 	usb = power_supply_get_by_name("qcom-smbchg-usb");
 	if (!usb)
-		return POWER_SUPPLY_STATUS_DISCHARGING;
-	rc = power_supply_get_property(usb, POWER_SUPPLY_PROP_STATUS, &val);
+		return fallback;
+	rc = power_supply_get_property(usb, psp, &val);
 	power_supply_put(usb);
-	if (rc)
-		return POWER_SUPPLY_STATUS_DISCHARGING;
-	return val.intval;
+	return rc ? fallback : val.intval;
+}
+
+static int fg_get_status(void)
+{
+	return fg_ask_charger(POWER_SUPPLY_PROP_STATUS,
+			      POWER_SUPPLY_STATUS_DISCHARGING);
 }
 
 static void fg_external_power_changed(struct power_supply *psy)
@@ -771,7 +775,11 @@ static int fg_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
-		val->intval = fg_get_status(fg);
+		val->intval = fg_get_status();
+		return 0;
+	case POWER_SUPPLY_PROP_HEALTH:
+		val->intval = fg_ask_charger(POWER_SUPPLY_PROP_HEALTH,
+					     POWER_SUPPLY_HEALTH_UNKNOWN);
 		return 0;
 	case POWER_SUPPLY_PROP_PRESENT:
 		val->intval = 1;
@@ -837,6 +845,7 @@ static int fg_get_property(struct power_supply *psy,
 
 static enum power_supply_property fg_props[] = {
 	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,

@@ -227,6 +227,11 @@
 		bits = <0 2>;
 	};
 
+	cpr_fuse_redundant: cpr-fuse-redundant@1f6,0 {
+		reg = <0x1f6 0x1>;
+		bits = <0 3>;
+	};
+
 	cpr_fuse_revision: cpr-fuse-revision@44c,2 {
 		reg = <0x44c 0x1>;
 		bits = <2 3>;
@@ -335,14 +340,16 @@
  */
 &apc0_cpr {
 	compatible = "qcom,msm8992-apc0-cpr", "qcom,cpr";
-	nvmem-cells = <&cpr_fuse_revision>, <&a53_speed_bin>,
+	nvmem-cells = <&cpr_fuse_redundant>,
+		      <&cpr_fuse_revision>, <&a53_speed_bin>,
 		      <&apc0_cpr_init_voltage1>, <&apc0_cpr_init_voltage1>,
 		      <&apc0_cpr_init_voltage3>, <&apc0_cpr_init_voltage4>,
 		      <&apc0_cpr_quot1>, <&apc0_cpr_quot2>,
 		      <&apc0_cpr_quot3>, <&apc0_cpr_quot4>,
 		      <&apc0_cpr_ring_osc1>, <&apc0_cpr_ring_osc1>,
 		      <&apc0_cpr_ring_osc3>, <&apc0_cpr_ring_osc4>;
-	nvmem-cell-names = "cpr_fuse_revision", "cpr_speed_bin",
+	nvmem-cell-names = "cpr_fuse_redundant",
+			   "cpr_fuse_revision", "cpr_speed_bin",
 			   "cpr_init_voltage1", "cpr_init_voltage2",
 			   "cpr_init_voltage3", "cpr_init_voltage4",
 			   "cpr_quotient1", "cpr_quotient2",
@@ -353,13 +360,13 @@
 
 &apc1_cpr {
 	compatible = "qcom,msm8992-apc1-cpr", "qcom,cpr";
-	nvmem-cells = <&cpr_fuse_revision>,
+	nvmem-cells = <&cpr_fuse_redundant>, <&cpr_fuse_revision>,
 		      <&apc1_cpr_init_voltage1>, <&apc1_cpr_init_voltage2>,
 		      <&apc1_cpr_init_voltage3>,
 		      <&apc1_cpr_quot1>, <&apc1_cpr_quot2>, <&apc1_cpr_quot3>,
 		      <&apc1_cpr_ring_osc1>, <&apc1_cpr_ring_osc2>,
 		      <&apc1_cpr_ring_osc3>;
-	nvmem-cell-names = "cpr_fuse_revision",
+	nvmem-cell-names = "cpr_fuse_redundant", "cpr_fuse_revision",
 			   "cpr_init_voltage1", "cpr_init_voltage2",
 			   "cpr_init_voltage3",
 			   "cpr_quotient1", "cpr_quotient2", "cpr_quotient3",

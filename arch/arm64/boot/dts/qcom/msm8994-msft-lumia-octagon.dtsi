@@ -953,6 +953,19 @@
 	};
 };
 
+/* The limits of the 3.10 kernel */
+&pmi8994_bcl {
+	cpus = <&cpu4>;
+	qcom,ibat-high-microamp = <4200000 3650000>;
+	qcom,ibat-safe-microamp = <3400000>;
+	qcom,vbat-low-microvolt = <3300000>;
+	qcom,vbat-safe-microvolt = <3500000>;
+	qcom,low-capacity-percent = <10>;
+	qcom,limited-hz = <768000000>;
+
+	status = "okay";
+};
+
 /* Both OEM packs use a 330 kOhm ID resistor. Profiles are per-device. */
 &pmi8994_fg {
 	status = "okay";
@@ -969,6 +982,7 @@
 	qcom,fg-cutoff-voltage-mv = <2800>;
 	/* The eMMC wants 2.95 V: turn off while there still is a margin */
 	qcom,irq-volt-empty-mv = <3100>;
+	qcom,bcl-thresholds-ma = <127 405>;
 };
 
 &pmi8994_smbchg {

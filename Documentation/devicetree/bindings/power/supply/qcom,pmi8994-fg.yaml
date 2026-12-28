@@ -79,6 +79,13 @@ properties:
     description: |
       Voltage below which the battery is reported as empty, whatever the
       state of charge.
+  qcom,bcl-thresholds-ma:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 2
+    maxItems: 2
+    description: |
+      Currents above which the battery current limiter samples at its middle
+      and at its high rate. It keeps to the high one while charging.
   qcom,fg-iterm-ma:
     $ref: /schemas/types.yaml#/definitions/uint32
   qcom,fg-chg-iterm-ma:

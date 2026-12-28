@@ -215,6 +215,13 @@ static bool qcom_iommu_is_msm8994_gpu(const struct device *dev)
 	       of_device_is_compatible(dev->of_node, "qcom,msm8994-gpu-iommu");
 }
 
+/* The MSM8992 has the display unit of the MSM8994, with other prefetch buffers */
+static bool qcom_iommu_is_msm8994_mdp(const struct device *dev)
+{
+	return of_device_is_compatible(dev->of_node, "qcom,msm8992-mdp-iommu") ||
+	       of_device_is_compatible(dev->of_node, "qcom,msm8994-mdp-iommu");
+}
+
 static void qcom_iommu_tlb_sync(void *cookie)
 {
 	struct qcom_iommu_domain *qcom_domain = cookie;
@@ -924,8 +931,7 @@ static int qcom_iommu_iotlb_sync_map(struct iommu_domain *domain,
 	 * only while the SMMU is powered: a context-wide invalidation hangs
 	 * MDP at probe.
 	 */
-	if (of_device_is_compatible(qcom_domain->iommu->dev->of_node,
-				    "qcom,msm8994-mdp-iommu")) {
+	if (qcom_iommu_is_msm8994_mdp(qcom_domain->iommu->dev)) {
 		if (pm_runtime_get_if_active(qcom_domain->iommu->dev) <= 0)
 			return 0;
 		if (size >= QCOM_IOMMU_INV_ALL_SIZE) {
@@ -1292,7 +1298,7 @@ static int qcom_iommu_device_probe(struct platform_device *pdev)
 	qcom_iommu->dev = dev;
 	qcom_iommu->cfg = of_device_get_match_data(dev);
 	qcom_iommu->inv_on_resume = qcom_iommu_is_msm8994_gpu(dev) ||
-		of_device_is_compatible(dev->of_node, "qcom,msm8994-mdp-iommu");
+				    qcom_iommu_is_msm8994_mdp(dev);
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (res) {

@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/thermal/qcom,pmi8994-bcl.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm PMI8994 battery current limiter
+
+maintainers:
+  - Lorenzo Giannoccaro <giannoccarol@users.noreply.github.com>
+
+description: |
+  Part of the fuel gauge that watches the current and the voltage of the
+  battery, and interrupts when either gets beyond its limit. The CPUs are then
+  held at a low frequency until both are back in the safe range, or for as long
+  as the battery is nearly empty.
+
+properties:
+  compatible:
+    const: qcom,pmi8994-bcl
+
+  reg:
+    items:
+      - description: FG_ADC peripheral base (0x4200 on PMI8994)
+      - description: Spare registers with the two limits for the current
+
+  interrupts:
+    maxItems: 2
+
+  interrupt-names:
+    items:
+      - const: high-ibat
+      - const: low-vbat
+
+  power-supplies:
+    maxItems: 1
+    description: The fuel gauge
+
+  cpus:
+    maxItems: 1
+    description: One of the CPUs to limit, the others share its frequency
+
+  qcom,ibat-high-microamp:
+    description: |
+      Current from the battery that is too much, and a lower value for the
+      part of every cycle of the gauge in which nothing measures it. The PMIC
+      goes from one to the other by itself.
+    minItems: 2
+    maxItems: 2
+
+  qcom,ibat-safe-microamp:
+    description: Current at which the limit ends
+
+  qcom,vbat-low-microvolt:
+    description: Voltage of the battery that is too low
+
+  qcom,vbat-safe-microvolt:
+    description: Voltage at which the limit ends
+
+  qcom,low-capacity-percent:
+    description: Charge up to which the limit applies in any case
+
+  qcom,limited-hz:
+    description: Highest frequency of the CPUs while the limit applies
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - interrupt-names
+  - power-supplies
+  - cpus
+  - qcom,ibat-high-microamp
+  - qcom,ibat-safe-microamp
+  - qcom,vbat-low-microvolt
+  - qcom,vbat-safe-microvolt
+  - qcom,low-capacity-percent
+  - qcom,limited-hz
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    pmic {
+      #address-cells = <1>;
+      #size-cells = <0>;
+
+      current-limiter@4200 {
+        compatible = "qcom,pmi8994-bcl";
+        reg = <0x4200>, <0x88e>;
+        interrupts = <0x2 0x42 0x0 IRQ_TYPE_EDGE_RISING>,
+                     <0x2 0x42 0x1 IRQ_TYPE_EDGE_RISING>;
+        interrupt-names = "high-ibat", "low-vbat";
+        power-supplies = <&pmi8994_fg>;
+        cpus = <&cpu4>;
+        qcom,ibat-high-microamp = <4200000 3650000>;
+        qcom,ibat-safe-microamp = <3400000>;
+        qcom,vbat-low-microvolt = <3300000>;
+        qcom,vbat-safe-microvolt = <3500000>;
+        qcom,low-capacity-percent = <10>;
+        qcom,limited-hz = <768000000>;
+      };
+    };

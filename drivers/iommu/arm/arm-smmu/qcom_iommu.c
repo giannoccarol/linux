@@ -106,6 +106,8 @@ struct qcom_iommu_dev {
 	void __iomem		*global_base;
 	u32			 sec_id;
 	bool			 non_secure;
+	/* drops its TLB whenever it comes back, see qcom_iommu_resume() */
+	bool			 inv_on_resume;
 	u8			 max_asid;
 	struct qcom_iommu_ctx	*ctxs[];   /* indexed by asid */
 };
@@ -280,6 +282,24 @@ static void qcom_iommu_tlb_inv_all(struct qcom_iommu_domain *qcom_domain)
 	qcom_iommu_tlb_sync(qcom_domain);
 }
 
+/*
+ * An SMMU that drops its TLB whenever it comes back has nothing to invalidate
+ * while it is off, so leave it off. For the GPU it takes four requests to the
+ * RPM, two power domains and a call to TZ, and an app that goes away frees its
+ * buffers one by one.
+ *
+ * To be asked after the page tables have changed: who comes back later finds
+ * them so.
+ */
+static bool qcom_iommu_get_for_inv(struct qcom_iommu_dev *qcom_iommu)
+{
+	if (qcom_iommu->inv_on_resume)
+		return pm_runtime_get_if_active(qcom_iommu->dev) > 0;
+
+	pm_runtime_get_sync(qcom_iommu->dev);
+	return true;
+}
+
 static void qcom_iommu_tlb_inv_range_nosync(unsigned long iova, size_t size,
 					    size_t granule, bool leaf, void *cookie)
 {
@@ -305,8 +325,15 @@ static void qcom_iommu_tlb_inv_range_nosync(unsigned long iova, size_t size,
 static void qcom_iommu_tlb_flush_walk(unsigned long iova, size_t size,
 				      size_t granule, void *cookie)
 {
+	struct qcom_iommu_domain *qcom_domain = cookie;
+
+	/* Also on the way to a mapping, when nobody keeps the SMMU on */
+	if (pm_runtime_get_if_active(qcom_domain->iommu->dev) <= 0)
+		return;
+
 	qcom_iommu_tlb_inv_range_nosync(iova, size, granule, false, cookie);
 	qcom_iommu_tlb_sync(cookie);
+	pm_runtime_put(qcom_domain->iommu->dev);
 }
 
 static void qcom_iommu_tlb_add_page(struct iommu_iotlb_gather *gather,
@@ -796,28 +823,37 @@ static size_t qcom_iommu_unmap(struct iommu_domain *domain, unsigned long iova,
 {
 	/* Tells the page table code not to invalidate page by page */
 	struct iommu_iotlb_gather queued = { .queued = true };
-	bool all = pgsize * pgcount >= QCOM_IOMMU_INV_ALL_SIZE;
+	bool later = pgsize * pgcount >= QCOM_IOMMU_INV_ALL_SIZE;
 	size_t ret;
 	unsigned long flags;
 	struct qcom_iommu_domain *qcom_domain = to_qcom_iommu_domain(domain);
 	struct io_pgtable_ops *ops = qcom_domain->pgtbl_ops;
+	struct qcom_iommu_dev *qcom_iommu;
+	bool off;
 
 	if (!ops)
 		return 0;
 
+	qcom_iommu = qcom_domain->iommu;
+	off = qcom_iommu->inv_on_resume;
+	later |= off;
+
 	/* NOTE: unmap can be called after client device is powered off,
 	 * for example, with GPUs or anything involving dma-buf.  So we
 	 * cannot rely on the device_link.  Make sure the IOMMU is on to
-	 * avoid unclocked accesses in the TLB inv path:
+	 * avoid unclocked accesses in the TLB inv path, or leave all of
+	 * that to qcom_iommu_iotlb_sync():
 	 */
-	pm_runtime_get_sync(qcom_domain->iommu->dev);
+	if (!off)
+		pm_runtime_get_sync(qcom_iommu->dev);
 	spin_lock_irqsave(&qcom_domain->pgtbl_lock, flags);
-	ret = ops->unmap_pages(ops, iova, pgsize, pgcount, all ? &queued : gather);
+	ret = ops->unmap_pages(ops, iova, pgsize, pgcount,
+			       later ? &queued : gather);
 	spin_unlock_irqrestore(&qcom_domain->pgtbl_lock, flags);
-	pm_runtime_put_sync(qcom_domain->iommu->dev);
+	if (!off)
+		pm_runtime_put_sync(qcom_iommu->dev);
 
-	/* For qcom_iommu_iotlb_sync() */
-	if (all && ret)
+	if (later && ret)
 		iommu_iotlb_gather_add_range(gather, iova, ret);
 
 	return ret;
@@ -831,7 +867,8 @@ static void qcom_iommu_flush_iotlb_all(struct iommu_domain *domain)
 	if (!qcom_domain->pgtbl_ops)
 		return;
 
-	pm_runtime_get_sync(qcom_domain->iommu->dev);
+	if (!qcom_iommu_get_for_inv(qcom_domain->iommu))
+		return;
 	/* Sync only. A context TLBI here hangs MDP at probe. */
 	qcom_iommu_tlb_sync(pgtable->cookie);
 	pm_runtime_put_sync(qcom_domain->iommu->dev);
@@ -843,8 +880,17 @@ static void qcom_iommu_iotlb_sync(struct iommu_domain *domain,
 	struct qcom_iommu_domain *qcom_domain = to_qcom_iommu_domain(domain);
 
 	if (gather->end > gather->start && qcom_domain->pgtbl_ops) {
-		pm_runtime_get_sync(qcom_domain->iommu->dev);
-		qcom_iommu_tlb_inv_all(qcom_domain);
+		size_t size = gather->end - gather->start + 1;
+
+		if (!qcom_iommu_get_for_inv(qcom_domain->iommu))
+			return;
+		if (size >= QCOM_IOMMU_INV_ALL_SIZE) {
+			qcom_iommu_tlb_inv_all(qcom_domain);
+		} else {
+			qcom_iommu_tlb_inv_range_nosync(gather->start, size,
+							SZ_4K, true, qcom_domain);
+			qcom_iommu_tlb_sync(qcom_domain);
+		}
 		pm_runtime_put_sync(qcom_domain->iommu->dev);
 		return;
 	}
@@ -864,8 +910,8 @@ static int qcom_iommu_iotlb_sync_map(struct iommu_domain *domain,
 
 	/*
 	 * V7S map_pages never TLBIs. The MSM8994 GPU SMMU needs a
-	 * context-local inv after late GEM maps. Do not touch MDP,
-	 * and do not inv before GX is voted.
+	 * context-local inv after late GEM maps, if it is on. Do not
+	 * touch MDP.
 	 */
 	if (!qcom_domain->pgtbl_ops || !qcom_domain->fwspec ||
 	    !qcom_domain->iommu)
@@ -894,10 +940,9 @@ static int qcom_iommu_iotlb_sync_map(struct iommu_domain *domain,
 	}
 
 	if (!qcom_iommu_is_msm8994_gpu(qcom_domain->iommu->dev) ||
-	    !msm8994_oxili_pre_gpu_voted())
+	    pm_runtime_get_if_active(qcom_domain->iommu->dev) <= 0)
 		return 0;
 
-	pm_runtime_get_sync(qcom_domain->iommu->dev);
 	qcom_iommu_tlb_inv_all(qcom_domain);
 	pm_runtime_put_sync(qcom_domain->iommu->dev);
 	return 0;
@@ -1246,6 +1291,8 @@ static int qcom_iommu_device_probe(struct platform_device *pdev)
 	qcom_iommu->max_asid = max_asid;
 	qcom_iommu->dev = dev;
 	qcom_iommu->cfg = of_device_get_match_data(dev);
+	qcom_iommu->inv_on_resume = qcom_iommu_is_msm8994_gpu(dev) ||
+		of_device_is_compatible(dev->of_node, "qcom,msm8994-mdp-iommu");
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (res) {
@@ -1373,8 +1420,6 @@ static void qcom_iommu_device_remove(struct platform_device *pdev)
 static int __maybe_unused qcom_iommu_resume(struct device *dev)
 {
 	struct qcom_iommu_dev *qcom_iommu = dev_get_drvdata(dev);
-	bool is_mdp = of_device_is_compatible(dev->of_node, "qcom,msm8994-mdp-iommu");
-	bool is_gpu = qcom_iommu_is_msm8994_gpu(dev);
 	unsigned int i;
 	int ret;
 
@@ -1430,12 +1475,10 @@ static int __maybe_unused qcom_iommu_resume(struct device *dev)
 				qcom_iommu_program_ctx(qcom_iommu, ctx);
 				/*
 				 * While the panel shows a still picture the
-				 * power stays on, and the TLB with it: what
-				 * qcom_iommu_iotlb_sync_map() skipped then.
-				 * Nor did anybody drop what went away while the
-				 * GPU was off.
+				 * power stays on, and the TLB with it. Drop
+				 * what was mapped and unmapped meanwhile.
 				 */
-				if (is_mdp || is_gpu)
+				if (qcom_iommu->inv_on_resume)
 					qcom_iommu_tlb_inv_all(to_qcom_iommu_domain(ctx->domain));
 			}
 		}

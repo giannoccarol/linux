@@ -17,6 +17,11 @@
  * their mind: each takes a hardware mutex before it lets go of the cluster's
  * lock, and TrustZone frees the mutex.
  *
+ * TrustZone counts the CPUs that are unplugged with those that are idle, and
+ * frees the mutex for them too: they go the same way. The PSCI firmware asks it
+ * to leave the L2 cache on though when a CPU is unplugged. A cluster without
+ * any CPU left stays on for good, and all that needs both clusters off with it.
+ *
  * Without L2 cache the A53s keep their rail, which the interconnect between
  * the clusters (CCI) shares. The SAW of the A57s switches theirs off. When it
  * switches it on again it sets the voltage too, the one it was last told: that
@@ -37,11 +42,14 @@
 
 #include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/cpu.h>
 #include <linux/cpu_cooling.h>
+#include <linux/cpuhotplug.h>
 #include <linux/cpuidle.h>
 #include <linux/cpumask.h>
 #include <linux/cpu_pm.h>
 #include <linux/debugfs.h>
+#include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/ktime.h>
@@ -103,6 +111,9 @@
 
 /* The CPUs' owner IDs of the hardware mutex start here */
 #define HANDOFF_ID(cpu)		(128 + (cpu))
+
+/* How often an unplugged CPU tries to go off, 10 us apart */
+#define CPU_OFF_TRIES		100
 
 #define NR_CLUSTERS		2
 
@@ -318,7 +329,7 @@ static bool msm8994_cluster_sleep_is_long(struct msm8994_cluster *c)
 				  READ_ONCE(l2_off_min_us));
 	int cpu;
 
-	for_each_cpu(cpu, &c->cpus) {
+	for_each_cpu_and(cpu, &c->cpus, cpu_online_mask) {
 		struct cpuidle_device *dev = per_cpu(cpuidle_devices, cpu);
 
 		next = min(next, READ_ONCE(dev->next_hrtimer));
@@ -333,14 +344,6 @@ static bool msm8994_cluster_may_go_off(struct msm8994_cluster *c, bool s2idle)
 		return false;
 
 	if (c->saw.rail_cpus && !READ_ONCE(c->saw.rail_known))
-		return false;
-
-	/*
-	 * TrustZone frees the hardware mutex for a CPU that is unplugged too,
-	 * although that one never took it: the order is gone. Every CPU passes
-	 * through here again between leaving the active ones and being off.
-	 */
-	if (!cpumask_equal(cpu_active_mask, cpu_possible_mask))
 		return false;
 
 	if (cpus_peek_for_pending_ipi(&c->cpus))
@@ -385,29 +388,41 @@ static void msm8994_cluster_up(struct msm8994_cluster *c, unsigned int cpu)
 	raw_spin_unlock(&c->lock);
 }
 
-/* The context of the CPU is saved: comes back only if it could not go down */
-static int msm8994_collapse(unsigned long unused)
+/* The next CPU to get to TrustZone is this one. With the cluster's lock held */
+static void msm8994_handoff_take(unsigned int cpu)
 {
-	unsigned int cpu = smp_processor_id();
-	struct msm8994_cluster *c = msm8994_cluster_of(cpu);
-	u32 id = HANDOFF_ID(cpu), state = PSCI_CPU_PC;
-	int ret;
+	u32 id = HANDOFF_ID(cpu);
 
-	raw_spin_lock(&c->lock);
-	if (c->l2_off && cpumask_equal(&c->down, &c->cpus))
-		state |= FIELD_PREP(PSCI_L2_FLAG, L2_OFF);
 	do {
 		writel_relaxed(id, msm8994_handoff);
 		/* Only the first one to write to it gets it */
 		mb();
 	} while (readl_relaxed(msm8994_handoff) != id);
+}
+
+/* Had the firmware refused, nobody else would */
+static void msm8994_handoff_drop(unsigned int cpu)
+{
+	if (readl_relaxed(msm8994_handoff) == HANDOFF_ID(cpu))
+		writel_relaxed(0, msm8994_handoff);
+}
+
+/* The context of the CPU is saved: comes back only if it could not go down */
+static int msm8994_collapse(unsigned long unused)
+{
+	unsigned int cpu = smp_processor_id();
+	struct msm8994_cluster *c = msm8994_cluster_of(cpu);
+	u32 state = PSCI_CPU_PC;
+	int ret;
+
+	raw_spin_lock(&c->lock);
+	if (c->l2_off && cpumask_equal(&c->down, &c->cpus))
+		state |= FIELD_PREP(PSCI_L2_FLAG, L2_OFF);
+	msm8994_handoff_take(cpu);
 	raw_spin_unlock(&c->lock);
 
 	ret = psci_ops.cpu_suspend(state, __pa_symbol(cpu_resume));
-
-	/* Had the firmware refused, nobody else would */
-	if (readl_relaxed(msm8994_handoff) == id)
-		writel_relaxed(0, msm8994_handoff);
+	msm8994_handoff_drop(cpu);
 
 	return ret;
 }
@@ -453,6 +468,31 @@ static __cpuidle int msm8994_enter_cluster_s2idle(struct cpuidle_device *dev,
 						  int idx)
 {
 	return __msm8994_enter_cluster(dev, idx, true);
+}
+
+static int (*msm8994_psci_cpu_off)(u32 state);
+
+/* The last thing that a CPU does when it is unplugged */
+static int msm8994_cpu_off(u32 state)
+{
+	unsigned int cpu = smp_processor_id();
+	struct msm8994_cluster *c = msm8994_cluster_of(cpu);
+	int ret, i;
+
+	for (i = 0; i < CPU_OFF_TRIES; i++) {
+		raw_spin_lock(&c->lock);
+		cpumask_set_cpu(cpu, &c->down);
+		msm8994_handoff_take(cpu);
+		raw_spin_unlock(&c->lock);
+
+		ret = msm8994_psci_cpu_off(state);
+		msm8994_handoff_drop(cpu);
+
+		/* TrustZone saw to an interrupt of its own instead */
+		udelay(10);
+	}
+
+	return ret;
 }
 
 static void msm8994_cluster_wake(void *unused)
@@ -505,6 +545,24 @@ void msm8994_cluster_release(unsigned int cpu)
 	raw_spin_unlock_irqrestore(&c->lock, flags);
 }
 EXPORT_SYMBOL_GPL(msm8994_cluster_release);
+
+/*
+ * Before a CPU is plugged in again. Its cluster is up from here on, and does
+ * not go off before that CPU has been there and went down itself.
+ */
+static int msm8994_cpu_prepare(unsigned int cpu)
+{
+	struct msm8994_cluster *c = msm8994_cluster_of(cpu);
+	unsigned long flags;
+
+	msm8994_cluster_hold(cpu);
+	raw_spin_lock_irqsave(&c->lock, flags);
+	cpumask_clear_cpu(cpu, &c->down);
+	raw_spin_unlock_irqrestore(&c->lock, flags);
+	msm8994_cluster_release(cpu);
+
+	return 0;
+}
 
 /**
  * msm8994_cluster_set_clk() - register the clock of a cluster
@@ -624,8 +682,9 @@ static int msm8994_rail_notify(struct notifier_block *nb, unsigned long event,
 	case REGULATOR_EVENT_ABORT_VOLTAGE_CHANGE:
 		v.vctl = ((unsigned long)data - RAIL_MIN_UV) / RAIL_STEP_UV;
 		/* A SAW takes it while a CPU below it runs */
-		smp_call_function_any(saw->rail_cpus, msm8994_saw_set_vctl,
-				      &v, 1);
+		if (smp_call_function_any(saw->rail_cpus, msm8994_saw_set_vctl,
+					  &v, 1))
+			WRITE_ONCE(saw->rail_known, false);
 		if (saw->rail_held) {
 			saw->rail_held = false;
 			msm8994_cluster_release(cpu);
@@ -779,6 +838,18 @@ static int msm8994_cpuidle_probe(struct platform_device *pdev)
 
 	/* Before the first CPU can go down. Pairs with msm8994_cluster_hold() */
 	smp_store_release(&msm8994_ready, true);
+
+	cpus_read_lock();
+	ret = cpuhp_setup_state_nocalls_cpuslocked(CPUHP_BP_PREPARE_DYN,
+						   "cpuidle/msm8994:prepare",
+						   msm8994_cpu_prepare, NULL);
+	if (ret >= 0) {
+		msm8994_psci_cpu_off = psci_ops.cpu_off;
+		psci_ops.cpu_off = msm8994_cpu_off;
+	}
+	cpus_read_unlock();
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "hotplug\n");
 
 	for (i = 0; i < NR_CLUSTERS; i++) {
 		/* The one of the A53s goes off with the CCI only */

@@ -62,6 +62,7 @@
 #define NOM_CAP_ADDR			0x4f4
 #define CC_CHARGE_ADDR			0x570
 #define CC_CHARGE_FULL			0xfffffff
+#define LEARNED_CAP_ADDR		0x5e4
 #define BATT_ID_ADDR			0x594
 #define BATT_ID_OFF			1
 #define BATT_ID_INFO_OFF		3
@@ -104,6 +105,12 @@
 #define TELEM_CACHE_MS			1000
 #define MAX_SOC_TRIES			5
 
+/* When a charge says how much the battery holds, see fg_learn() */
+#define LEARN_START_SOC			DIV_ROUND_CLOSEST(FULL_SOC_RAW, 2)
+#define LEARN_MAX_AGE_MS		(24 * 3600 * 1000LL)
+#define LEARN_MIN_TEMP			150
+#define LEARN_MAX_TEMP			450
+
 static const u8 bias_ua[] = {
 	[1] = 5,
 	[2] = 15,
@@ -141,6 +148,13 @@ struct pmi8994_fg {
 	bool charge_base_valid;
 	int temp_decidegc;
 	bool telem_valid;
+	u32 cc_raw;
+	int learned_uah;	/* 0 until a charge has told */
+	struct mutex learn_lock;	/* the lowest point of the last day */
+	int low_soc;
+	u32 low_cc;
+	s64 low_ms;
+	bool low_valid;
 	int told_pct;		/* the last level userspace got to know */
 };
 
@@ -444,6 +458,11 @@ static int fg_current_ua(struct pmi8994_fg *fg, int *ua)
 	return 0;
 }
 
+static int fg_cc_to_uah(struct pmi8994_fg *fg, u32 raw)
+{
+	return div_s64((s64)(s32)raw * fg->cc_full_uah, CC_CHARGE_FULL);
+}
+
 /*
  * The coulomb counter starts anywhere: count from the charge that was left when
  * it was first read.
@@ -460,15 +479,15 @@ static int fg_charge_uah(struct pmi8994_fg *fg, int *uah)
 	rc = fg_mem_read(fg, CC_CHARGE_ADDR, 0, buf, sizeof(buf));
 	if (rc)
 		return rc;
-	count = div_s64((s64)(s32)get_unaligned_le32(buf) * fg->cc_full_uah,
-			CC_CHARGE_FULL);
+	fg->cc_raw = get_unaligned_le32(buf);
+	count = fg_cc_to_uah(fg, fg->cc_raw);
 
 	if (!fg->charge_base_valid) {
 		soc = fg_get_monotonic_soc(fg);
 		if (soc < 0)
 			return soc;
-		fg->charge_base_uah = mult_frac(fg->nom_cap_uah, soc,
-						FULL_SOC_RAW) - count;
+		fg->charge_base_uah = mult_frac(fg->learned_uah ?: fg->nom_cap_uah,
+						soc, FULL_SOC_RAW) - count;
 		fg->charge_base_valid = true;
 	}
 	*uah = fg->charge_base_uah + count;
@@ -761,6 +780,104 @@ static int fg_get_status(void)
 			      POWER_SUPPLY_STATUS_DISCHARGING);
 }
 
+static bool fg_cap_plausible(struct pmi8994_fg *fg, s64 uah)
+{
+	return uah > fg->cc_full_uah / 4 && uah < fg->cc_full_uah / 4 * 5LL;
+}
+
+/*
+ * What was learned stays in the gauge's memory, which lasts as long as the
+ * battery is in: it goes away together with the battery it is about.  The
+ * vendor driver keeps there the capacity of a new battery until it learns
+ * better, so only a value followed by its complement is one of ours.
+ */
+static void fg_load_learned(struct pmi8994_fg *fg)
+{
+	u8 buf[4];
+	u16 mah;
+
+	if (fg_mem_read(fg, LEARNED_CAP_ADDR, 0, buf, sizeof(buf)))
+		return;
+	mah = get_unaligned_le16(buf);
+	if (get_unaligned_le16(buf + 2) == (u16)~mah &&
+	    fg_cap_plausible(fg, mah * 1000))
+		fg->learned_uah = mah * 1000;
+}
+
+static void fg_save_learned(struct pmi8994_fg *fg)
+{
+	u16 mah = fg->learned_uah / 1000;
+	u8 buf[4];
+
+	put_unaligned_le16(mah, buf);
+	put_unaligned_le16(~mah, buf + 2);
+	if (fg_mem_write(fg, LEARNED_CAP_ADDR, 0, buf, sizeof(buf)))
+		dev_warn(fg->dev, "the learned capacity was not saved\n");
+}
+
+/*
+ * An ageing battery holds less and less.  A charge that starts at half or
+ * below and gets to the top tells how much: the charge that went in, over the
+ * share of the battery that it filled.  The counter runs in the gauge, so the
+ * phone may sleep and the cable may come and go in between.
+ */
+static void fg_learn(struct pmi8994_fg *fg, int status)
+{
+	bool full, tell;
+	s64 now, cap;
+	int soc;
+
+	guard(mutex)(&fg->learn_lock);
+
+	soc = fg_get_monotonic_soc(fg);
+	if (soc < 0 || fg->nom_cap_uah <= 0)
+		return;
+
+	full = status == POWER_SUPPLY_STATUS_FULL && soc == FULL_SOC_RAW;
+	tell = full && fg->low_valid && fg->low_soc <= LEARN_START_SOC;
+	/* Once per charge, worth waiting for the gauge */
+	if (tell)
+		fg->telem_valid = false;
+	if (fg_refresh_telem(fg) || !fg->charge_base_valid)
+		return;
+
+	now = ktime_to_ms(ktime_get_boottime());
+	if (now - fg->telem_ms > 2 * TELEM_CACHE_MS ||
+	    fg->temp_decidegc < LEARN_MIN_TEMP ||
+	    fg->temp_decidegc > LEARN_MAX_TEMP)
+		return;
+
+	if (!full && (!fg->low_valid || soc <= fg->low_soc ||
+		      now - fg->low_ms > LEARN_MAX_AGE_MS)) {
+		fg->low_soc = soc;
+		fg->low_cc = fg->cc_raw;
+		fg->low_ms = now;
+		fg->low_valid = true;
+	}
+	if (!tell)
+		return;
+
+	fg->low_valid = false;
+	cap = (s64)(s32)(fg->cc_raw - fg->low_cc) * fg->cc_full_uah;
+	cap = div_s64(cap, CC_CHARGE_FULL) * FULL_SOC_RAW;
+	cap = div_s64(cap, FULL_SOC_RAW - fg->low_soc);
+	dev_info(fg->dev, "charged from %d%% to full, the battery holds %lld mAh\n",
+		 fg->low_soc * 100 / FULL_SOC_RAW, div_s64(cap, 1000));
+	if (!fg_cap_plausible(fg, cap))
+		return;
+
+	/*
+	 * One charge is off by a few percent, so it moves the value by a
+	 * quarter.  A tenth of difference is another battery.
+	 */
+	if (abs(cap - fg->learned_uah) < fg->learned_uah / 10)
+		cap = div_s64(3LL * fg->learned_uah + cap, 4);
+	fg->learned_uah = cap;
+	fg->charge_base_uah = cap - fg_cc_to_uah(fg, fg->cc_raw);
+	fg->charge_uah = cap;
+	fg_save_learned(fg);
+}
+
 static void fg_external_power_changed(struct power_supply *psy)
 {
 	power_supply_changed(psy);
@@ -776,6 +893,7 @@ static int fg_get_property(struct power_supply *psy,
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
 		val->intval = fg_get_status();
+		fg_learn(fg, val->intval);
 		return 0;
 	case POWER_SUPPLY_PROP_HEALTH:
 		val->intval = fg_ask_charger(POWER_SUPPLY_PROP_HEALTH,
@@ -832,6 +950,17 @@ static int fg_get_property(struct power_supply *psy,
 			return -ENODATA;
 		val->intval = fg->nom_cap_uah;
 		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_FULL:
+		if (!fg->learned_uah)
+			return -ENODATA;
+		val->intval = fg->learned_uah;
+		return 0;
+	case POWER_SUPPLY_PROP_STATE_OF_HEALTH:
+		if (!fg->learned_uah || fg->nom_cap_uah <= 0)
+			return -ENODATA;
+		val->intval = min(100, mult_frac(fg->learned_uah, 100,
+						 fg->nom_cap_uah));
+		return 0;
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
 		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
 		return 0;
@@ -854,6 +983,8 @@ static enum power_supply_property fg_props[] = {
 	POWER_SUPPLY_PROP_TEMP,
 	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_STATE_OF_HEALTH,
 	POWER_SUPPLY_PROP_TECHNOLOGY,
 	POWER_SUPPLY_PROP_MODEL_NAME,
 };
@@ -992,6 +1123,7 @@ static int fg_probe(struct platform_device *pdev)
 
 	fg->dev = &pdev->dev;
 	mutex_init(&fg->lock);
+	mutex_init(&fg->learn_lock);
 
 	fg->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!fg->regmap)
@@ -1033,8 +1165,10 @@ static int fg_probe(struct platform_device *pdev)
 
 	fg_hold_access(fg);
 	rc = fg_setup_profile(fg);
-	if (!rc)
+	if (!rc) {
 		fg_read_cc_scale(fg);
+		fg_load_learned(fg);
+	}
 	fg_unhold_access(fg);
 	if (rc)
 		return dev_err_probe(&pdev->dev, rc, "profile setup failed\n");

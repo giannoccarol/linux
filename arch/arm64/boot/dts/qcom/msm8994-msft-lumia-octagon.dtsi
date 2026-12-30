@@ -659,6 +659,26 @@
 	};
 };
 
+/*
+ * Infrared light of the iris camera, next to the front one. People look into it
+ * and do not see it: it only makes pulses, and rests in between.
+ */
+&pmi8994_flash {
+	torch-supply = <&vph_pwr_bbyp>;
+	status = "okay";
+
+	led {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_IR>;
+		/* Of each sink: both feed the same light, up to 200 mA */
+		led-max-microamp = <100000>;
+		flash-max-microamp = <100000>;
+		flash-max-timeout-us = <70000>;
+		qcom,torch-max-timeout-us = <70000>;
+		qcom,max-duty-percent = <35>;
+	};
+};
+
 &blsp2_i2c5 {
 	status = "okay";
 

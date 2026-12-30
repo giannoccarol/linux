@@ -2115,8 +2115,8 @@ static int vfe_subscribe_event(struct v4l2_subdev *sd, struct v4l2_fh *fh,
 	if (sub->type != V4L2_EVENT_FRAME_SYNC)
 		return -EINVAL;
 
-	/* Frame sync events come from the PIX line only (its CAMIF SOF) */
-	if (container_of(sd, struct vfe_line, subdev)->id != VFE_LINE_PIX)
+	/* The viewfinder has the frames of the PIX line */
+	if (container_of(sd, struct vfe_line, subdev)->id > VFE_LINE_PIX)
 		return -EINVAL;
 
 	return v4l2_event_subscribe(fh, sub, 8, NULL);

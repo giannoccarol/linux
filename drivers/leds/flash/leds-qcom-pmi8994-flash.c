@@ -8,10 +8,16 @@
  * the one handled by leds-qcom-flash and has a different register map.
  *
  * The two sinks are exposed as one flash LED that drives both together.
+ *
+ * The LED can be one that people look into without seeing it, such as the
+ * infrared light of an iris camera. The device tree then says how long it may
+ * stay on and how much of the time, and the driver keeps to it whatever is
+ * asked of it.
  */
 
 #include <linux/bitfield.h>
 #include <linux/delay.h>
+#include <linux/hrtimer.h>
 #include <linux/led-class-flash.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -20,6 +26,7 @@
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 #define FLASH_PERIPH_TYPE		0x04
 #define FLASH_PERIPH_SUBTYPE		0x05
@@ -74,8 +81,11 @@
 #define FLASH_STEP_UA			12500
 #define TORCH_MAX_LEVEL			15	/* 200 mA */
 #define FLASH_MAX_LEVEL			0x4f	/* ~1 A */
+/* Of the safety timer. The driver ends shorter pulses, with a finer step */
 #define FLASH_TIMEOUT_STEP_US		10000
 #define FLASH_TIMEOUT_MAX_US		1280000
+#define FLASH_PULSE_MIN_US		1000
+#define FLASH_PULSE_STEP_US		100
 
 #define FLASH_RAMP_UP_DELAY_US		1000
 #define FLASH_RAMP_DN_DELAY_US		2160
@@ -98,6 +108,13 @@ struct pmi8994_flash {
 	enum pmi8994_flash_mode mode;
 	u32 flash_current_ua;	/* per sink */
 	u32 flash_timeout_us;
+	u32 torch_timeout_us;	/* 0 for a torch that stays on */
+	u32 max_duty;		/* percent of the time, 100 for no limit */
+	struct hrtimer off_timer;
+	struct work_struct off_work;
+	bool timed_out;
+	ktime_t on_at;
+	ktime_t rest_until;
 };
 
 static inline struct pmi8994_flash *fled_to_flash(struct led_classdev_flash *f)
@@ -156,12 +173,22 @@ static int flash_set_current(struct pmi8994_flash *flash, u8 level)
 static int pmi8994_flash_off(struct pmi8994_flash *flash)
 {
 	enum pmi8994_flash_mode mode = flash->mode;
+	ktime_t now;
+	u64 on_us;
 	int ret;
 
 	if (mode == MODE_OFF)
 		return 0;
 
+	hrtimer_cancel(&flash->off_timer);
+
 	ret = flash_write(flash, FLASH_STROBE_CTRL, FLASH_STROBE_MASK, 0);
+
+	now = ktime_get();
+	on_us = ktime_us_delta(now, flash->on_at);
+	flash->rest_until = ktime_add_us(now, div_u64(on_us * (100 - flash->max_duty),
+						      flash->max_duty));
+
 	usleep_range(FLASH_RAMP_DN_DELAY_US, FLASH_RAMP_DN_DELAY_US + 100);
 	ret |= flash_set_hdrm_sns(flash, false);
 
@@ -180,6 +207,44 @@ static int pmi8994_flash_off(struct pmi8994_flash *flash)
 	return ret ? -EIO : 0;
 }
 
+/* Called with flash->lock held, right before the light goes on. */
+static void pmi8994_flash_lit(struct pmi8994_flash *flash,
+			      enum pmi8994_flash_mode mode, u32 timeout_us)
+{
+	flash->mode = mode;
+	flash->on_at = ktime_get();
+	flash->timed_out = false;
+	if (timeout_us)
+		hrtimer_start(&flash->off_timer, us_to_ktime(timeout_us),
+			      HRTIMER_MODE_REL);
+}
+
+static enum hrtimer_restart pmi8994_flash_timeout(struct hrtimer *timer)
+{
+	struct pmi8994_flash *flash = container_of(timer, struct pmi8994_flash,
+						   off_timer);
+
+	flash->timed_out = true;
+	queue_work(system_highpri_wq, &flash->off_work);
+
+	return HRTIMER_NORESTART;
+}
+
+static void pmi8994_flash_off_work(struct work_struct *work)
+{
+	struct pmi8994_flash *flash = container_of(work, struct pmi8994_flash,
+						   off_work);
+
+	mutex_lock(&flash->lock);
+	/* Not if the light has been turned off and on again in the meantime */
+	if (flash->timed_out) {
+		if (flash->mode == MODE_TORCH)
+			flash->fled.led_cdev.brightness = LED_OFF;
+		pmi8994_flash_off(flash);
+	}
+	mutex_unlock(&flash->lock);
+}
+
 /* Called with flash->lock held. */
 static int pmi8994_flash_torch_on(struct pmi8994_flash *flash, u8 level)
 {
@@ -193,6 +258,9 @@ static int pmi8994_flash_torch_on(struct pmi8994_flash *flash, u8 level)
 	ret = pmi8994_flash_off(flash);
 	if (ret)
 		return ret;
+
+	if (ktime_before(ktime_get(), flash->rest_until))
+		return -EBUSY;
 
 	if (flash->torch_supply) {
 		ret = regulator_enable(flash->torch_supply);
@@ -222,16 +290,17 @@ static int pmi8994_flash_torch_on(struct pmi8994_flash *flash, u8 level)
 	if (ret)
 		goto err;
 
+	pmi8994_flash_lit(flash, MODE_TORCH, flash->torch_timeout_us);
 	ret = flash_write(flash, FLASH_STROBE_CTRL, FLASH_STROBE_MASK,
 			  FLASH_STROBE_LED(0) | FLASH_STROBE_LED(1));
 	if (ret)
-		goto err;
+		goto err_lit;
 
-	flash->mode = MODE_TORCH;
 	return 0;
 
 err:
-	flash->mode = MODE_TORCH;
+	pmi8994_flash_lit(flash, MODE_TORCH, 0);
+err_lit:
 	pmi8994_flash_off(flash);
 	return ret;
 }
@@ -246,9 +315,12 @@ static int pmi8994_flash_strobe_on(struct pmi8994_flash *flash)
 	if (ret)
 		return ret;
 
+	if (ktime_before(ktime_get(), flash->rest_until))
+		return -EBUSY;
+
 	level = min_t(u32, flash->flash_current_ua / FLASH_STEP_UA,
 		      FLASH_MAX_LEVEL);
-	timer = flash->flash_timeout_us / FLASH_TIMEOUT_STEP_US - 1;
+	timer = DIV_ROUND_UP(flash->flash_timeout_us, FLASH_TIMEOUT_STEP_US) - 1;
 
 	ret = flash_set_current(flash, level);
 	ret |= flash_write(flash, FLASH_SAFETY_TIMER, FLASH_SAFETY_TIMER_MASK,
@@ -263,16 +335,20 @@ static int pmi8994_flash_strobe_on(struct pmi8994_flash *flash)
 	usleep_range(FLASH_RAMP_UP_DELAY_US, FLASH_RAMP_UP_DELAY_US + 100);
 
 	ret = flash_set_hdrm_sns(flash, true);
-	ret |= flash_write(flash, FLASH_STROBE_CTRL, FLASH_STROBE_MASK,
-			   FLASH_STROBE_LED(0) | FLASH_STROBE_LED(1));
 	if (ret)
 		goto err;
 
-	flash->mode = MODE_FLASH;
+	pmi8994_flash_lit(flash, MODE_FLASH, flash->flash_timeout_us);
+	ret = flash_write(flash, FLASH_STROBE_CTRL, FLASH_STROBE_MASK,
+			  FLASH_STROBE_LED(0) | FLASH_STROBE_LED(1));
+	if (ret)
+		goto err_lit;
+
 	return 0;
 
 err:
-	flash->mode = MODE_FLASH;
+	pmi8994_flash_lit(flash, MODE_FLASH, 0);
+err_lit:
 	pmi8994_flash_off(flash);
 	return -EIO;
 }
@@ -416,6 +492,7 @@ static int pmi8994_flash_probe(struct platform_device *pdev)
 	unsigned int val;
 	u32 torch_max_ua = 200000, flash_max_ua = 1000000;
 	u32 flash_timeout_max = FLASH_TIMEOUT_MAX_US;
+	u32 max_duty = 100;
 	int ret;
 
 	flash = devm_kzalloc(dev, sizeof(*flash), GFP_KERNEL);
@@ -424,6 +501,9 @@ static int pmi8994_flash_probe(struct platform_device *pdev)
 
 	flash->dev = dev;
 	mutex_init(&flash->lock);
+	hrtimer_setup(&flash->off_timer, pmi8994_flash_timeout, CLOCK_MONOTONIC,
+		      HRTIMER_MODE_REL);
+	INIT_WORK(&flash->off_work, pmi8994_flash_off_work);
 
 	flash->regmap = dev_get_regmap(dev->parent, NULL);
 	if (!flash->regmap)
@@ -448,9 +528,13 @@ static int pmi8994_flash_probe(struct platform_device *pdev)
 		flash->torch_supply = NULL;
 	}
 
-	/* The torch runs from the boost bypass, set to its full 3.6 V. */
+	/*
+	 * The torch runs from the boost bypass, set to its full 3.6 V where
+	 * the board leaves that to its consumers.
+	 */
 	if (flash->torch_supply &&
-	    regulator_count_voltages(flash->torch_supply) > 0) {
+	    regulator_is_supported_voltage(flash->torch_supply, 3600000,
+					   3600000)) {
 		ret = regulator_set_voltage(flash->torch_supply, 3600000,
 					    3600000);
 		if (ret)
@@ -465,6 +549,10 @@ static int pmi8994_flash_probe(struct platform_device *pdev)
 	fwnode_property_read_u32(child, "flash-max-microamp", &flash_max_ua);
 	fwnode_property_read_u32(child, "flash-max-timeout-us",
 				 &flash_timeout_max);
+	fwnode_property_read_u32(child, "qcom,torch-max-timeout-us",
+				 &flash->torch_timeout_us);
+	fwnode_property_read_u32(child, "qcom,max-duty-percent", &max_duty);
+	flash->max_duty = clamp_t(u32, max_duty, 1, 100);
 
 	/* The properties are per sink; both sinks are driven together. */
 	torch_max_ua = clamp_t(u32, torch_max_ua, FLASH_STEP_UA,
@@ -496,8 +584,8 @@ static int pmi8994_flash_probe(struct platform_device *pdev)
 	flash->flash_current_ua = s->val;
 
 	s = &flash->fled.timeout;
-	s->min = FLASH_TIMEOUT_STEP_US;
-	s->step = FLASH_TIMEOUT_STEP_US;
+	s->min = FLASH_PULSE_MIN_US;
+	s->step = FLASH_PULSE_STEP_US;
 	s->max = flash_timeout_max;
 	s->val = flash_timeout_max;
 	flash->flash_timeout_us = s->val;
@@ -517,6 +605,19 @@ static int pmi8994_flash_probe(struct platform_device *pdev)
 	return 0;
 }
 
+/* The PMIC keeps its state through a restart of the system */
+static void pmi8994_flash_shutdown(struct platform_device *pdev)
+{
+	struct pmi8994_flash *flash = platform_get_drvdata(pdev);
+
+	if (!flash)
+		return;
+
+	mutex_lock(&flash->lock);
+	pmi8994_flash_off(flash);
+	mutex_unlock(&flash->lock);
+}
+
 static void pmi8994_flash_remove(struct platform_device *pdev)
 {
 	struct pmi8994_flash *flash = platform_get_drvdata(pdev);
@@ -524,6 +625,7 @@ static void pmi8994_flash_remove(struct platform_device *pdev)
 	mutex_lock(&flash->lock);
 	pmi8994_flash_off(flash);
 	mutex_unlock(&flash->lock);
+	cancel_work_sync(&flash->off_work);
 }
 
 static const struct of_device_id pmi8994_flash_of_match[] = {
@@ -539,6 +641,7 @@ static struct platform_driver pmi8994_flash_driver = {
 	},
 	.probe = pmi8994_flash_probe,
 	.remove = pmi8994_flash_remove,
+	.shutdown = pmi8994_flash_shutdown,
 };
 module_platform_driver(pmi8994_flash_driver);
 

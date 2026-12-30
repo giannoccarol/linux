@@ -711,6 +711,22 @@ int msm_csiphy_subdev_init(struct camss *camss,
 }
 
 /*
+ * msm_csiphy_set_sensor - Select the sensor that the CSIPHY receives from
+ * @csiphy: CSIPHY device
+ * @csi2: Lanes and timing of the sensor
+ *
+ * A sensor whose clock is on the second clock lane has the second receiver of
+ * the PHY: that one works in combo mode only.
+ */
+void msm_csiphy_set_sensor(struct csiphy_device *csiphy,
+			   struct csiphy_csi2_cfg *csi2)
+{
+	csiphy->cfg.csi2 = csi2;
+	csiphy->cfg.combo_mode = csiphy->camss->res->version == CAMSS_8x94 &&
+				 csi2->lane_cfg.clk.pos == CSIPHY_COMBO_CLK_LANE;
+}
+
+/*
  * csiphy_link_setup - Setup CSIPHY connections
  * @entity: Pointer to media entity structure
  * @local: Pointer to local pad
@@ -739,6 +755,23 @@ static int csiphy_link_setup(struct media_entity *entity,
 		csid = v4l2_get_subdevdata(sd);
 
 		csiphy->cfg.csid_id = csid->id;
+	}
+
+	/* One of the sensors of this PHY at a time */
+	if ((local->flags & MEDIA_PAD_FL_SINK) &&
+	    (flags & MEDIA_LNK_FL_ENABLED)) {
+		struct camss_async_subdev *csd;
+		struct v4l2_subdev *sd;
+
+		if (media_pad_remote_pad_first(local))
+			return -EBUSY;
+
+		sd = media_entity_to_v4l2_subdev(remote->entity);
+		csd = v4l2_get_subdev_hostdata(sd);
+
+		sd = media_entity_to_v4l2_subdev(entity);
+		msm_csiphy_set_sensor(v4l2_get_subdevdata(sd),
+				      &csd->interface.csi2);
 	}
 
 	return 0;

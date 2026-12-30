@@ -144,6 +144,8 @@ struct camss {
 
 struct camss_camera_interface {
 	u8 csiphy_id;
+	/* Endpoint number: a CSIPHY can have more than one sensor */
+	u8 sensor_id;
 	struct csiphy_csi2_cfg csi2;
 };
 

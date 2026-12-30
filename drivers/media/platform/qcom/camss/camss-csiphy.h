@@ -46,6 +46,12 @@ struct csiphy_csi2_cfg {
 	u32 settle_ns;
 };
 
+/*
+ * Clock lane of the second receiver of a PHY in combo mode: the first one has
+ * the clock on lane 1 and up to two data lanes, the second its data on lane 4.
+ */
+#define CSIPHY_COMBO_CLK_LANE 3
+
 struct csiphy_config {
 	u8 combo_mode;
 	u8 csid_id;
@@ -113,6 +119,8 @@ struct csiphy_device {
 	struct regulator_bulk_data *supplies;
 	int num_supplies;
 	struct csiphy_config cfg;
+	/* Sensors wired to this PHY: with more than one, a link selects which */
+	unsigned int num_sensors;
 	struct v4l2_mbus_framefmt fmt[MSM_CSIPHY_PADS_NUM];
 	const struct csiphy_subdev_resources *res;
 	struct csiphy_device_regs *regs;
@@ -128,6 +136,9 @@ int msm_csiphy_register_entity(struct csiphy_device *csiphy,
 			       struct v4l2_device *v4l2_dev);
 
 void msm_csiphy_unregister_entity(struct csiphy_device *csiphy);
+
+void msm_csiphy_set_sensor(struct csiphy_device *csiphy,
+			   struct csiphy_csi2_cfg *csi2);
 
 extern const struct csiphy_formats csiphy_formats_8x16;
 extern const struct csiphy_formats csiphy_formats_8x96;

@@ -32,12 +32,24 @@
 #define CAMSS_CSI_PHY_GLBL_T_INIT_CFG0		0x1ec
 #define CAMSS_CSI_PHY_T_WAKEUP_CFG0		0x1f4
 
+/*
+ * The clock is always on lane 1, which the device trees leave out, but for the
+ * second receiver of a PHY in combo mode
+ */
+static u8 csiphy_clk_lane(const struct csiphy_lanes_cfg *lane_cfg)
+{
+	if (lane_cfg->clk.pos == CSIPHY_COMBO_CLK_LANE)
+		return CSIPHY_COMBO_CLK_LANE;
+
+	return CAMSS_CSI_PHY_LN_CLK;
+}
+
 static u8 csiphy_get_lane_mask(struct csiphy_lanes_cfg *lane_cfg)
 {
 	u8 lane_mask;
 	int i;
 
-	lane_mask = 1 << CAMSS_CSI_PHY_LN_CLK;
+	lane_mask = 1 << csiphy_clk_lane(lane_cfg);
 
 	for (i = 0; i < lane_cfg->num_data; i++)
 		lane_mask |= 1 << lane_cfg->data[i].pos;
@@ -105,10 +117,14 @@ static u8 csiphy_settle_cnt_calc(s64 link_freq, u32 timer_clk_rate)
  * impedance.  The sequence follows the vendor driver: lanes are walked in
  * position order, the clock lane (position 1) gets 0x4, every later data
  * lane gets 0x8 | (lanes left << 4), and position 0 keeps 0.
+ *
+ * The two lanes of the second receiver in combo mode have a bit of their own
+ * on top of the role. Without it nothing arrives, and no error is reported.
  */
 static void csiphy_lanes_enable_20nm(struct csiphy_device *csiphy,
-				     struct csiphy_lanes_cfg *c, u8 lane_mask)
+				     struct csiphy_config *cfg, u8 lane_mask)
 {
+	struct csiphy_lanes_cfg *c = &cfg->csi2->lane_cfg;
 	u32 lane_val = 0;
 	int curr_lane = 0;
 	int j;
@@ -117,7 +133,9 @@ static void csiphy_lanes_enable_20nm(struct csiphy_device *csiphy,
 		if (!(lane_mask & BIT(j)))
 			continue;
 
-		if (j > CAMSS_CSI_PHY_LN_CLK)
+		if (cfg->combo_mode)
+			lane_val = 0x2 | (j == csiphy_clk_lane(c) ? 0x4 : 0x8);
+		else if (j > CAMSS_CSI_PHY_LN_CLK)
 			lane_val = 0x8 | ((c->num_data - curr_lane) << 4);
 		else if (j == CAMSS_CSI_PHY_LN_CLK)
 			lane_val = 0x4;
@@ -158,7 +176,7 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 
 	for (i = 0; i <= c->num_data; i++) {
 		if (i == c->num_data)
-			l = CAMSS_CSI_PHY_LN_CLK;
+			l = csiphy_clk_lane(c);
 		else
 			l = c->data[i].pos;
 
@@ -173,7 +191,7 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 	}
 
 	if (csiphy->camss->res->version == CAMSS_8x94)
-		csiphy_lanes_enable_20nm(csiphy, c, lane_mask);
+		csiphy_lanes_enable_20nm(csiphy, cfg, lane_mask);
 }
 
 static void csiphy_lanes_disable(struct csiphy_device *csiphy,
@@ -185,7 +203,7 @@ static void csiphy_lanes_disable(struct csiphy_device *csiphy,
 
 	for (i = 0; i <= c->num_data; i++) {
 		if (i == c->num_data)
-			l = CAMSS_CSI_PHY_LN_CLK;
+			l = csiphy_clk_lane(c);
 		else
 			l = c->data[i].pos;
 

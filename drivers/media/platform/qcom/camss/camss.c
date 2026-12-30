@@ -4990,6 +4990,7 @@ static int camss_parse_endpoint_node(struct device *dev,
 	}
 
 	csd->interface.csiphy_id = vep.base.port;
+	csd->interface.sensor_id = vep.base.id;
 
 	mipi_csi2 = &vep.bus.mipi_csi2;
 	lncfg->clk.pos = mipi_csi2->clock_lane;
@@ -5038,6 +5039,14 @@ static int camss_parse_ports(struct camss *camss)
 		ret = camss_parse_endpoint_node(dev, ep, csd);
 		if (ret < 0)
 			goto err_cleanup;
+
+		if (csd->interface.csiphy_id >= camss->res->csiphy_num) {
+			ret = dev_err_probe(dev, -EINVAL, "no CSIPHY%u\n",
+					    csd->interface.csiphy_id);
+			goto err_cleanup;
+		}
+
+		camss->csiphy[csd->interface.csiphy_id].num_sensors++;
 	}
 
 	return 0;
@@ -5403,8 +5412,10 @@ static int camss_subdev_notifier_bound(struct v4l2_async_notifier *async,
 	u8 id = csd->interface.csiphy_id;
 	struct csiphy_device *csiphy = &camss->csiphy[id];
 
-	csiphy->cfg.csi2 = &csd->interface.csi2;
-	subdev->host_priv = csiphy;
+	/* With more sensors on the PHY the first one is linked at the start */
+	if (!csiphy->cfg.csi2 || !csd->interface.sensor_id)
+		msm_csiphy_set_sensor(csiphy, &csd->interface.csi2);
+	v4l2_set_subdev_hostdata(subdev, csd);
 
 	mod_delayed_work(system_dfl_wq, &camss->sensors_work,
 			 msecs_to_jiffies(CAMSS_SENSORS_WAIT_MS));
@@ -5419,14 +5430,17 @@ static int camss_add_sensors(struct camss *camss)
 	struct v4l2_subdev *sd;
 
 	list_for_each_entry(sd, &v4l2_dev->subdevs, list) {
-		struct csiphy_device *csiphy = sd->host_priv;
+		struct camss_async_subdev *csd = v4l2_get_subdev_hostdata(sd);
 		struct media_entity *input, *sensor;
+		struct csiphy_device *csiphy;
 		unsigned int i;
+		u32 flags;
 		int ret;
 
-		if (!csiphy)
+		if (!csd)
 			continue;
 
+		csiphy = &camss->csiphy[csd->interface.csiphy_id];
 		input = &csiphy->subdev.entity;
 		sensor = &sd->entity;
 
@@ -5444,9 +5458,13 @@ static int camss_add_sensors(struct camss *camss)
 					   &input->pads[MSM_CSIPHY_PAD_SINK]))
 			continue;
 
+		if (csiphy->num_sensors == 1)
+			flags = MEDIA_LNK_FL_IMMUTABLE | MEDIA_LNK_FL_ENABLED;
+		else
+			flags = csd->interface.sensor_id ? 0 : MEDIA_LNK_FL_ENABLED;
+
 		ret = media_create_pad_link(sensor, i, input,
-					    MSM_CSIPHY_PAD_SINK,
-					    MEDIA_LNK_FL_IMMUTABLE | MEDIA_LNK_FL_ENABLED);
+					    MSM_CSIPHY_PAD_SINK, flags);
 		if (ret < 0) {
 			camss_link_err(camss, sensor->name, input->name, ret);
 			return ret;

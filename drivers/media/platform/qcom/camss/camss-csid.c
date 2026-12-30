@@ -672,6 +672,50 @@ u32 csid_src_pad_code(struct csid_device *csid, u32 sink_code,
 }
 
 /*
+ * csid_get_lane_assign - Calculate lane assign by csiphy/tpg lane num
+ * @lane_cfg: CSI2 lane configuration
+ * @num_lanes: lane num
+ *
+ * Return lane assign
+ */
+static u32 csid_get_lane_assign(struct csiphy_lanes_cfg *lane_cfg, int num_lanes)
+{
+	u32 lane_assign = 0;
+	int pos;
+	int i;
+
+	for (i = 0; i < num_lanes; i++) {
+		pos = lane_cfg ? lane_cfg->data[i].pos : i;
+		lane_assign |= pos << (i * LANE_CFG_BITWIDTH);
+	}
+
+	return lane_assign;
+}
+
+/*
+ * csid_get_lanes - Take the lanes from the CSIPHY that feeds the CSID
+ * @csid: CSID device
+ *
+ * They are those of the sensor linked to the CSIPHY, which can have changed
+ * after the CSIPHY was linked to the CSID.
+ */
+static void csid_get_lanes(struct csid_device *csid)
+{
+	struct media_pad *pad;
+	struct csiphy_device *csiphy;
+	struct csiphy_lanes_cfg *lane_cfg;
+
+	pad = media_pad_remote_pad_first(&csid->pads[MSM_CSID_PAD_SINK]);
+	if (!pad || csid->tpg_linked)
+		return;
+
+	csiphy = v4l2_get_subdevdata(media_entity_to_v4l2_subdev(pad->entity));
+	lane_cfg = &csiphy->cfg.csi2->lane_cfg;
+	csid->phy.lane_cnt = lane_cfg->num_data;
+	csid->phy.lane_assign = csid_get_lane_assign(lane_cfg, lane_cfg->num_data);
+}
+
+/*
  * csid_set_power - Power on/off CSID module
  * @sd: CSID V4L2 subdevice
  * @on: Requested power state
@@ -691,6 +735,8 @@ static int csid_set_power(struct v4l2_subdev *sd, int on)
 		 * switching on the CSID. Do so unconditionally, as there is no
 		 * drawback in following the same powering order on older SoCs.
 		 */
+		csid_get_lanes(csid);
+
 		ret = csid->res->parent_dev_ops->get(camss, csid->id);
 		if (ret < 0)
 			return ret;
@@ -1218,27 +1264,6 @@ void msm_csid_get_csid_id(struct media_entity *entity, u8 *id)
 }
 
 /*
- * csid_get_lane_assign - Calculate lane assign by csiphy/tpg lane num
- * @lane_cfg: CSI2 lane configuration
- * @num_lanes: lane num
- *
- * Return lane assign
- */
-static u32 csid_get_lane_assign(struct csiphy_lanes_cfg *lane_cfg, int num_lanes)
-{
-	u32 lane_assign = 0;
-	int pos;
-	int i;
-
-	for (i = 0; i < num_lanes; i++) {
-		pos = lane_cfg ? lane_cfg->data[i].pos : i;
-		lane_assign |= pos << (i * LANE_CFG_BITWIDTH);
-	}
-
-	return lane_assign;
-}
-
-/*
  * csid_link_shares_output - Check a second source link may join an enabled one
  * @linked: ISPIF line entity the source pad already feeds
  * @entity: ISPIF line entity of the new link
@@ -1281,7 +1306,6 @@ static int csid_link_setup(struct media_entity *entity,
 		struct tpg_device *tpg;
 		struct csid_device *csid;
 		struct csiphy_device *csiphy;
-		struct csiphy_lanes_cfg *lane_cfg;
 
 		sd = media_entity_to_v4l2_subdev(entity);
 		csid = v4l2_get_subdevdata(sd);
@@ -1309,10 +1333,6 @@ static int csid_link_setup(struct media_entity *entity,
 				return -EPERM;
 
 			csid->phy.csiphy_id = csiphy->id;
-
-			lane_cfg = &csiphy->cfg.csi2->lane_cfg;
-			csid->phy.lane_cnt = lane_cfg->num_data;
-			csid->phy.lane_assign = csid_get_lane_assign(lane_cfg, lane_cfg->num_data);
 			csid->tpg_linked = false;
 		}
 	}

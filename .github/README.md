@@ -8,14 +8,14 @@ documentation is in [README](../README).
 
 Work in progress: Android boots on it with display, touch, GPU, Wi-Fi, CPU
 scaling, audio, sensors, vibration, USB-C and Qi charging, hardware video decoding and
-encoding, double tap to wake, NFC, the microSD card and the two cameras. The
-modem starts and the GPS gets a fix. System suspend works and the Wi-Fi stays
+encoding, double tap to wake, NFC, the microSD card, the two cameras and the infrared
+one that reads the iris. The modem starts and the GPS gets a fix. System suspend works and the Wi-Fi stays
 connected meanwhile. It needs `CONFIG_PCIEPORTBUS=y`: without the port driver
 the resume hangs on the PCIe controller. The Type-C port can be a USB host and
 has the DisplayPort alternate mode: picture and sound reach the bridge, no dock or
 monitor tried yet. Mobile data, SMS and VoLTE calls work with a SIM (one
 operator tried); the audio path of the calls is in for Bluetooth headsets too, not
-tried. The iris camera is missing.
+tried.
 
 ## Changes of this branch
 
@@ -45,7 +45,7 @@ the Lumia and its device tree unless a line says otherwise.
 | Storage | `de680c11945` `70537adec16` `940a76500f7` | bus and supply votes of the SD controllers (without them the eMMC read at a third of its speed), HS400 for the eMMC, a way out of a controller reset that gets stuck | bus levels of the 3.10 kernel; the way out is the reset workaround of the Qualcomm 3.10 driver, there only on MSM8916 and MSM8992 |
 | Speed | `1420917964b` `6061687fc7b` | LSE atomics optional again, boot parameters built into the kernel | |
 | Restart | `dcbe0cc819e` | no deadlock in the emergency remount, which kept a restart waiting for minutes | |
-| Charging and battery | `38b650e9c3d` `7a2a1d09381` `73ba4fc798c` `62b3dc957bc` `d7c89cb02f0` `b9705340231` `637b72131a6` `ecb8e8f08f4` `35112796fdb` `b5d0e810df0` | USB-C current from the UC120, temperature limits, battery gauge ready in 0.25 s instead of 20, and it tells when the level changed during sleep and how much charge an aged battery still holds; Qi charging, seen by Android and with its own current limit; the contract with USB Power Delivery ports and chargers | UC120, charger and gauge drivers of Android4Lumia950; the Qi settings are those of the Qualcomm 3.10 charger driver, with the limit from the device tree of sonic011gamer (Android4Lumia950) |
+| Charging and battery | `38b650e9c3d` `7a2a1d09381` `73ba4fc798c` `62b3dc957bc` `d7c89cb02f0` `b9705340231` `637b72131a6` `ecb8e8f08f4` `35112796fdb` `b5d0e810df0` `1e53e6dfb7f` | USB-C current from the UC120, temperature limits, battery gauge ready in 0.25 s instead of 20, and it tells when the level changed during sleep and how much charge an aged battery still holds; Qi charging, seen by Android and with its own current limit; the contract with USB Power Delivery ports and chargers; the repeated check for a missing input, which the bootloader leaves on, is turned off | UC120, charger and gauge drivers of Android4Lumia950; the Qi settings are those of the Qualcomm 3.10 charger driver, with the limit from the device tree of sonic011gamer (Android4Lumia950) |
 | Weak battery | `8302d5289d5` `3e7a5c07915` `9d5735f8608` `68899a6c0e1` | below 3.1 V the battery counts as empty, and Android has the time to shut down; the Cortex-A57 cores go down to 768 MHz when the battery gives more than 4.2 A, falls below 3.3 V or has 10% left | limits and method of the Qualcomm 3.10 drivers `qpnp-fg.c`, `bcl_peripheral.c` and `battery_current_limit.c` (Code Aurora Forum) |
 | Display | `ddb3f7bc8a3` `d0d32bd1f8c` `4c0864582cc` `e3e207fb196` `8cc57f7bedd` `2810c369427` `d06f66859e3` | brightness range, link speed, end of a frame, low power mode for the always-on display, 50 ms less to switch the display on | panel driver of sonic011gamer |
 | Phone held sideways | `267df205946` `6da5af7e4b7` `63d9cce9ab8` `d5162127a54` | the planes of the display turn an image by 90 degrees through the rotator of the MDP, so a video does not need the GPU; each video converted with its own colours (BT.601, BT.709, BT.2020); a 4K video on two pipes has the memory for both | the rotator follows `mdss_mdp_rotator.c`, `mdss_mdp_intf_writeback.c` and `mdss_mdp_wb.c` of the Qualcomm 3.10 kernel (Code Aurora Forum): order of the registers, limits on the bus, clocks of the ports |
@@ -57,6 +57,7 @@ the Lumia and its device tree unless a line says otherwise.
 | Modem, video codec | `1ee1aa27b13` `9b1fdd28447` `f75ab863513` | device tree nodes, H.264 encoder without long-term frames | drivers of davigamer987 and EpicLPer |
 | Temperatures | `0f1987d03f3` | board thermistors and limits | thresholds of the 3.10 build |
 | Camera flash | `4138a99624c` `ea9df5ebe24` `c7b7e08ab75` | driver of the rear flash: torch and light for a picture | registers from the 3.10 driver of hraj9258 |
+| Iris camera | `f6529ed8958` `7edd08b4814` `b9fe2f189dd` `e03190fb581` `e196d559828` `40bb62d91dc` `b8b256c5a76` | driver of the Toshiba CK71, an infrared sensor with one data lane that shares the PHY of the front camera; the start of every raw frame told to userspace; the driver of its light ends a pulse after 70 ms at the latest and keeps it off for the rest of the time it needs to stay within 35 %. Camera apps do not see it: the service of [cityman-iris](https://github.com/giannoccarol/cityman-iris) reads it | register table of the sensor as on the 3.10 kernel, measured on the phone where it says nothing; CAMSS of davigamer987 |
 | Wi-Fi in suspend | `59ce65e2285` `68c13d5438f` `d460c171f63` `1dcdd0bc62b` `13be794738a` `b95c28d930b` `92bc45e6ee4` `077e296d251` `49af8abe6f3` `be7460527cc` | no monitor interface for multicast frames, which made the firmware refuse to suspend; ARP and NS answered by the chip; wake up on the packets with an address of the phone, not on the multicast ones that many access points deliver one by one; the chip looks for the saved networks by itself while the phone sleeps, and the phone stays awake until it has joined one | the ARP and NS offload follows the one of ath11k; the search uses the network list offload that ath10k already had for net detect (Wen Gong) |
 | Wi-Fi link | `1fb0d6819ce` `e88512d3c7d` | the PCIe link rests in L1.1 and L1.2 between two packets, as with the 3.10 kernel, and no longer stops at L1: about 10 mA less with the phone awake on a network | setting of the 3.10 kernel; measured on the Lumia 950 |
 | Wi-Fi after a crash | `f7e4b6dddce` `de429b778f2` `c3d8ee5820b` | when the chip crashes the phone leaves the network and joins it again, also with the screen off: the firmware numbers the frames from zero after a restart, and the access point drops them | the disconnection is the one ath10k has for the WCN3990 |

@@ -1319,6 +1319,9 @@
  * Rear: "Carrera" module, Sony IMX230 on CSIPHY0 with its lanes crossed.
  * Front: "Ducati" module, ST VS6955 on CSIPHY2. The clock lane of the PHY is
  * always its lane 1.
+ * Iris: "Jopo" module, Toshiba CK71, infrared. It has the two lanes that the
+ * front camera leaves free, as a second receiver of the same PHY: one of the
+ * two works at a time.
  */
 &camss {
 	vdda-supply = <&vreg_l2a_1p25>;
@@ -1336,12 +1339,23 @@
 
 		port@2 {
 			reg = <2>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 
-			csiphy2_ep: endpoint {
+			csiphy2_ep: endpoint@0 {
+				reg = <0>;
 				data-lanes = <0 2>;
 				/* 45 to 105 work, the usual 131 does not */
 				qcom,hs-settle-ns = <75>;
 				remote-endpoint = <&vs6955_ep>;
+			};
+
+			csiphy2_iris_ep: endpoint@1 {
+				reg = <1>;
+				clock-lanes = <3>;
+				data-lanes = <4>;
+				qcom,hs-settle-ns = <115>;
+				remote-endpoint = <&ck71_ep>;
 			};
 		};
 	};
@@ -1372,6 +1386,34 @@
 				data-lanes = <1 2>;
 				link-frequencies = /bits/ 64 <249600000>;
 				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+
+	camera@36 {
+		compatible = "toshiba,ck71";
+		reg = <0x36>;
+
+		clocks = <&mmcc CAMSS_MCLK1_CLK>;
+		assigned-clocks = <&mmcc CAMSS_MCLK1_CLK>;
+		assigned-clock-rates = <9600000>;
+
+		reset-gpios = <&tlmm 102 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_iris_default>;
+
+		vana-supply = <&vreg_l17a_2p7>;
+		vio-supply = <&vreg_lvs1a_1p8>;
+		vdig-supply = <&vreg_l3a_1p2>;
+
+		orientation = <0>;	/* front */
+		rotation = <0>;
+
+		port {
+			ck71_ep: endpoint {
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <350400000>;
+				remote-endpoint = <&csiphy2_iris_ep>;
 			};
 		};
 	};
@@ -1476,6 +1518,22 @@
 
 		ctrl-pins {
 			pins = "gpio104", "gpio105";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_iris_default: cam-iris-default-state {
+		mclk-pins {
+			pins = "gpio14";
+			function = "cam_mclk1";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio102";
 			function = "gpio";
 			drive-strength = <2>;
 			bias-disable;

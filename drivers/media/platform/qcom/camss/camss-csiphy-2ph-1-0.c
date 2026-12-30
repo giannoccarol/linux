@@ -73,7 +73,7 @@ static void csiphy_hw_version_read(struct csiphy_device *csiphy,
 static void csiphy_reset(struct csiphy_device *csiphy)
 {
 	writel_relaxed(0x1, csiphy->base + CAMSS_CSI_PHY_GLBL_RESET);
-	usleep_range(5000, 8000);
+	usleep_range(5000, 5500);
 	writel_relaxed(0x0, csiphy->base + CAMSS_CSI_PHY_GLBL_RESET);
 }
 
